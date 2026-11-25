@@ -3597,3 +3597,311 @@ class TestVeoServiceRevisionLineage:
         assert captured[0].revision_root_id == 88
         assert captured[0].revision_number == 3
         assert captured[0].folder_id == 21
+
+
+class TestConcatenationWorkerAuthorization:
+    """Video concatenation worker must reject cross-workspace and deleted inputs."""
+
+    @staticmethod
+    def _build_request(inputs) -> ConcatenateVideosDto:
+        return ConcatenateVideosDto(
+            workspace_id=10,
+            name="Concat Security Check",
+            inputs=inputs,
+        )
+
+    @patch("src.database.WorkerDatabase")
+    @patch("src.videos.veo_service.concatenate_videos")
+    def test_worker_rejects_cross_workspace_media_item(
+        self, mock_concat, mock_worker_db_class
+    ):
+        from src.common.schema.media_item_model import JobStatusEnum
+
+        mock_worker_db_class.return_value.__aenter__.return_value = MagicMock(
+            return_value=AsyncMock()
+        )
+        foreign_item = _build_video_media_item(61, workspace_id=99)
+        with (
+            patch(
+                "src.videos.veo_service.MediaRepository"
+            ) as mock_media_repo_class,
+            patch("src.videos.veo_service.SourceAssetRepository"),
+            patch("src.videos.veo_service.GcsService") as mock_gcs_cls,
+            patch("src.videos.veo_service.UserRepository") as mock_user_cls,
+            patch("src.videos.veo_service.WorkspaceAuth") as mock_ws_auth_cls,
+        ):
+            mock_media_repo = AsyncMock()
+            mock_media_repo.get_by_id.return_value = foreign_item
+            mock_media_repo_class.return_value = mock_media_repo
+            mock_user_cls.return_value.get_by_email = AsyncMock(
+                return_value=UserModel(
+                    id=1, email="a@test.com", name="A", roles=["user"]
+                )
+            )
+            mock_ws_auth_cls.return_value.authorize = AsyncMock(
+                side_effect=HTTPException(403, detail="Denied")
+            )
+            _process_video_concatenation_in_background(
+                media_item_id=4010,
+                request_dto=self._build_request(
+                    [
+                        ConcatenationInput(type="media_item", id=61),
+                        ConcatenationInput(type="media_item", id=62),
+                    ]
+                ),
+                user_email="a@test.com",
+            )
+            mock_gcs_cls.return_value.download_from_gcs.assert_not_called()
+            mock_concat.assert_not_called()
+            failed = mock_media_repo.update.call_args[0][1]
+            assert failed["status"] == JobStatusEnum.FAILED
+
+    @patch("src.database.WorkerDatabase")
+    @patch("src.videos.veo_service.concatenate_videos")
+    @patch(
+        "src.videos.veo_service.generate_thumbnail",
+        return_value="/tmp/thumbnails/thumb.png",
+    )
+    def test_worker_allows_authorized_shared_media_and_system_asset(
+        self, _mock_thumb, mock_concat, mock_worker_db_class
+    ):
+        from src.common.schema.media_item_model import JobStatusEnum
+
+        mock_worker_db_class.return_value.__aenter__.return_value = MagicMock(
+            return_value=AsyncMock()
+        )
+        shared_item = _build_video_media_item(61, workspace_id=30)
+        system_asset = SimpleNamespace(
+            id=72,
+            workspace_id=999,
+            scope="system",
+            deleted_at=None,
+            gcs_uri="gs://b/system.mp4",
+        )
+        mock_concat.return_value = "/tmp/concat.mp4"
+        with (
+            patch(
+                "src.videos.veo_service.MediaRepository"
+            ) as mock_media_repo_class,
+            patch(
+                "src.videos.veo_service.SourceAssetRepository"
+            ) as mock_sa_repo_class,
+            patch("src.videos.veo_service.GcsService") as mock_gcs_cls,
+            patch("src.videos.veo_service.UserRepository") as mock_user_cls,
+            patch("src.videos.veo_service.WorkspaceAuth") as mock_ws_auth_cls,
+        ):
+            mock_media_repo = AsyncMock()
+            mock_media_repo.get_by_id.return_value = shared_item
+            mock_media_repo_class.return_value = mock_media_repo
+            mock_sa_repo = AsyncMock()
+            mock_sa_repo.get_by_id.return_value = system_asset
+            mock_sa_repo_class.return_value = mock_sa_repo
+            mock_gcs = mock_gcs_cls.return_value
+            mock_gcs.download_from_gcs.return_value = "/tmp/clip.mp4"
+            mock_gcs.upload_file_to_gcs.return_value = "gs://b/out.mp4"
+            mock_user_cls.return_value.get_by_email = AsyncMock(
+                return_value=UserModel(
+                    id=1, email="a@test.com", name="A", roles=["user"]
+                )
+            )
+            mock_ws_auth_cls.return_value.authorize = AsyncMock(
+                return_value=None
+            )
+            _process_video_concatenation_in_background(
+                media_item_id=4012,
+                request_dto=self._build_request(
+                    [
+                        ConcatenationInput(type="media_item", id=61),
+                        ConcatenationInput(type="source_asset", id=72),
+                    ]
+                ),
+                user_email="a@test.com",
+            )
+            mock_concat.assert_called_once()
+            completed = mock_media_repo.update.call_args[0][1]
+            assert completed["status"] == JobStatusEnum.COMPLETED
+
+    @patch("src.database.WorkerDatabase")
+    @patch("src.videos.veo_service.concatenate_videos")
+    def test_worker_rejects_deleted_source_asset(
+        self, mock_concat, mock_worker_db_class
+    ):
+        from src.common.schema.media_item_model import JobStatusEnum
+
+        mock_worker_db_class.return_value.__aenter__.return_value = MagicMock(
+            return_value=AsyncMock()
+        )
+        deleted_asset = SimpleNamespace(
+            id=73,
+            workspace_id=10,
+            scope="private",
+            deleted_at=datetime.datetime(
+                2025, 1, 1, tzinfo=datetime.timezone.utc
+            ),
+            gcs_uri="gs://b/deleted.mp4",
+        )
+        with (
+            patch(
+                "src.videos.veo_service.MediaRepository"
+            ) as mock_media_repo_class,
+            patch(
+                "src.videos.veo_service.SourceAssetRepository"
+            ) as mock_sa_repo_class,
+            patch("src.videos.veo_service.GcsService") as mock_gcs_cls,
+        ):
+            mock_media_repo = AsyncMock()
+            mock_media_repo_class.return_value = mock_media_repo
+            mock_sa_repo = AsyncMock()
+            mock_sa_repo.get_by_id.return_value = deleted_asset
+            mock_sa_repo_class.return_value = mock_sa_repo
+            _process_video_concatenation_in_background(
+                media_item_id=4013,
+                request_dto=self._build_request(
+                    [
+                        ConcatenationInput(type="source_asset", id=73),
+                        ConcatenationInput(type="source_asset", id=74),
+                    ]
+                ),
+                user_email="a@test.com",
+            )
+            mock_gcs_cls.return_value.download_from_gcs.assert_not_called()
+            mock_concat.assert_not_called()
+            failed = mock_media_repo.update.call_args[0][1]
+            assert failed["status"] == JobStatusEnum.FAILED
+
+    @patch("src.database.WorkerDatabase")
+    @patch("src.videos.veo_service.concatenate_videos")
+    def test_worker_rejects_cross_workspace_source_asset(
+        self, mock_concat, mock_worker_db_class
+    ):
+        from src.common.schema.media_item_model import JobStatusEnum
+
+        mock_worker_db_class.return_value.__aenter__.return_value = MagicMock(
+            return_value=AsyncMock()
+        )
+        foreign_asset = SimpleNamespace(
+            id=71,
+            workspace_id=99,
+            scope="private",
+            deleted_at=None,
+            gcs_uri="gs://b/secret.mp4",
+        )
+        with (
+            patch(
+                "src.videos.veo_service.MediaRepository"
+            ) as mock_media_repo_class,
+            patch(
+                "src.videos.veo_service.SourceAssetRepository"
+            ) as mock_sa_repo_class,
+            patch("src.videos.veo_service.GcsService") as mock_gcs_cls,
+            patch("src.videos.veo_service.UserRepository") as mock_user_cls,
+            patch("src.videos.veo_service.WorkspaceAuth") as mock_ws_auth_cls,
+        ):
+            mock_media_repo = AsyncMock()
+            mock_media_repo_class.return_value = mock_media_repo
+            mock_sa_repo = AsyncMock()
+            mock_sa_repo.get_by_id.return_value = foreign_asset
+            mock_sa_repo_class.return_value = mock_sa_repo
+            mock_user_cls.return_value.get_by_email = AsyncMock(
+                return_value=UserModel(
+                    id=1, email="a@test.com", name="A", roles=["user"]
+                )
+            )
+            mock_ws_auth_cls.return_value.authorize = AsyncMock(
+                side_effect=HTTPException(403, detail="Denied")
+            )
+            _process_video_concatenation_in_background(
+                media_item_id=4011,
+                request_dto=self._build_request(
+                    [
+                        ConcatenationInput(type="source_asset", id=71),
+                        ConcatenationInput(type="source_asset", id=72),
+                    ]
+                ),
+                user_email="a@test.com",
+            )
+            mock_gcs_cls.return_value.download_from_gcs.assert_not_called()
+            mock_concat.assert_not_called()
+            failed = mock_media_repo.update.call_args[0][1]
+            assert failed["status"] == JobStatusEnum.FAILED
+
+    @patch("src.database.WorkerDatabase")
+    @patch("src.videos.veo_service.concatenate_videos")
+    def test_worker_rejects_deleted_media_item(
+        self, mock_concat, mock_worker_db_class
+    ):
+        from src.common.schema.media_item_model import JobStatusEnum
+
+        mock_worker_db_class.return_value.__aenter__.return_value = MagicMock(
+            return_value=AsyncMock()
+        )
+        deleted_media = SimpleNamespace(
+            id=75,
+            workspace_id=10,
+            deleted_at=datetime.datetime(
+                2025, 1, 1, tzinfo=datetime.timezone.utc
+            ),
+            gcs_uris=["gs://b/deleted.mp4"],
+        )
+        with (
+            patch(
+                "src.videos.veo_service.MediaRepository"
+            ) as mock_media_repo_class,
+            patch("src.videos.veo_service.SourceAssetRepository"),
+            patch("src.videos.veo_service.GcsService") as mock_gcs_cls,
+        ):
+            mock_media_repo = AsyncMock()
+            mock_media_repo.get_by_id.return_value = deleted_media
+            mock_media_repo_class.return_value = mock_media_repo
+            _process_video_concatenation_in_background(
+                media_item_id=4014,
+                request_dto=self._build_request(
+                    [
+                        ConcatenationInput(type="media_item", id=75),
+                        ConcatenationInput(type="media_item", id=76),
+                    ]
+                ),
+                user_email="a@test.com",
+            )
+            mock_gcs_cls.return_value.download_from_gcs.assert_not_called()
+            mock_concat.assert_not_called()
+            failed = mock_media_repo.update.call_args[0][1]
+            assert failed["status"] == JobStatusEnum.FAILED
+
+    @patch("src.database.WorkerDatabase")
+    @patch("src.videos.veo_service.concatenate_videos")
+    def test_worker_rejects_cross_workspace_when_user_email_missing(
+        self, mock_concat, mock_worker_db_class
+    ):
+        from src.common.schema.media_item_model import JobStatusEnum
+
+        mock_worker_db_class.return_value.__aenter__.return_value = MagicMock(
+            return_value=AsyncMock()
+        )
+        foreign_media = _build_video_media_item(77, workspace_id=99)
+        with (
+            patch(
+                "src.videos.veo_service.MediaRepository"
+            ) as mock_media_repo_class,
+            patch("src.videos.veo_service.SourceAssetRepository"),
+            patch("src.videos.veo_service.GcsService") as mock_gcs_cls,
+            patch("src.videos.veo_service.UserRepository") as mock_user_cls,
+        ):
+            mock_media_repo = AsyncMock()
+            mock_media_repo.get_by_id.return_value = foreign_media
+            mock_media_repo_class.return_value = mock_media_repo
+            _process_video_concatenation_in_background(
+                media_item_id=4015,
+                request_dto=self._build_request(
+                    [
+                        ConcatenationInput(type="media_item", id=77),
+                        ConcatenationInput(type="media_item", id=78),
+                    ]
+                ),
+                user_email=None,
+            )
+            mock_user_cls.return_value.get_by_email.assert_not_called()
+            mock_gcs_cls.return_value.download_from_gcs.assert_not_called()
+            mock_concat.assert_not_called()
+            failed = mock_media_repo.update.call_args[0][1]
+            assert failed["status"] == JobStatusEnum.FAILED
