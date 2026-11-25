@@ -431,6 +431,70 @@ describe('MediaLightboxComponent', () => {
       expect(stage.classList.contains('!h-full')).toBeFalse();
     });
 
+    it('keeps audio-stage-container and lyrics uncollapsed in auto-height and constrained hosts', () => {
+      const wrapper = document.createElement('div');
+      wrapper.style.width = '760px';
+      wrapper.style.minHeight = '45vh';
+      document.body.appendChild(wrapper);
+      const host = fixture.nativeElement as HTMLElement;
+      const originalParent = host.parentNode;
+      wrapper.appendChild(host);
+      try {
+        component.mediaItem = {
+          id: 47,
+          workspaceId: 1,
+          mimeType: 'audio/mpeg',
+          prompt: 'Warm upbeat acoustic guitar loop',
+          presignedUrls: ['data:audio/mpeg;base64,'],
+          audioAnalysis: {
+            tracks: [
+              {
+                lyrics:
+                  '[0.0:4.0] Line one\n[4.0:8.0] Line two\n[8.0:12.0] Line three\n[12.0:16.0] Line four\n[16.0:20.0] Line five\n[20.0:24.0] Line six',
+                structure: {bpm: 120, mosic: 4.5},
+              },
+            ],
+          },
+        } as any;
+        component.selectedIndex = 0;
+        component.selectedUrl = 'data:audio/mpeg;base64,';
+        fixture.detectChanges();
+
+        const stage = host.querySelector(
+          '.main-media-container',
+        ) as HTMLElement;
+        const lyricsBody = host.querySelector(
+          '.audio-lyrics-body',
+        ) as HTMLElement;
+        expect(stage.getBoundingClientRect().height).toBeGreaterThan(200);
+        expect(lyricsBody.getBoundingClientRect().height).toBeGreaterThan(40);
+
+        // Constrained 500px host (mirrors 80vh on 720p Media Detail) must not clip top icon or player.
+        host.style.maxHeight = '500px';
+        host.style.height = '500px';
+        fixture.detectChanges();
+
+        const stageRect = stage.getBoundingClientRect();
+        const iconRect = (
+          host.querySelector('.audio-icon-container') as HTMLElement
+        ).getBoundingClientRect();
+        const playerEl = host.querySelector(
+          '.custom-audio-player',
+        ) as HTMLElement | null;
+        expect(playerEl).not.toBeNull();
+        const playerRect = playerEl!.getBoundingClientRect();
+        expect(iconRect.top).toBeGreaterThanOrEqual(stageRect.top - 1);
+        expect(playerRect.bottom).toBeLessThanOrEqual(stageRect.bottom + 1);
+      } finally {
+        host.style.maxHeight = '';
+        host.style.height = '';
+        if (originalParent) {
+          originalParent.appendChild(host);
+        }
+        wrapper.remove();
+      }
+    });
+
     it('should hide Iterate button for Chirp and Gemini TTS audio items', () => {
       const sub = component.iterateAudioClicked.subscribe();
       const host = fixture.nativeElement as HTMLElement;

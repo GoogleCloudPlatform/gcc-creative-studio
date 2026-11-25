@@ -2641,5 +2641,52 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       expect(appliedTransform!.k).toBe(0.85);
       discardPeriodicTasks();
     }));
+
+    it('uses scoped .add-btn-wrapper top when laid out and ignores zero-height hidden toolbar rects', fakeAsync(() => {
+      const container = document.createElement('div');
+      Object.defineProperty(container, 'clientHeight', {value: 720});
+      spyOn(container, 'getBoundingClientRect').and.returnValue({
+        bottom: 720,
+      } as DOMRect);
+      const userInputNode = document.createElement('div');
+      userInputNode.className = 'user-input-node';
+      spyOn(userInputNode, 'getBoundingClientRect').and.returnValue({
+        bottom: 610,
+      } as DOMRect);
+      const toolbar = document.createElement('div');
+      toolbar.className = 'add-btn-wrapper';
+      const toolbarRectSpy = spyOn(
+        toolbar,
+        'getBoundingClientRect',
+      ).and.returnValue({top: 590, height: 106} as DOMRect);
+      container.appendChild(userInputNode);
+      container.appendChild(toolbar);
+
+      let appliedTransform: {x: number; y: number; k: number} | null = null;
+      const internals = component as unknown as EditorTestInternals;
+      internals.canvasContainer = {nativeElement: container};
+      internals.currentTransform = {x: 50, y: 100, k: 1};
+      internals.zoomBehavior = {
+        transform: (_sel: unknown, t: {x: number; y: number; k: number}) => {
+          appliedTransform = t;
+        },
+      };
+      component.stepsArray.push(
+        TestBed.inject(FormBuilder).group({stepId: 'step_1'}),
+      );
+
+      // safeBottom = 590 - 16 = 574; bottom 610 => overlap = 36 => y = 100 - 36 = 64.
+      component.addOutput('Extra Param', 'text');
+      tick(0);
+      expect(appliedTransform!.y).toBe(64);
+
+      // Zero-height hidden toolbar falls back to containerBottom - 180 = 540 => overlap = 70 => y = 30.
+      appliedTransform = null;
+      toolbarRectSpy.and.returnValue({top: 0, height: 0} as DOMRect);
+      component.addOutput('Second Param', 'text');
+      tick(0);
+      expect(appliedTransform!.y).toBe(30);
+      discardPeriodicTasks();
+    }));
   });
 });

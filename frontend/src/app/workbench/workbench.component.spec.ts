@@ -2129,7 +2129,9 @@ describe('WorkbenchComponent', () => {
     const iconBefore = host.querySelector(
       'mat-icon[svgIcon="sound-sensing-icon"], mat-icon[ng-reflect-svg-icon="sound-sensing-icon"]',
     );
+    const laneBefore = host.querySelector('.h-14.mt-2.relative.w-full');
     expect(iconBefore).not.toBeNull();
+    expect(laneBefore).not.toBeNull();
 
     // Updating video clips triggers audioTracks() computed recomputation returning a fresh [[]] reference.
     stateService.timelineClips.set([
@@ -2149,6 +2151,8 @@ describe('WorkbenchComponent', () => {
     const iconAfter = host.querySelector(
       'mat-icon[svgIcon="sound-sensing-icon"], mat-icon[ng-reflect-svg-icon="sound-sensing-icon"]',
     );
+    const laneAfter = host.querySelector('.h-14.mt-2.relative.w-full');
     expect(iconAfter).toBe(iconBefore);
+    expect(laneAfter).toBe(laneBefore);
   });
 });

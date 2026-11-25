@@ -1499,12 +1499,19 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
       return;
     }
     const nodeRect = nodeEl.getBoundingClientRect();
-    const toolbarEl = document.querySelector(
+    const toolbarEl = containerEl.querySelector(
       '.add-btn-wrapper',
     ) as HTMLElement | null;
-    const safeBottom = toolbarEl
-      ? toolbarEl.getBoundingClientRect().top - 16
-      : (containerEl.clientHeight || window.innerHeight || 800) - 180;
+    const toolbarRect = toolbarEl?.getBoundingClientRect();
+    const containerBottom =
+      containerEl.getBoundingClientRect().bottom ||
+      containerEl.clientHeight ||
+      window.innerHeight ||
+      800;
+    const safeBottom =
+      toolbarRect && toolbarRect.height > 0 && toolbarRect.top > 0
+        ? toolbarRect.top - 16
+        : containerBottom - 180;
     const overlap = nodeRect.bottom - safeBottom;
     if (overlap <= 0) {
       return;

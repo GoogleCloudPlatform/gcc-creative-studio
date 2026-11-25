@@ -172,7 +172,7 @@ describe('BrandGuidelineDialogComponent', () => {
       guideline: {
         ...sampleGuideline,
         toneOfVoiceSummary:
-          '### Brand Tone\nAdopt **confident** and _modern_ copy for `brand_voice_v2`.\n* **Clarity:** Use [guides](https://example.com) and ![icon](https://example.com/i.png).\n1. Stay concise.',
+          '### Brand Tone\nAdopt **confident**, ***bold italic***, **bold *nested* copy**, and _modern_ tone for `brand_voice_v2` and __snake_case__.\n* **Clarity:** Use [guides](https://example.com) and ![icon](https://example.com/i.png).\n1. Stay concise.',
         visualStyleSummary:
           '#### 1. Core Aesthetic\n> Clean **Bauhaus** lines.\n---\n| Key | Val |\n| --- | --- |\n| Accent | Orange |',
       },
@@ -184,13 +184,18 @@ describe('BrandGuidelineDialogComponent', () => {
     );
     expect(previews.length).toBe(2);
     expect(previews[0]).not.toContain('###');
-    expect(previews[0]).not.toContain('**');
+    expect(previews[0]).not.toContain('*');
+    expect(previews[0]).not.toContain('__');
     expect(previews[0]).not.toContain('https://example.com');
     expect(previews[0]).toContain('Brand Tone');
     expect(previews[0]).toContain('confident');
+    expect(previews[0]).toContain('bold italic');
+    expect(previews[0]).toContain('bold nested copy');
     expect(previews[0]).toContain('brand_voice_v2');
+    expect(previews[0]).toContain('snake_case');
     expect(previews[0]).toContain('guides');
     expect(previews[1]).not.toContain('####');
+    expect(previews[1]).not.toContain('*');
     expect(previews[1]).not.toContain('---');
     expect(previews[1]).toContain('Core Aesthetic');
     expect(previews[1]).toContain('Bauhaus');
