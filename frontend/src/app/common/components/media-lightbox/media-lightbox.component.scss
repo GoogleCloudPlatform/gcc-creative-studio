@@ -72,6 +72,14 @@
       0 16px 40px rgba(0, 0, 0, 0.28),
       inset 0 1px 0 rgba(255, 255, 255, 0.06);
     padding: 2rem 1.5rem;
+
+    &.has-lyrics {
+      flex: 1 1 0;
+      min-height: 0;
+      padding: 1.25rem 1.5rem;
+      justify-content: safe center;
+      overflow-y: auto;
+    }
   }
 
   .main-media {
@@ -87,6 +95,7 @@
 
 .bottom-controls {
   display: flex;
+  flex-shrink: 0;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
@@ -305,6 +314,7 @@
 // --- AUDIO PLAYER STYLES (Imported from AudioComponent) ---
 .custom-audio-player {
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     gap: 15px;
     padding: 12px 30px;
@@ -365,23 +375,46 @@
     animation: fadeInStage 0.6s ease-out;
 
     &.has-lyrics {
-        gap: 1rem;
-        margin-bottom: 1.25rem;
+        flex: 0 1 auto;
+        min-height: 0;
+        gap: 0.75rem;
+        margin-bottom: 0.75rem;
 
         .audio-icon-container {
-            width: 80px;
-            height: 80px;
-            border-radius: 24px;
+            width: 64px;
+            height: 64px;
+            border-radius: 20px;
+            flex-shrink: 0;
 
             .stage-icon {
-                font-size: 44px;
-                width: 44px;
-                height: 44px;
+                font-size: 36px;
+                width: 36px;
+                height: 36px;
             }
         }
 
-        .audio-metadata .audio-prompt {
-            font-size: 1.35rem;
+        .audio-metadata {
+            flex-shrink: 0;
+
+            .audio-prompt {
+                font-size: 1.35rem;
+            }
+        }
+
+        .audio-lyrics-panel {
+            display: flex;
+            flex-direction: column;
+            flex: 0 1 auto;
+            min-height: 0;
+
+            .audio-lyrics-header {
+                flex-shrink: 0;
+            }
+
+            .audio-lyrics-body {
+                flex: 0 1 auto;
+                min-height: 0;
+            }
         }
     }
 

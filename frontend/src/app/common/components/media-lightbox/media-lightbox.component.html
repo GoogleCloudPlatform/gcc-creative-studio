@@ -21,7 +21,8 @@
     [ngClass]="[
       aspectRatioClass,
       (!isVideo && !isAudio) ? 'zoomable' : '',
-      isAudio ? 'audio-stage-container !h-full flex-col' : ''
+      isAudio ? 'audio-stage-container flex-col' : '',
+      (isAudio && hasCurrentTrackText) ? 'has-lyrics' : ''
     ]"
     (click)="(!isVideo && !isAudio) && openPhotoSwipe(selectedIndex)"
   >

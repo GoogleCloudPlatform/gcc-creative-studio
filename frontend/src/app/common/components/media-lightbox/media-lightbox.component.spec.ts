@@ -407,6 +407,28 @@ describe('MediaLightboxComponent', () => {
       expect(host.querySelector('.structure-caption')?.textContent).toContain(
         'Maximalist Symphonic Metal wall of sound.',
       );
+      const stage = host.querySelector('.main-media-container') as HTMLElement;
+      expect(stage.classList.contains('audio-stage-container')).toBeTrue();
+      expect(stage.classList.contains('has-lyrics')).toBeTrue();
+      expect(stage.classList.contains('!h-full')).toBeFalse();
+    });
+
+    it('keeps audio-stage-container without has-lyrics class when audio has no lyrics or structure', () => {
+      component.mediaItem = {
+        id: 46,
+        workspaceId: 1,
+        mimeType: 'audio/mpeg',
+        prompt: 'Plain ambient loop',
+        presignedUrls: ['https://example.com/ambient.mp3'],
+      } as any;
+      component.selectedIndex = 0;
+      fixture.detectChanges();
+
+      const host = fixture.nativeElement as HTMLElement;
+      const stage = host.querySelector('.main-media-container') as HTMLElement;
+      expect(stage.classList.contains('audio-stage-container')).toBeTrue();
+      expect(stage.classList.contains('has-lyrics')).toBeFalse();
+      expect(stage.classList.contains('!h-full')).toBeFalse();
     });
 
     it('should hide Iterate button for Chirp and Gemini TTS audio items', () => {

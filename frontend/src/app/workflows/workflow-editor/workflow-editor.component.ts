@@ -214,6 +214,7 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
   readonly highlightedNodeIds = signal<Set<string>>(new Set<string>());
   readonly highlightedDefinitionIds = signal<Set<string>>(new Set<string>());
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  private addOutputFitTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly highlightedNodeMap = computed<Record<string, boolean>>(() => {
     const map: Record<string, boolean> = {};
@@ -660,6 +661,10 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     if (this.highlightTimer !== null) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = null;
+    }
+    if (this.addOutputFitTimer !== null) {
+      clearTimeout(this.addOutputFitTimer);
+      this.addOutputFitTimer = null;
     }
     this.mainSubscription?.unsubscribe();
   }
@@ -1470,6 +1475,55 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
 
   addOutput(name = '', type = 'text', id?: string): void {
     this.formService.addOutputDefinition(name, type, id);
+    if (!isPlatformBrowser(this.platformId)) {
+      return;
+    }
+    if (this.addOutputFitTimer !== null) {
+      clearTimeout(this.addOutputFitTimer);
+    }
+    this.addOutputFitTimer = setTimeout(() => {
+      this.addOutputFitTimer = null;
+      this.ensureUserInputClearsBottomToolbar();
+    }, 0);
+  }
+
+  private ensureUserInputClearsBottomToolbar(): void {
+    if (!this.canvasContainer?.nativeElement || !this.zoomBehavior) {
+      return;
+    }
+    const containerEl = this.canvasContainer.nativeElement as HTMLElement;
+    const nodeEl = containerEl.querySelector(
+      '.user-input-node',
+    ) as HTMLElement | null;
+    if (!nodeEl) {
+      return;
+    }
+    const nodeRect = nodeEl.getBoundingClientRect();
+    const toolbarEl = document.querySelector(
+      '.add-btn-wrapper',
+    ) as HTMLElement | null;
+    const safeBottom = toolbarEl
+      ? toolbarEl.getBoundingClientRect().top - 16
+      : (containerEl.clientHeight || window.innerHeight || 800) - 180;
+    const overlap = nodeRect.bottom - safeBottom;
+    if (overlap <= 0) {
+      return;
+    }
+    if (this.stepsArray.length === 0) {
+      this.fitView(200);
+      return;
+    }
+    const targetTransform = d3.zoomIdentity
+      .translate(this.currentTransform.x, this.currentTransform.y - overlap)
+      .scale(this.currentTransform.k);
+    const transformFn = this.zoomBehavior.transform as unknown as (
+      transitionOrSelection: unknown,
+      transform: d3.ZoomTransform,
+    ) => void;
+    transformFn(
+      d3.select(containerEl).transition().duration(200),
+      targetTransform,
+    );
   }
 
   removeOutput(index: number): void {
@@ -2110,7 +2164,7 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
 
     const PADDING_X = 100;
     const PADDING_TOP = 120;
-    const PADDING_BOTTOM = 120;
+    const PADDING_BOTTOM = 180;
 
     const availableWidth = Math.max(vw - 2 * PADDING_X, 200);
     const availableHeight = Math.max(vh - PADDING_TOP - PADDING_BOTTOM, 200);
