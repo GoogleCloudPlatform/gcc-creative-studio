@@ -617,6 +617,41 @@ class WorkflowsExecutorService:
                 )
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
+    async def _fetch_media_record(
+        self,
+        url: str,
+        headers: dict[str, str],
+        label: str,
+    ) -> dict[str, Any]:
+        """Fetches a gallery item or source asset, failing closed on errors."""
+        try:
+            response = await self.rest_client.get(url, headers=headers)
+        except StepError:
+            raise
+        except Exception as exc:
+            raise to_step_error(exc) from exc
+        if response.status_code != 200:
+            raise backend_error(
+                response.status_code,
+                response.text,
+                f"Failed to fetch {label}",
+            )
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise StepError(
+                502,
+                ErrorCategory.INTERNAL,
+                f"Invalid JSON when fetching {label}.",
+            ) from exc
+        if not isinstance(data, dict):
+            raise StepError(
+                502,
+                ErrorCategory.INTERNAL,
+                f"Unexpected response shape when fetching {label}.",
+            )
+        return data
+
     async def _resolve_media_to_parts(
         self,
         inputs,
@@ -626,68 +661,54 @@ class WorkflowsExecutorService:
         parts = []
         media_items, asset_ids = self._normalize_asset_inputs(inputs)
 
-        headers = {"Authorization": authorization} if authorization else {}
+        headers = self._auth_headers(authorization)
 
         # Resolve Media Items
         for item in media_items:
             media_id = item["media_item_id"]
             index = item["media_index"]
-            try:
-                url = f"{self.backend_url}/api/gallery/item/{media_id}"
-                response = await self.rest_client.get(url, headers=headers)
-                if response.status_code == 200:
-                    data = response.json()
-                    gcs_uris = data.get("gcsUris") or data.get("gcs_uris") or []
-                    mime_type = (
-                        data.get("mimeType")
-                        or data.get("mime_type")
-                        or "image/png"
-                    )
-                    if 0 <= index < len(gcs_uris):
-                        uri = gcs_uris[index]
-                        logger.info(
-                            f"Adding part from URI: {uri}, mime_type: {mime_type}",
-                        )
-                        parts.append(
-                            types.Part.from_uri(
-                                file_uri=uri, mime_type=mime_type
-                            ),
-                        )
-                    else:
-                        logger.warning(
-                            f"Index {index} out of range for gcs_uris: {gcs_uris}",
-                        )
-                else:
-                    logger.warning(
-                        f"Failed to fetch gallery item {media_id}: {response.text}",
-                    )
-            except Exception as e:
-                logger.error(f"Error resolving media item {media_id}: {e}")
+            url = f"{self.backend_url}/api/gallery/item/{media_id}"
+            data = await self._fetch_media_record(
+                url, headers, f"gallery item {media_id}"
+            )
+            gcs_uris = data.get("gcsUris") or data.get("gcs_uris") or []
+            mime_type = (
+                data.get("mimeType") or data.get("mime_type") or "image/png"
+            )
+            if not (0 <= index < len(gcs_uris)):
+                raise invalid_input_error(
+                    f"Media index {index} out of range for gallery item "
+                    f"{media_id}."
+                )
+            uri = gcs_uris[index]
+            logger.info(
+                "Adding part from URI: %s, mime_type: %s",
+                uri,
+                mime_type,
+            )
+            parts.append(
+                types.Part.from_uri(file_uri=uri, mime_type=mime_type),
+            )
 
         # Resolve Source Assets
         for asset_id in asset_ids:
             logger.info("Resolving source asset %s", asset_id)
-            try:
-                url = f"{self.backend_url}/api/source_assets/{asset_id}"
-                response = await self.rest_client.get(url, headers=headers)
-                logger.info("Source asset status: %s", response.status_code)
-                if response.status_code == 200:
-                    data = response.json()
-                    gcs_uri = data.get("gcsUri") or data.get("gcs_uri")
-                    mime_type = (
-                        data.get("mimeType")
-                        or data.get("mime_type")
-                        or "image/jpeg"
-                    )
-                    if gcs_uri:
-                        logger.info("Adding part from URI: %s", gcs_uri)
-                        parts.append(
-                            types.Part.from_uri(
-                                file_uri=gcs_uri, mime_type=mime_type
-                            ),
-                        )
-            except Exception as e:
-                logger.error(f"Error resolving source asset {asset_id}: {e}")
+            url = f"{self.backend_url}/api/source_assets/{asset_id}"
+            data = await self._fetch_media_record(
+                url, headers, f"source asset {asset_id}"
+            )
+            gcs_uri = data.get("gcsUri") or data.get("gcs_uri")
+            mime_type = (
+                data.get("mimeType") or data.get("mime_type") or "image/jpeg"
+            )
+            if not gcs_uri:
+                raise invalid_input_error(
+                    f"Source asset {asset_id} has no GCS URI."
+                )
+            logger.info("Adding part from URI: %s", gcs_uri)
+            parts.append(
+                types.Part.from_uri(file_uri=gcs_uri, mime_type=mime_type),
+            )
         logger.info("Resolved media parts: %s", parts)
         return parts
 
@@ -759,24 +780,6 @@ class WorkflowsExecutorService:
             temperature=request.config.temperature,
             top_p=0.95,
             max_output_tokens=65535,
-            safety_settings=[
-                types.SafetySetting(
-                    category=types.HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-                    threshold=types.HarmBlockThreshold.OFF,
-                ),
-                types.SafetySetting(
-                    category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-                    threshold=types.HarmBlockThreshold.OFF,
-                ),
-                types.SafetySetting(
-                    category=types.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-                    threshold=types.HarmBlockThreshold.OFF,
-                ),
-                types.SafetySetting(
-                    category=types.HarmCategory.HARM_CATEGORY_HARASSMENT,
-                    threshold=types.HarmBlockThreshold.OFF,
-                ),
-            ],
             tools=tools,
         )
 
