@@ -30,6 +30,7 @@ from google.cloud.logging import Client as LoggerClient
 from google.cloud.logging.handlers import CloudLoggingHandler
 from google.genai import Client, types
 from PIL import Image as PILImage
+from sqlalchemy import or_, select
 
 from src.auth.iam_signer_credentials_service import IamSignerCredentials
 from src.brand_guidelines.repository.brand_guideline_repository import (
@@ -48,6 +49,7 @@ from src.common.schema.genai_model_setup import GenAIModelSetup
 from src.common.schema.media_item_model import (
     AssetRoleEnum,
     JobStatusEnum,
+    MediaItem,
     MediaItemModel,
     SourceAssetLink,
     SourceMediaItemLink,
@@ -73,6 +75,8 @@ from src.workspaces.generation_workspace import (
     is_asset_deleted,
     resolve_generation_context,
 )
+from src.workspaces.repository.workspace_repository import WorkspaceRepository
+from src.workspaces.workspace_auth_guard import WorkspaceAuth
 from src.images.schema.imagen_result_model import (
     CustomImagenResult,
     ImageGenerationResult,
@@ -90,6 +94,7 @@ from src.source_assets.repository.source_asset_repository import (
 from src.source_assets.schema.source_asset_model import (
     AssetScopeEnum,
     AssetTypeEnum,
+    SourceAsset,
     SourceAssetModel,
 )
 from src.users.repository.user_repository import UserRepository
@@ -1416,14 +1421,14 @@ def _process_upload_upscale_in_background(
     media_item_id: int,
     workspace_id: int,
     user: UserModel,
-    gcs_uri: str,
+    gcs_uri: str | None,
     file_bytes: bytes | None,
     filename: str | None,
     upscale_factor: str | None,
     # original_filename is unused
     aspect_ratio: AspectRatioEnum | None,
     asset_type: AssetTypeEnum | None = None,
-    source_asset_id: str | None = None,
+    source_asset_id: int | str | None = None,
     media_item_id_existing: int | None = None,
     mime_type: str | None = None,
     scope: AssetScopeEnum | None = None,
@@ -1577,7 +1582,8 @@ def _process_upload_upscale_in_background(
                                 )
                             ):
                                 raise ValueError(
-                                    f"Source asset {source_asset_id} not found or not accessible",
+                                    f"Source asset {source_asset_id} not found "
+                                    "or not accessible",
                                 )
                             final_original_uri = existing_asset.gcs_uri
                             used_source_asset_id = existing_asset.id
@@ -1605,7 +1611,7 @@ def _process_upload_upscale_in_background(
                             ):
                                 raise ValueError(
                                     f"Media item {media_item_id_existing} "
-                                    f"not found or not accessible",
+                                    "not found or not accessible",
                                 )
 
                             if existing_media.original_gcs_uris:
@@ -1637,7 +1643,7 @@ def _process_upload_upscale_in_background(
                             else:
                                 raise ValueError(
                                     f"Media item {media_item_id_existing} "
-                                    f"has no usable URIs",
+                                    "has no usable URIs",
                                 )
                             inherited_titles = existing_media.titles
                             inherited_descriptions = existing_media.descriptions
@@ -2016,24 +2022,22 @@ class ImagenService:
             A MediaItemResponse representing the placeholder item.
         """
 
+        if source_asset_id is not None and source_asset_id <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid source asset id: {source_asset_id}",
+            )
+        if media_item_id_existing is not None and media_item_id_existing <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid media item id: {media_item_id_existing}",
+            )
+
         parsed_asset_id: int | None = None
         if not file_bytes:
             if source_asset_id is not None:
-                if source_asset_id <= 0:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=f"Invalid source asset id: {source_asset_id}",
-                    )
                 parsed_asset_id = source_asset_id
-            elif (
-                media_item_id_existing is not None
-                and media_item_id_existing <= 0
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Invalid media item id: {media_item_id_existing}",
-                )
-            elif not media_item_id_existing:
+            if parsed_asset_id is None and not media_item_id_existing:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
@@ -2416,6 +2420,113 @@ class ImagenService:
             presigned_urls=presigned_urls,
         )
 
+    async def _authorize_upscale_gcs_uri(
+        self,
+        gcs_uri: str,
+        user: UserModel,
+    ) -> None:
+        """Verifies that a caller-supplied gs:// URI belongs to an authorized record."""
+        bucket_name = (self.gcs_service.bucket_name or "").strip()
+        if not bucket_name:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Storage bucket is not configured.",
+            )
+        expected_prefix = f"gs://{bucket_name}/"
+        if not gcs_uri.startswith(expected_prefix):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to access this image URI.",
+            )
+
+        relative_path = gcs_uri[len(expected_prefix) :]
+        if (
+            not relative_path
+            or "\\" in relative_path
+            or "?" in relative_path
+            or "#" in relative_path
+            or any(ord(ch) < 32 for ch in relative_path)
+            or any(seg in ("", ".", "..") for seg in relative_path.split("/"))
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid GCS URI path.",
+            )
+
+        db = self.media_repo.db
+        asset_q = select(SourceAsset.workspace_id, SourceAsset.scope).where(
+            SourceAsset.deleted_at.is_(None),
+            or_(
+                SourceAsset.gcs_uri == gcs_uri,
+                SourceAsset.original_gcs_uri == gcs_uri,
+            ),
+        )
+        asset_rows = (await db.execute(asset_q)).all()
+        if any(scope == AssetScopeEnum.SYSTEM for _, scope in asset_rows):
+            return
+
+        media_q = select(MediaItem.workspace_id).where(
+            MediaItem.deleted_at.is_(None),
+            or_(
+                MediaItem.gcs_uris.contains([gcs_uri]),
+                MediaItem.original_gcs_uris.contains([gcs_uri]),
+            ),
+        )
+        media_rows = (await db.execute(media_q)).all()
+
+        candidate_ws_ids = sorted(
+            {
+                ws_id
+                for ws_id in (
+                    [ws for ws, _ in asset_rows] + [ws for (ws,) in media_rows]
+                )
+                if isinstance(ws_id, int) and not isinstance(ws_id, bool)
+            }
+        )
+        ws_auth = WorkspaceAuth(WorkspaceRepository(db))
+        for ws_id in candidate_ws_ids:
+            try:
+                await ws_auth.authorize(ws_id, user)
+                return
+            except HTTPException:
+                continue
+
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this image URI.",
+        )
+
+    @staticmethod
+    def _normalize_upscale_input(raw_image: str | None) -> tuple[str, bool]:
+        """Normalizes upscale image input and validates its URI scheme."""
+        user_image_input = (raw_image or "").strip()
+        if not user_image_input:
+            raise ValueError("Image input is required.")
+        lower_input = user_image_input.lower()
+        if lower_input.startswith(("http://", "https://")):
+            raise ValueError(
+                "HTTP/HTTPS image URIs are not supported for upscaling."
+            )
+        if lower_input.startswith("gs://"):
+            if not user_image_input.startswith("gs://"):
+                raise ValueError("GCS URI scheme must be lowercase gs://.")
+            return user_image_input, True
+        return user_image_input, False
+
+    async def upscale_image_for_user(
+        self,
+        request_dto: UpscaleImagenDto,
+        user: UserModel,
+    ) -> ImageGenerationResult | None:
+        """Authorizes a caller-supplied image input and upscales it."""
+        user_image_input, is_gcs_uri = self._normalize_upscale_input(
+            request_dto.user_image
+        )
+        if is_gcs_uri:
+            await self._authorize_upscale_gcs_uri(user_image_input, user)
+
+        return await self.upscale_image(request_dto=request_dto)
+
     async def upscale_image(
         self,
         request_dto: UpscaleImagenDto,
@@ -2429,36 +2540,33 @@ class ImagenService:
                 if hasattr(request_dto.mime_type, "value")
                 else request_dto.mime_type
             )
-
-            user_image = request_dto.user_image.strip()
-            if user_image.lower().startswith("gs://"):
+            user_image_input, is_gcs_uri = self._normalize_upscale_input(
+                request_dto.user_image
+            )
+            if is_gcs_uri:
                 if (
                     parse_gcs_uri_for_bucket(
-                        user_image, self.gcs_service.bucket_name
+                        user_image_input, self.gcs_service.bucket_name
                     )
                     is None
                 ):
                     raise ValueError("Invalid or disallowed GCS URI.")
                 image_for_api = types.Image(
-                    gcs_uri=user_image,
+                    gcs_uri=user_image_input,
                     mime_type=mime_type_str,
                 )
                 orig_bytes = self.gcs_service.download_bytes_from_gcs(
-                    user_image,
-                )
-            elif user_image.lower().startswith(("http://", "https://")):
-                image_for_api = types.Image(
-                    gcs_uri=user_image,
-                    mime_type=mime_type_str,
+                    user_image_input,
                 )
             else:
                 try:
-                    orig_bytes = base64.b64decode(user_image, validate=True)
-                except (binascii.Error, ValueError) as decode_err:
-                    raise ValueError(
-                        "Invalid user_image: expected a valid GCS URI or "
-                        "base64-encoded image."
-                    ) from decode_err
+                    orig_bytes = base64.b64decode(
+                        user_image_input, validate=True
+                    )
+                except (binascii.Error, ValueError) as exc:
+                    raise ValueError("Invalid base64 image payload.") from exc
+                if not orig_bytes:
+                    raise ValueError("Invalid base64 image payload.")
                 image_for_api = types.Image(
                     image_bytes=orig_bytes,
                     mime_type=mime_type_str,
