@@ -16,6 +16,7 @@
 
 import {CdkDragDrop} from '@angular/cdk/drag-drop';
 import {
+  ChangeDetectorRef,
   Component,
   DestroyRef,
   OnDestroy,
@@ -146,6 +147,7 @@ export type Edge = {
 })
 export class WorkflowEditorComponent implements OnInit, OnDestroy {
   private platformId = inject(PLATFORM_ID);
+  private cdr = inject(ChangeDetectorRef);
   // --- Component Mode & State ---
   EditorMode = EditorMode;
   mode: EditorMode = EditorMode.Create;
@@ -1483,8 +1485,9 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     }
     this.addOutputFitTimer = setTimeout(() => {
       this.addOutputFitTimer = null;
+      this.cdr.detectChanges();
       this.ensureUserInputClearsBottomToolbar();
-    }, 0);
+    }, 50);
   }
 
   private ensureUserInputClearsBottomToolbar(): void {
@@ -2008,7 +2011,10 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
       this.selectedNodeId = null;
       this.loadNodePositions();
       this.saveHistoryState();
-      setTimeout(() => this.updateEdges(), 100);
+      setTimeout(() => {
+        this.updateEdges();
+        this.fitView(0);
+      }, 100);
       return;
     }
 
@@ -2170,7 +2176,7 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     const vh = containerEl.clientHeight || window.innerHeight || 800;
 
     const PADDING_X = 100;
-    const PADDING_TOP = 120;
+    const PADDING_TOP = 152;
     const PADDING_BOTTOM = 180;
 
     const availableWidth = Math.max(vw - 2 * PADDING_X, 200);
@@ -2245,6 +2251,12 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
         );
     }
     if (el) {
+      if (el.offsetWidth > 0 && el.offsetHeight > 0) {
+        return {
+          width: el.offsetWidth,
+          height: el.offsetHeight,
+        };
+      }
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         return {

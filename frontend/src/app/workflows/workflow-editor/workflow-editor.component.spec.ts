@@ -2572,9 +2572,36 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       component.fitView(0);
 
       expect(appliedTransform).not.toBeNull();
+      const topEdge = appliedTransform!.y;
       const bottomEdge = appliedTransform!.y + 460 * appliedTransform!.k;
+      // Floating top header bar occupies ~136px; keep >= 152px top clearance.
+      expect(topEdge).toBeGreaterThanOrEqual(151);
       // Floating Add Node + Fit View controls occupy ~124-140px at bottom; keep >= 180px clearance.
       expect(720 - bottomEdge).toBeGreaterThanOrEqual(179);
+    });
+
+    it('prefers unscaled offsetWidth/offsetHeight in getNodeDimensions so in-flight zoom transitions do not skew fitView', () => {
+      const content = document.createElement('div');
+      const userInputNode = document.createElement('div');
+      userInputNode.className = 'user-input-node';
+      Object.defineProperty(userInputNode, 'offsetWidth', {value: 400});
+      Object.defineProperty(userInputNode, 'offsetHeight', {value: 580});
+      spyOn(userInputNode, 'getBoundingClientRect').and.returnValue({
+        width: 300,
+        height: 435,
+      } as DOMRect);
+      content.appendChild(userInputNode);
+
+      const internals = component as unknown as EditorTestInternals & {
+        canvasContent: {nativeElement: HTMLElement};
+      };
+      internals.canvasContent = {nativeElement: content};
+      internals.currentTransform = {x: 0, y: 0, k: 0.92};
+
+      expect(internals.getNodeDimensions(NodeTypes.USER_INPUT)).toEqual({
+        width: 400,
+        height: 580,
+      });
     });
 
     it('calls fitView when addOutput pushes User Input into the bottom toolbar clearance on a blank workflow and clears pending timer on destroy', fakeAsync(() => {
@@ -2593,7 +2620,7 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       const fitSpy = spyOn(component, 'fitView');
 
       component.addOutput('Extra Param', 'text');
-      tick(0);
+      tick(50);
 
       expect(fitSpy).toHaveBeenCalledOnceWith(200);
 
@@ -2601,7 +2628,7 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       fitSpy.calls.reset();
       component.addOutput('Another Param', 'text');
       component.ngOnDestroy();
-      tick(10);
+      tick(60);
       expect(fitSpy).not.toHaveBeenCalled();
       discardPeriodicTasks();
     }));
@@ -2632,7 +2659,7 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       const fitSpy = spyOn(component, 'fitView');
 
       component.addOutput('Extra Param', 'text');
-      tick(0);
+      tick(50);
 
       expect(fitSpy).not.toHaveBeenCalled();
       expect(appliedTransform).not.toBeNull();
@@ -2677,14 +2704,14 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
 
       // safeBottom = 590 - 16 = 574; bottom 610 => overlap = 36 => y = 100 - 36 = 64.
       component.addOutput('Extra Param', 'text');
-      tick(0);
+      tick(50);
       expect(appliedTransform!.y).toBe(64);
 
       // Zero-height hidden toolbar falls back to containerBottom - 180 = 540 => overlap = 70 => y = 30.
       appliedTransform = null;
       toolbarRectSpy.and.returnValue({top: 0, height: 0} as DOMRect);
       component.addOutput('Second Param', 'text');
-      tick(0);
+      tick(50);
       expect(appliedTransform!.y).toBe(30);
       discardPeriodicTasks();
     }));
