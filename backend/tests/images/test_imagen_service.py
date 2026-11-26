@@ -1154,6 +1154,130 @@ def test_gemini_generate_image_auto_aspect_ratio(mock_gcs_service):
     assert config.image_config.aspect_ratio is None
 
 
+def test_gemini_generate_image_skips_thought_images_for_high_res(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    thought_img_part = types.Part(
+        thought=True,
+        inline_data=types.Blob(data=b"draft-1k-bytes", mime_type="image/png"),
+    )
+    thought_text_part = types.Part(thought=True, text="Drafting layout")
+    final_img_part = types.Part(
+        thought=False,
+        inline_data=types.Blob(data=b"final-4k-bytes", mime_type="image/png"),
+    )
+    response = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(
+                    role="model",
+                    parts=[thought_img_part, thought_text_part, final_img_part],
+                )
+            )
+        ]
+    )
+    mock_client.models.generate_content.return_value = response
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/final-4k.png"
+
+    image_obj, _ = gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt="High resolution studio product photo",
+        model=GenerationModelEnum.GEMINI_3_PRO_IMAGE,
+        bucket_name="bucket",
+        resolution="4K",
+    )
+
+    assert image_obj is not None
+    assert image_obj.image.gcs_uri == "gs://bucket/final-4k.png"
+    mock_gcs_service.store_to_gcs.assert_called_once()
+    assert (
+        mock_gcs_service.store_to_gcs.call_args.kwargs["contents"]
+        == b"final-4k-bytes"
+    )
+    config = mock_client.models.generate_content.call_args.kwargs["config"]
+    assert config.image_config.image_size == "4K"
+
+
+def test_gemini_generate_image_returns_none_when_only_thought_images(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    thought_img_part = types.Part(
+        thought=True,
+        inline_data=types.Blob(data=b"draft-1k-bytes", mime_type="image/png"),
+    )
+    response = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(role="model", parts=[thought_img_part])
+            )
+        ]
+    )
+    mock_client.models.generate_content.return_value = response
+
+    image_obj, grounding = gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt="Only thought draft",
+        model=GenerationModelEnum.GEMINI_3_PRO_IMAGE,
+        bucket_name="bucket",
+        resolution="2K",
+    )
+
+    assert image_obj is None
+    assert grounding is None
+    mock_gcs_service.store_to_gcs.assert_not_called()
+
+
+def test_gemini_generate_image_prefers_last_non_thought_image(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    first_part = types.Part(
+        inline_data=types.Blob(data=b"first-bytes", mime_type="image/png"),
+    )
+    final_part = types.Part(
+        inline_data=types.Blob(data=b"final-2k-bytes", mime_type="image/jpeg"),
+    )
+    response = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(
+                    role="model", parts=[first_part, final_part]
+                )
+            )
+        ]
+    )
+    mock_client.models.generate_content.return_value = response
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/final-2k.jpg"
+
+    image_obj, _ = gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt="Multi-part response",
+        model=GenerationModelEnum.GEMINI_3_PRO_IMAGE,
+        bucket_name="bucket",
+        resolution="2K",
+    )
+
+    assert image_obj is not None
+    assert image_obj.image.gcs_uri == "gs://bucket/final-2k.jpg"
+    assert image_obj.image.mime_type == "image/jpeg"
+    mock_gcs_service.store_to_gcs.assert_called_once()
+    assert (
+        mock_gcs_service.store_to_gcs.call_args.kwargs["contents"]
+        == b"final-2k-bytes"
+    )
+
+
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")

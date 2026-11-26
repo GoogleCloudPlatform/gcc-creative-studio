@@ -560,7 +560,7 @@ def gemini_generate_image(
 
             grounding_metadata = None
 
-            for candidate in response.candidates:
+            for candidate in response.candidates or []:
                 if (
                     candidate.grounding_metadata
                     and candidate.grounding_metadata.grounding_chunks
@@ -571,38 +571,42 @@ def gemini_generate_image(
                     )
 
                 if candidate.content and candidate.content.parts:
+                    selected_inline_data = None
                     for part in candidate.content.parts:
-                        if part.inline_data:
-                            # The API returns image data as a base64 encoded
-                            # string
-                            image_data_base64 = part.inline_data.data or ""
-                            content_type = (
-                                part.inline_data.mime_type or "image/png"
-                            )
+                        if isinstance(part.thought, bool) and part.thought:
+                            continue
+                        if part.inline_data and part.inline_data.data:
+                            selected_inline_data = part.inline_data
 
-                            # Upload using our GCS service
-                            image_url = gcs_service.store_to_gcs(
-                                folder="gemini_images",
-                                file_name=str(uuid.uuid4()),
-                                mime_type=content_type,
-                                contents=image_data_base64,
-                                bucket_name=bucket_name,
-                            )
-                            if not image_url:
-                                logger.debug("Error: image url not generated ")
-                                return None, None
+                    if selected_inline_data:
+                        image_data = selected_inline_data.data
+                        content_type = (
+                            selected_inline_data.mime_type or "image/png"
+                        )
 
-                            # Create a standard types.Image object
-                            image_object = types.Image(
-                                gcs_uri=image_url,
-                                mime_type=content_type,
-                            )
-                            # Wrap it in a types.GeneratedImage and return
-                            # along with grounding metadata
-                            return (
-                                types.GeneratedImage(image=image_object),
-                                grounding_metadata,
-                            )
+                        # Upload using our GCS service
+                        image_url = gcs_service.store_to_gcs(
+                            folder="gemini_images",
+                            file_name=str(uuid.uuid4()),
+                            mime_type=content_type,
+                            contents=image_data,
+                            bucket_name=bucket_name,
+                        )
+                        if not image_url:
+                            logger.debug("Error: image url not generated ")
+                            return None, None
+
+                        # Create a standard types.Image object
+                        image_object = types.Image(
+                            gcs_uri=image_url,
+                            mime_type=content_type,
+                        )
+                        # Wrap it in a types.GeneratedImage and return
+                        # along with grounding metadata
+                        return (
+                            types.GeneratedImage(image=image_object),
+                            grounding_metadata,
+                        )
 
             logger.debug("No image data found in the API response stream.")
             return None, None  # Return None if no image was found
