@@ -15,6 +15,7 @@
 
 
 import io
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -33,6 +34,7 @@ from src.source_assets.schema.source_asset_model import (
 from src.source_assets.source_asset_service import (
     MAX_INLINE_THUMBNAIL_BYTES,
     SourceAssetService,
+    _resolve_safe_temp_path,
 )
 from src.users.user_model import UserModel
 
@@ -1228,3 +1230,145 @@ async def test_finalize_direct_upload_persists_validated_folder_id(
     created_asset = mock_dependencies["repo"].create.call_args.args[0]
     assert created_asset.folder_id == 14
     assert res.folder_id == 14
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("raw_filename", "expected_basename"),
+    [
+        ("../../../escaped.mp4", "escaped.mp4"),
+        ("/abs_escaped.mp4", "abs_escaped.mp4"),
+        ("..\\..\\backslash_escaped.mp4", "backslash_escaped.mp4"),
+        ("..", "asset"),
+        (".", "asset"),
+        ("subdir/", "asset"),
+        ("evil\x00.mp4", "evil.mp4"),
+    ],
+)
+@patch("src.source_assets.source_asset_service.get_video_dimensions")
+@patch("src.source_assets.source_asset_service.generate_thumbnail")
+async def test_upload_asset_video_sanitizes_traversal_filename(
+    mock_generate_thumbnail,
+    mock_get_dimensions,
+    service,
+    mock_dependencies,
+    sample_user,
+    tmp_path,
+    monkeypatch,
+    raw_filename,
+    expected_basename,
+):
+    escape_dir = tmp_path / "escape_root"
+    escape_dir.mkdir()
+    monkeypatch.chdir(escape_dir)
+
+    filename = (
+        str(tmp_path / "abs_escaped.mp4")
+        if raw_filename == "/abs_escaped.mp4"
+        else raw_filename
+    )
+
+    mock_get_dimensions.return_value = (1920, 1080)
+    mock_generate_thumbnail.return_value = None
+    mock_dependencies["repo"].find_by_hash.return_value = None
+    mock_dependencies["gcs_service"].upload_file_to_gcs.return_value = (
+        "gs://bucket/vid.mp4"
+    )
+    mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
+        "https://signed.url"
+    )
+    mock_dependencies["repo"].create.side_effect = (
+        lambda model: model.model_copy(update={"id": 201})
+    )
+
+    res = await service.upload_asset(
+        user=sample_user,
+        file_bytes=b"fake_video_bytes",
+        filename=filename,
+        workspace_id=1,
+        mime_type="video/mp4",
+    )
+
+    assert res.id == 201
+    assert not (tmp_path / "abs_escaped.mp4").exists()
+    assert not (tmp_path / "escaped.mp4").exists()
+    assert not (escape_dir / "escaped.mp4").exists()
+    assert not (escape_dir / "temp" / "escaped.mp4").exists()
+    assert not (escape_dir / "temp" / "source_assets" / "escaped.mp4").exists()
+
+    upload_call = mock_dependencies["gcs_service"].upload_file_to_gcs.call_args
+    local_path = Path(upload_call.kwargs["local_path"])
+    temp_root = (escape_dir / "temp" / "source_assets").resolve()
+    assert local_path.name == expected_basename
+    assert temp_root in local_path.resolve().parents
+
+    blob_name = upload_call.kwargs["destination_blob_name"]
+    assert blob_name.endswith(f"/{expected_basename}")
+    assert ".." not in blob_name
+    assert "\\" not in blob_name
+
+    created_asset = mock_dependencies["repo"].create.call_args.args[0]
+    assert "/" not in created_asset.original_filename
+    assert "\\" not in created_asset.original_filename
+    assert ".." not in created_asset.original_filename
+
+
+@pytest.mark.anyio
+@patch("src.source_assets.source_asset_service.generate_thumbnail")
+async def test_create_from_gcs_uri_video_sanitizes_filename(
+    mock_thumb,
+    service,
+    mock_dependencies,
+    sample_user,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.chdir(tmp_path)
+    mock_dependencies["gcs_service"].download_bytes_from_gcs.return_value = (
+        b"dummy_video_bytes"
+    )
+    mock_dependencies["repo"].find_by_hash.return_value = None
+    mock_dependencies["gcs_service"].upload_file_to_gcs.return_value = (
+        "gs://bucket/out.mp4"
+    )
+    mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
+        "https://signed.url"
+    )
+    mock_dependencies["repo"].create.side_effect = (
+        lambda model: model.model_copy(update={"id": 202})
+    )
+    mock_thumb.return_value = None
+
+    with patch.object(
+        service,
+        "_get_and_validate_aspect_ratio",
+        return_value=AspectRatioEnum.RATIO_16_9,
+    ):
+        res = await service.create_from_gcs_uri(
+            user=sample_user,
+            workspace_id=1,
+            gcs_uri="gs://input/sub\\..\\evil.mp4",
+        )
+
+    assert res.id == 202
+    upload_call = mock_dependencies["gcs_service"].upload_file_to_gcs.call_args
+    local_path = Path(upload_call.kwargs["local_path"])
+    assert local_path.name == "evil.mp4"
+    assert (tmp_path / "temp" / "source_assets").resolve() in (
+        local_path.resolve().parents
+    )
+    assert upload_call.kwargs["destination_blob_name"].endswith("/evil.mp4")
+    created_asset = mock_dependencies["repo"].create.call_args.args[0]
+    assert created_asset.original_filename == "evil.mp4"
+
+
+def test_resolve_safe_temp_path_rejects_symlink_escape(tmp_path):
+    temp_dir = tmp_path / "sandbox"
+    temp_dir.mkdir()
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"secret")
+    (temp_dir / "link.mp4").symlink_to(outside)
+
+    with pytest.raises(HTTPException) as exc_info:
+        _resolve_safe_temp_path(str(temp_dir), "link.mp4")
+    assert exc_info.value.status_code == 400

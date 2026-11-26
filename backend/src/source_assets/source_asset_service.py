@@ -77,6 +77,35 @@ logger = logging.getLogger(__name__)
 MAX_INLINE_THUMBNAIL_BYTES = 50 * 1024 * 1024
 
 
+def _sanitize_filename(filename: str | None, default: str = "asset") -> str:
+    """Returns a single-segment filename safe for temp files and GCS paths."""
+    if not filename:
+        return default
+    cleaned = filename.replace("\x00", "").replace("\\", "/")
+    base = os.path.basename(cleaned).strip()
+    if not base or base in {".", ".."}:
+        return default
+    return base
+
+
+def _resolve_safe_temp_path(
+    temp_dir: str, filename: str | None, default: str = "asset"
+) -> tuple[str, str]:
+    """Resolves a path strictly inside temp_dir and returns (path, safe_name)."""
+    safe_name = _sanitize_filename(filename, default=default)
+    resolved_temp_dir = os.path.realpath(temp_dir)
+    local_path = os.path.realpath(os.path.join(resolved_temp_dir, safe_name))
+    if (
+        os.path.commonpath([resolved_temp_dir, local_path]) != resolved_temp_dir
+        or local_path == resolved_temp_dir
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid filename.",
+        )
+    return local_path, safe_name
+
+
 class SourceAssetService:
     """Provides business logic for managing user-uploaded assets."""
 
@@ -357,7 +386,9 @@ class SourceAssetService:
             if is_video:
                 # --- Video Upload Logic ---
                 os.makedirs(temp_dir, exist_ok=True)
-                local_path = os.path.join(temp_dir, filename or "asset")
+                local_path, safe_video_name = _resolve_safe_temp_path(
+                    temp_dir, filename, default="asset"
+                )
                 with open(local_path, "wb") as buffer:
                     buffer.write(contents)
 
@@ -372,7 +403,9 @@ class SourceAssetService:
                 # Upload the original video
                 final_gcs_uri = self.gcs_service.upload_file_to_gcs(
                     local_path=local_path,
-                    destination_blob_name=f"source_assets/{user.id}/{file_hash}/{filename}",
+                    destination_blob_name=(
+                        f"source_assets/{user.id}/{file_hash}/{safe_video_name}"
+                    ),
                     mime_type="video/mp4",
                 )
 
@@ -391,9 +424,10 @@ class SourceAssetService:
 
                 # Determine audio mime type
                 audio_mime = mime_type or "audio/mpeg"
-                file_extension = (
-                    os.path.splitext(filename or "audio.mp3")[1] or ".mp3"
+                safe_audio_name = _sanitize_filename(
+                    filename, default="audio.mp3"
                 )
+                file_extension = os.path.splitext(safe_audio_name)[1] or ".mp3"
 
                 # Upload the audio file directly
                 final_gcs_uri = self.gcs_service.store_to_gcs(
@@ -597,7 +631,7 @@ class SourceAssetService:
             original_gcs_uri=original_gcs_uri,
             gcs_uri=final_gcs_uri,
             thumbnail_gcs_uri=thumbnail_gcs_uri,
-            original_filename=filename or "untitled",
+            original_filename=_sanitize_filename(filename, default="untitled"),
             mime_type=mime_type,
             file_hash=file_hash,
             scope=final_scope,
@@ -620,7 +654,13 @@ class SourceAssetService:
         Uses same strategy as: backend/src/brand_guidelines/brand_guideline_service.py
         """
         file_uuid = str(uuid.uuid4())
-        destination_blob_name = f"source_assets/{current_user.id}/uploads/{file_uuid}/{os.path.basename(request_dto.filename)}"
+        safe_upload_name = _sanitize_filename(
+            request_dto.filename, default="asset"
+        )
+        destination_blob_name = (
+            f"source_assets/{current_user.id}/uploads/{file_uuid}/"
+            f"{safe_upload_name}"
+        )
 
         signed_url, gcs_uri = await asyncio.to_thread(
             self.iam_signer.generate_v4_upload_signed_url,
@@ -737,7 +777,9 @@ class SourceAssetService:
             original_gcs_uri=request_dto.gcs_uri,
             gcs_uri=request_dto.gcs_uri,
             thumbnail_gcs_uri=thumbnail_gcs_uri,
-            original_filename=request_dto.filename or "untitled",
+            original_filename=_sanitize_filename(
+                request_dto.filename, default="untitled"
+            ),
             mime_type=mime_type_enum,
             file_hash=file_hash,
             scope=final_scope,
@@ -999,7 +1041,9 @@ class SourceAssetService:
             return await self._create_asset_response(existing_asset)
 
         # 4. Determine details
-        filename = gcs_uri.rsplit("/", maxsplit=1)[-1]
+        filename = _sanitize_filename(
+            gcs_uri.rsplit("/", maxsplit=1)[-1], default="asset"
+        )
         mime_type_guess, _ = mimetypes.guess_type(filename)
         is_video = mime_type_guess and "video" in mime_type_guess
 
@@ -1021,7 +1065,9 @@ class SourceAssetService:
             if is_video:
                 # --- Video Upload Logic ---
                 os.makedirs(temp_dir, exist_ok=True)
-                local_path = os.path.join(temp_dir, filename)
+                local_path, filename = _resolve_safe_temp_path(
+                    temp_dir, filename, default="asset"
+                )
                 with open(local_path, "wb") as buffer:
                     buffer.write(contents)
 
