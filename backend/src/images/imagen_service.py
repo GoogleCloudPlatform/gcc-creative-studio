@@ -72,6 +72,7 @@ from src.workspaces.generation_workspace import (
     GenerationContext,
     WorkerReferenceAuthorizer,
     ensure_can_reference_inputs,
+    ensure_can_use_brand_guideline,
     get_active_media_item,
     is_asset_deleted,
     resolve_generation_context,
@@ -2322,6 +2323,12 @@ class ImagenService:
                 explicit_parent_id=request_dto.parent_media_item_id,
                 source_media_items=request_dto.source_media_items,
             )
+        )
+        await ensure_can_use_brand_guideline(
+            self.media_repo.db,
+            user,
+            request_dto.brand_guideline_id,
+            ctx.brand_workspace_id,
         )
         # Create a placeholder document
         placeholder_item = MediaItemModel(

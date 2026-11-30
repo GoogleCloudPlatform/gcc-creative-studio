@@ -81,6 +81,7 @@ import {AppRoutingModule} from './app-routing.module';
 import {AppComponent} from './app.component';
 import {AudioComponent} from './audio/audio.component';
 import {AuthInterceptor} from './auth.interceptor';
+import {BrandGuidelinesCatalogueComponent} from './brand-guidelines/brand-guidelines-catalogue.component';
 
 import {FlowPromptBoxComponent} from './common/components/flow-prompt-box/flow-prompt-box.component';
 import {ImageCropperDialogComponent} from './common/components/image-cropper-dialog/image-cropper-dialog.component';
@@ -166,6 +167,7 @@ import {SafeUrlPipe} from './common/pipes/safe-url.pipe';
     BatchExecutionModalComponent,
     UpscaleComponent,
     FeedbackFabComponent,
+    BrandGuidelinesCatalogueComponent,
   ],
   imports: [
     BrowserModule,

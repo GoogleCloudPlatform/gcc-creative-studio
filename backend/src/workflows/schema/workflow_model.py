@@ -28,7 +28,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PositiveInt,
     field_validator,
+    model_validator,
 )
 from sqlalchemy import DateTime, ForeignKey, String, func
 from sqlalchemy.dialects.postgresql import JSONB
@@ -230,10 +232,19 @@ class GenerateVideoSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     model: str
     brand_guidelines: bool = False
+    brand_guideline_id: PositiveInt | None = None
     aspect_ratio: str = "16:9"
     duration_seconds: int = 8
     input_mode: str | None = None
     resolution: Literal["1K", "2K", "4K"] = "1K"
+
+    @model_validator(mode="after")
+    def _validate_brand_guideline_pin(self) -> "GenerateVideoSettings":
+        if self.brand_guideline_id is not None and not self.brand_guidelines:
+            raise ValueError(
+                "brand_guideline_id requires brand_guidelines=True."
+            )
+        return self
 
 
 class GenerateVideoStep(BaseStep[GenerateVideoInputs, GenerateVideoSettings]):
@@ -299,10 +310,19 @@ class ImageSettings(BaseModel):
     model: str | None = "gemini-3.1-flash-image"
     aspect_ratio: str | None = "1:1"
     brand_guidelines: bool = False
+    brand_guideline_id: PositiveInt | None = None
     resolution: Literal["1K", "2K", "4K"] = "1K"
     upscale_factor: Literal["x2", "x3", "x4"] = "x2"
     enhance_input_image: bool = False
     image_preservation_factor: float | None = None
+
+    @model_validator(mode="after")
+    def _validate_brand_guideline_pin(self) -> "ImageSettings":
+        if self.brand_guideline_id is not None and not self.brand_guidelines:
+            raise ValueError(
+                "brand_guideline_id requires brand_guidelines=True."
+            )
+        return self
 
 
 class ImageStep(BaseStep[ImageInputs, ImageSettings]):

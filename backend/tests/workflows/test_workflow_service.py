@@ -1961,3 +1961,243 @@ class TestWorkflowCollapsedState:
         )
         assert fetched is not None
         assert fetched.steps[0].collapsed is True
+
+
+class TestWorkflowBrandGuidelinePinning:
+    """Tests for pre-flight pinned brand guideline validation and template portability."""
+
+    @pytest.mark.anyio
+    async def test_submit_run_validates_pinned_brand_guidelines_deduplicated(
+        self, workflow_service, mock_run_repo, sample_user
+    ):
+        from src.workflows.schema.workflow_model import (
+            GenerateVideoInputs,
+            GenerateVideoSettings,
+            GenerateVideoStep,
+            ImageInputs,
+            ImageSettings,
+            ImageStep,
+        )
+
+        wf = WorkflowModel(
+            id="wf-pinned",
+            user_id=sample_user.id,
+            name="Pinned Brand Workflow",
+            steps=[
+                ImageStep(
+                    step_id="img_gen",
+                    inputs=ImageInputs(prompt="Hero banner"),
+                    settings=ImageSettings(
+                        mode="generate_image",
+                        brand_guidelines=True,
+                        brand_guideline_id=12,
+                    ),
+                ),
+                ImageStep(
+                    step_id="img_upscale",
+                    inputs=ImageInputs(input_image=99),
+                    settings=ImageSettings(
+                        mode="upscale_image",
+                        brand_guidelines=True,
+                        brand_guideline_id=999,  # ignored for upscale mode
+                    ),
+                ),
+                GenerateVideoStep(
+                    step_id="vid_gen",
+                    inputs=GenerateVideoInputs(prompt="Promo clip"),
+                    settings=GenerateVideoSettings(
+                        model="veo-3.1-generate-001",
+                        brand_guidelines=True,
+                        brand_guideline_id=12,  # duplicate ID
+                    ),
+                ),
+                ImageStep(
+                    step_id="img_edit",
+                    inputs=ImageInputs(prompt="Tweak logo", input_images=5),
+                    settings=ImageSettings(
+                        mode="edit_image",
+                        brand_guidelines=True,
+                        brand_guideline_id=25,
+                    ),
+                ),
+            ],
+        )
+        workflow_service.get_by_id = AsyncMock(return_value=wf)
+        workflow_service._ensure_gcp_workflow_is_current = AsyncMock()
+
+        with patch(
+            "src.workflows.workflow_service.ensure_can_use_brand_guideline",
+            new=AsyncMock(),
+        ) as mock_ensure:
+            await workflow_service.submit_run(
+                workflow_id="wf-pinned",
+                args={"workspace_id": 7},
+                user=sample_user,
+                trigger_dispatch=False,
+                ensure_current=False,
+            )
+
+        assert mock_ensure.await_count == 2
+        assert mock_ensure.await_args_list[0].args == (
+            workflow_service.workflow_repository.db,
+            sample_user,
+            12,
+            7,
+        )
+        assert mock_ensure.await_args_list[1].args == (
+            workflow_service.workflow_repository.db,
+            sample_user,
+            25,
+            7,
+        )
+        mock_run_repo.create.assert_awaited_once()
+
+    @pytest.mark.anyio
+    async def test_submit_run_rejects_pinned_kit_without_workspace_id(
+        self, workflow_service, mock_run_repo, sample_user
+    ):
+        from fastapi import HTTPException
+
+        from src.workflows.schema.workflow_model import (
+            ImageInputs,
+            ImageSettings,
+            ImageStep,
+        )
+
+        wf = WorkflowModel(
+            id="wf-pinned-no-ws",
+            user_id=sample_user.id,
+            name="Pinned No WS",
+            steps=[
+                ImageStep(
+                    step_id="img_1",
+                    inputs=ImageInputs(prompt="Banner"),
+                    settings=ImageSettings(
+                        mode="generate_image",
+                        brand_guidelines=True,
+                        brand_guideline_id=42,
+                    ),
+                )
+            ],
+        )
+        workflow_service.get_by_id = AsyncMock(return_value=wf)
+        workflow_service._ensure_gcp_workflow_is_current = AsyncMock()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await workflow_service.submit_run(
+                workflow_id="wf-pinned-no-ws",
+                args={},
+                user=sample_user,
+                trigger_dispatch=False,
+                ensure_current=False,
+            )
+
+        assert exc_info.value.status_code == 400
+        mock_run_repo.create.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_submit_run_propagates_brand_guideline_access_error(
+        self, workflow_service, mock_run_repo, sample_user
+    ):
+        from fastapi import HTTPException
+
+        from src.workflows.schema.workflow_model import (
+            GenerateVideoInputs,
+            GenerateVideoSettings,
+            GenerateVideoStep,
+        )
+
+        wf = WorkflowModel(
+            id="wf-pinned-denied",
+            user_id=sample_user.id,
+            name="Pinned Denied",
+            steps=[
+                GenerateVideoStep(
+                    step_id="vid_1",
+                    inputs=GenerateVideoInputs(prompt="Trailer"),
+                    settings=GenerateVideoSettings(
+                        model="veo-3.1-generate-001",
+                        brand_guidelines=True,
+                        brand_guideline_id=77,
+                    ),
+                )
+            ],
+        )
+        workflow_service.get_by_id = AsyncMock(return_value=wf)
+        workflow_service._ensure_gcp_workflow_is_current = AsyncMock()
+
+        with patch(
+            "src.workflows.workflow_service.ensure_can_use_brand_guideline",
+            new=AsyncMock(
+                side_effect=HTTPException(
+                    status_code=400,
+                    detail="Brand guideline does not belong to the active workspace.",
+                )
+            ),
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                await workflow_service.submit_run(
+                    workflow_id="wf-pinned-denied",
+                    args={"workspace_id": 7},
+                    user=sample_user,
+                    trigger_dispatch=False,
+                    ensure_current=False,
+                )
+
+        assert exc_info.value.status_code == 400
+        mock_run_repo.create.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_create_template_strips_pinned_brand_guideline_ids(
+        self, workflow_service, sample_user
+    ):
+        from src.workflows.schema.workflow_model import (
+            GenerateVideoInputs,
+            GenerateVideoSettings,
+            GenerateVideoStep,
+            ImageInputs,
+            ImageSettings,
+            ImageStep,
+        )
+        from src.workflows.schema.workflow_template_model import (
+            WorkflowTemplateCreateDto,
+        )
+
+        workflow_service.workflow_template_repository = AsyncMock()
+        workflow_service.workflow_template_repository.get_by_user_and_name.return_value = (
+            None
+        )
+        workflow_service.workflow_template_repository.create.side_effect = (
+            lambda model: model
+        )
+
+        dto = WorkflowTemplateCreateDto(
+            name="Portable Brand Template",
+            description="Template with pinned kits stripped",
+            steps=[
+                ImageStep(
+                    step_id="img_1",
+                    inputs=ImageInputs(prompt="Hero"),
+                    settings=ImageSettings(
+                        mode="generate_image",
+                        brand_guidelines=True,
+                        brand_guideline_id=15,
+                    ),
+                ),
+                GenerateVideoStep(
+                    step_id="vid_1",
+                    inputs=GenerateVideoInputs(prompt="Teaser"),
+                    settings=GenerateVideoSettings(
+                        model="veo-3.1-generate-001",
+                        brand_guidelines=True,
+                        brand_guideline_id=19,
+                    ),
+                ),
+            ],
+        )
+
+        created = await workflow_service.create_template(dto, sample_user)
+        assert created.steps[0].settings.brand_guidelines is True
+        assert created.steps[0].settings.brand_guideline_id is None
+        assert created.steps[1].settings.brand_guidelines is True
+        assert created.steps[1].settings.brand_guideline_id is None

@@ -18,6 +18,7 @@ import {NgModule} from '@angular/core';
 import {RouterModule, Routes} from '@angular/router';
 import {AdminAuthGuard} from './admin/admin-auth.guard';
 import {AudioComponent} from './audio/audio.component';
+import {BrandGuidelinesCatalogueComponent} from './brand-guidelines/brand-guidelines-catalogue.component';
 import {AuthGuardService} from './common/services/auth.guard.service';
 import {FunTemplatesComponent} from './fun-templates/fun-templates.component';
 import {MediaDetailComponent} from './gallery/media-detail/media-detail.component';
@@ -110,6 +111,11 @@ const routes: Routes = [
   {
     path: 'imagen-upscale',
     component: UpscaleComponent,
+    canActivate: [AuthGuardService],
+  },
+  {
+    path: 'brand-guidelines',
+    component: BrandGuidelinesCatalogueComponent,
     canActivate: [AuthGuardService],
   },
 ];

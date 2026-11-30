@@ -23,7 +23,8 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.common.schema.media_item_model import MediaItem
+from src.brand_guidelines.schema.brand_guideline_model import BrandGuideline
+from src.common.schema.media_item_model import JobStatusEnum, MediaItem
 from src.folders.output_folder import (
     OUTPUT_FOLDER_NOT_FOUND_DETAIL,
     resolve_output_folder_id,
@@ -297,3 +298,54 @@ class WorkerReferenceAuthorizer:
             return True
         except HTTPException:
             return False
+
+
+async def ensure_can_use_brand_guideline(
+    db: AsyncSession,
+    user: UserModel,
+    brand_guideline_id: int | None,
+    brand_workspace_id: int,
+) -> None:
+    """Validates an explicit brand_guideline_id against the caller's active shared workspace."""
+    if brand_guideline_id is None:
+        return
+
+    stmt = select(
+        BrandGuideline.id,
+        BrandGuideline.workspace_id,
+        BrandGuideline.status,
+    ).where(BrandGuideline.id == brand_guideline_id)
+    row = (await db.execute(stmt)).first()
+    if row is None:
+        raise HTTPException(404, detail="Brand guideline not found.")
+
+    _, guideline_ws_id, guideline_status = row
+    if guideline_ws_id is None:
+        raise HTTPException(
+            400,
+            detail="Brand guideline does not belong to the active shared workspace.",
+        )
+
+    ws_auth = WorkspaceAuth(WorkspaceRepository(db))
+    guideline_ws = await ws_auth.authorize(guideline_ws_id, user)
+    if guideline_ws.scope == WorkspaceScopeEnum.PERSONAL:
+        raise HTTPException(
+            400,
+            detail="Brand guidelines are only available in shared workspaces.",
+        )
+    if guideline_ws_id != brand_workspace_id:
+        raise HTTPException(
+            400,
+            detail="Brand guideline does not belong to the active shared workspace.",
+        )
+
+    status_val = (
+        guideline_status.value
+        if isinstance(guideline_status, JobStatusEnum)
+        else str(guideline_status)
+    )
+    if status_val != JobStatusEnum.COMPLETED.value:
+        raise HTTPException(
+            400,
+            detail="Brand guideline is not ready for use yet.",
+        )

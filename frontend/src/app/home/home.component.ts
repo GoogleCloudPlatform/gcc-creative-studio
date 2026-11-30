@@ -117,6 +117,7 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     addWatermark: false,
     negativePrompt: '',
     useBrandGuidelines: false,
+    brandGuidelineId: null,
     enhancePrompt: false,
     googleSearch: false,
     resolution: '1K',
@@ -404,6 +405,7 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       this.searchRequest.numberOfMedia = state.numberOfMedia;
       this.searchRequest.composition = state.composition;
       this.searchRequest.useBrandGuidelines = state.useBrandGuidelines;
+      this.searchRequest.brandGuidelineId = state.brandGuidelineId ?? null;
       this.searchRequest.enhancePrompt = state.enhancePrompt;
       this.currentMode = state.mode;
 
@@ -447,6 +449,7 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       numberOfMedia: this.searchRequest.numberOfMedia,
       composition: this.searchRequest.composition || null,
       useBrandGuidelines: this.searchRequest.useBrandGuidelines,
+      brandGuidelineId: this.searchRequest.brandGuidelineId ?? null,
       enhancePrompt: this.searchRequest.enhancePrompt || false,
       mode: this.currentMode,
       referenceVideo: this.referenceVideo,
@@ -474,6 +477,7 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     this.searchRequest.numberOfMedia = state.numberOfMedia;
     this.searchRequest.composition = state.composition;
     this.searchRequest.useBrandGuidelines = state.useBrandGuidelines;
+    this.searchRequest.brandGuidelineId = state.brandGuidelineId ?? null;
     this.searchRequest.enhancePrompt = state.enhancePrompt;
 
     this.negativePhrases = state.negativePrompt
@@ -780,6 +784,15 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     this.saveState();
   }
 
+  onBrandGuidelineSelectionChange(selection: {
+    useBrandGuidelines: boolean;
+    brandGuidelineId: number | null;
+  }): void {
+    this.searchRequest.useBrandGuidelines = selection.useBrandGuidelines;
+    this.searchRequest.brandGuidelineId = selection.brandGuidelineId;
+    this.saveState();
+  }
+
   selectComposition(composition: string): void {
     this.searchRequest.composition === composition
       ? (this.searchRequest.composition = null)
@@ -860,8 +873,19 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
           : (validSourceMediaItems[0]?.mediaItemId ?? null)
         : null;
 
+    const isSharedContext =
+      !this.workspaceStateService.isPersonalWorkspaceActive();
+    const effectiveUseBrandGuidelines =
+      isSharedContext && !!this.searchRequest.useBrandGuidelines;
+    const effectiveBrandGuidelineId =
+      effectiveUseBrandGuidelines && this.searchRequest.brandGuidelineId
+        ? this.searchRequest.brandGuidelineId
+        : undefined;
+
     const payload: ImagenRequest = {
       ...this.searchRequest,
+      useBrandGuidelines: effectiveUseBrandGuidelines,
+      brandGuidelineId: effectiveBrandGuidelineId,
       negativePrompt: this.negativePhrases.join(', '),
       sourceMediaItems:
         this.currentMode === 'Ingredients to Image' &&
@@ -948,6 +972,7 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       addWatermark: false,
       negativePrompt: '',
       useBrandGuidelines: false,
+      brandGuidelineId: null,
       googleSearch: false,
       resolution: '1K',
     };

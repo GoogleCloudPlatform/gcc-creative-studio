@@ -354,6 +354,75 @@
                 setting.label
               }}</mat-checkbox>
             </div>
+            <mat-form-field
+              *ngIf="setting.type === 'brand_guideline'"
+              appearance="outline"
+              class="brand-guideline-setting-field"
+              (mousedown)="$event.stopPropagation()"
+              (pointerdown)="$event.stopPropagation()"
+            >
+              <mat-label>{{ setting.label }}</mat-label>
+              <mat-select
+                [value]="selectedBrandGuidelineOption()"
+                [disabled]="
+                  readonly ||
+                  !!stepForm.get('settings.brand_guidelines')?.disabled
+                "
+                (selectionChange)="onBrandGuidelineSelectionChange($event.value)"
+              >
+                <mat-select-trigger>{{
+                  selectedBrandGuidelineTriggerLabel()
+                }}</mat-select-trigger>
+                <mat-option value="off">Off</mat-option>
+                <mat-option value="default">{{
+                  workspaceDefaultBrandLabel()
+                }}</mat-option>
+                <mat-option
+                  *ngIf="missingPinnedBrandOption() as missing"
+                  [value]="missing.value"
+                >
+                  <span class="brand-kit-option flex items-center gap-2 min-w-0">
+                    <mat-icon
+                      *ngIf="missing.isMissing"
+                      class="brand-kit-warning-icon"
+                      >warning_amber</mat-icon
+                    >
+                    <span class="truncate">{{ missing.label }}</span>
+                  </span>
+                </mat-option>
+                <mat-option
+                  *ngFor="let kit of activeWorkspaceBrandGuidelines()"
+                  [value]="'kit:' + kit.id"
+                >
+                  <span class="brand-kit-option flex items-center gap-2 min-w-0">
+                    <span
+                      *ngIf="kit.colorPalette?.length"
+                      class="brand-kit-swatches flex items-center gap-1 shrink-0"
+                      aria-hidden="true"
+                    >
+                      <span
+                        *ngFor="let color of kit.colorPalette.slice(0, 3)"
+                        class="brand-kit-swatch"
+                        [style.background-color]="color"
+                      ></span>
+                    </span>
+                    <span class="truncate">{{ kit.name }}</span>
+                    <mat-icon
+                      *ngIf="kit.isDefault"
+                      class="brand-kit-default-star"
+                      aria-hidden="true"
+                      >star</mat-icon
+                    >
+                  </span>
+                </mat-option>
+              </mat-select>
+              <mat-hint
+                *ngIf="brandGuidelineHint() as hint"
+                [class.brand-guideline-hint-warning]="hint.isWarning"
+              >
+                {{ hint.text }}
+              </mat-hint>
+            </mat-form-field>
             <div
               *ngIf="setting.type === 'slider'"
               class="slider-group"

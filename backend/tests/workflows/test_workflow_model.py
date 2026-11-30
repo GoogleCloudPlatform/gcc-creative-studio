@@ -1108,3 +1108,51 @@ def test_generate_video_step_supports_source_video_multi_video_and_legacy_audio(
         step="legacy_audio", output="generated_audio"
     )
     assert isinstance(step.inputs.input_video, list)
+
+
+def test_image_settings_brand_guideline_pin_validation():
+    default_settings = ImageSettings()
+    assert default_settings.brand_guidelines is False
+    assert default_settings.brand_guideline_id is None
+
+    dynamic_settings = ImageSettings(brand_guidelines=True)
+    assert dynamic_settings.brand_guidelines is True
+    assert dynamic_settings.brand_guideline_id is None
+
+    pinned = ImageSettings(brand_guidelines=True, brand_guideline_id=42)
+    assert pinned.brand_guidelines is True
+    assert pinned.brand_guideline_id == 42
+
+    with pytest.raises(ValidationError, match="brand_guideline_id requires"):
+        ImageSettings(brand_guidelines=False, brand_guideline_id=42)
+
+    with pytest.raises(ValidationError):
+        ImageSettings(brand_guidelines=True, brand_guideline_id=0)
+
+
+def test_generate_video_settings_brand_guideline_pin_validation():
+    default_settings = GenerateVideoSettings(model="veo-3.1-generate-001")
+    assert default_settings.brand_guidelines is False
+    assert default_settings.brand_guideline_id is None
+
+    pinned = GenerateVideoSettings(
+        model="veo-3.1-generate-001",
+        brand_guidelines=True,
+        brand_guideline_id=17,
+    )
+    assert pinned.brand_guidelines is True
+    assert pinned.brand_guideline_id == 17
+
+    with pytest.raises(ValidationError, match="brand_guideline_id requires"):
+        GenerateVideoSettings(
+            model="veo-3.1-generate-001",
+            brand_guidelines=False,
+            brand_guideline_id=17,
+        )
+
+    with pytest.raises(ValidationError):
+        GenerateVideoSettings(
+            model="veo-3.1-generate-001",
+            brand_guidelines=True,
+            brand_guideline_id=-5,
+        )

@@ -41,7 +41,15 @@ import {MatDialog} from '@angular/material/dialog';
 import {NotificationService} from '../../../../common/services/notification.service';
 import {FloatLabelType} from '@angular/material/form-field';
 import {MatSelectChange} from '@angular/material/select';
-import {Subscription, take} from 'rxjs';
+import {Subscription, merge, take} from 'rxjs';
+import {BrandGuidelineModel} from '../../../../common/models/brand-guideline.model';
+import {JobStatus} from '../../../../common/models/media-item.model';
+import {
+  Workspace,
+  WorkspaceScope,
+} from '../../../../common/models/workspace.model';
+import {BrandGuidelineService} from '../../../../common/services/brand-guideline/brand-guideline.service';
+import {WorkspaceStateService} from '../../../../services/workspace/workspace-state.service';
 import {AssetTypeEnum} from '../../../../admin/source-assets-management/source-asset.model';
 import {
   ImageSelectorComponent,
@@ -304,12 +312,177 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
 
   private readonly fb = inject(FormBuilder);
   private readonly notificationService = inject(NotificationService);
+  private readonly brandGuidelineService = inject(BrandGuidelineService, {
+    optional: true,
+  });
+  private readonly workspaceStateService = inject(WorkspaceStateService, {
+    optional: true,
+  });
   private settingsSubscription?: Subscription;
   private inputModeSubscription?: Subscription;
   private modeSubscription?: Subscription;
   private inputsSubscription?: Subscription;
   private collapsedSubscription?: Subscription;
   private loopItemTypeSubscription?: Subscription;
+  private brandSettingsSubscription?: Subscription;
+  private brandCatalogueSubscription?: Subscription;
+  private lastLoadedBrandWorkspaceId: number | null = null;
+
+  private readonly hasBrandGuidelineSetting = signal<boolean>(false);
+  private readonly brandCatalogueLoadedForWorkspaceId = signal<number | null>(
+    null,
+  );
+  private readonly brandSelectionState = signal<{
+    enabled: boolean;
+    guidelineId: number | null;
+  }>({enabled: false, guidelineId: null});
+
+  readonly activeWorkspace = computed<Workspace | null>(
+    () => this.workspaceStateService?.activeWorkspace?.() ?? null,
+  );
+
+  readonly isPersonalWorkspace = computed<boolean>(
+    () => this.activeWorkspace()?.scope === WorkspaceScope.PERSONAL,
+  );
+
+  readonly activeWorkspaceBrandGuidelines = computed<BrandGuidelineModel[]>(
+    () => {
+      const ws = this.activeWorkspace();
+      if (!ws || ws.scope === WorkspaceScope.PERSONAL) {
+        return [];
+      }
+      const items =
+        this.brandGuidelineService?.catalogueByWorkspace?.()?.[ws.id] ?? [];
+      return items.filter(g => g.status === JobStatus.COMPLETED);
+    },
+  );
+
+  readonly workspaceDefaultBrandGuideline =
+    computed<BrandGuidelineModel | null>(
+      () =>
+        this.activeWorkspaceBrandGuidelines().find(g => g.isDefault) ?? null,
+    );
+
+  readonly workspaceDefaultBrandLabel = computed<string>(() => {
+    const defaultKit = this.workspaceDefaultBrandGuideline();
+    return defaultKit
+      ? `Workspace Default (${defaultKit.name})`
+      : 'Workspace Default (Dynamic)';
+  });
+
+  readonly selectedBrandGuidelineOption = computed<string>(() => {
+    const state = this.brandSelectionState();
+    if (!state.enabled) {
+      return 'off';
+    }
+    if (state.guidelineId !== null) {
+      return `kit:${state.guidelineId}`;
+    }
+    return 'default';
+  });
+
+  readonly missingPinnedBrandOption = computed<{
+    value: string;
+    label: string;
+    isMissing: boolean;
+  } | null>(() => {
+    const state = this.brandSelectionState();
+    if (!state.enabled || state.guidelineId === null) {
+      return null;
+    }
+    const found = this.activeWorkspaceBrandGuidelines().some(
+      g => g.id === state.guidelineId,
+    );
+    if (found) {
+      return null;
+    }
+    const ws = this.activeWorkspace();
+    const isMissing =
+      this.isPersonalWorkspace() ||
+      (ws !== null && this.brandCatalogueLoadedForWorkspaceId() === ws.id);
+    return {
+      value: `kit:${state.guidelineId}`,
+      label: isMissing
+        ? `Pinned Kit #${state.guidelineId} (not in current workspace)`
+        : `Pinned Kit #${state.guidelineId}`,
+      isMissing,
+    };
+  });
+
+  readonly selectedBrandGuidelineTriggerLabel = computed<string>(() => {
+    const state = this.brandSelectionState();
+    if (!state.enabled) {
+      return 'Off';
+    }
+    if (state.guidelineId === null) {
+      return this.workspaceDefaultBrandLabel();
+    }
+    const matched = this.activeWorkspaceBrandGuidelines().find(
+      g => g.id === state.guidelineId,
+    );
+    if (matched) {
+      return matched.name;
+    }
+    return (
+      this.missingPinnedBrandOption()?.label ??
+      `Pinned Kit #${state.guidelineId}`
+    );
+  });
+
+  readonly brandGuidelineHint = computed<{
+    text: string;
+    isWarning: boolean;
+  } | null>(() => {
+    const missing = this.missingPinnedBrandOption();
+    if (missing?.isMissing) {
+      return {
+        isWarning: true,
+        text: this.isPersonalWorkspace()
+          ? 'Pinned kit requires a shared workspace to run.'
+          : 'Pinned kit is not in this workspace. Choose another kit or Workspace Default.',
+      };
+    }
+    if (this.isPersonalWorkspace()) {
+      return {
+        isWarning: false,
+        text: 'Switch to a shared workspace to pin a specific brand kit.',
+      };
+    }
+    return null;
+  });
+
+  constructor() {
+    effect(
+      () => {
+        if (!this.hasBrandGuidelineSetting()) {
+          return;
+        }
+        const ws = this.activeWorkspace();
+        if (!ws || ws.scope === WorkspaceScope.PERSONAL) {
+          this.lastLoadedBrandWorkspaceId = null;
+          this.brandCatalogueLoadedForWorkspaceId.set(null);
+          return;
+        }
+        if (this.lastLoadedBrandWorkspaceId === ws.id) {
+          return;
+        }
+        this.lastLoadedBrandWorkspaceId = ws.id;
+        if (!this.brandGuidelineService) {
+          this.brandCatalogueLoadedForWorkspaceId.set(ws.id);
+          return;
+        }
+        this.brandCatalogueSubscription?.unsubscribe();
+        this.brandCatalogueSubscription = this.brandGuidelineService
+          .listBrandGuidelinesForWorkspace(ws.id, {limit: 100})
+          .pipe(take(1))
+          .subscribe({
+            next: () => this.brandCatalogueLoadedForWorkspaceId.set(ws.id),
+            error: () => this.brandCatalogueLoadedForWorkspaceId.set(ws.id),
+          });
+      },
+      {allowSignalWrites: true},
+    );
+  }
   currentMaxReferenceImages = 1;
 
   isCollapsed = false;
@@ -614,6 +787,8 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
       this.collapsedSubscription.unsubscribe();
     }
     this.loopItemTypeSubscription?.unsubscribe();
+    this.brandSettingsSubscription?.unsubscribe();
+    this.brandCatalogueSubscription?.unsubscribe();
   }
 
   ngOnChanges(changes: SimpleChanges): void {
@@ -813,6 +988,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
       if (this.isLoopStep) {
         this.initializeLoopStep(settings);
       }
+      this.initializeBrandGuidelineSetting(settings);
     }
 
     const outputs = this.stepForm.get('outputs') as FormGroup;
@@ -1715,6 +1891,84 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   private isLinkedOnlyInput(inputName: string): boolean {
     return !!this.localConfig?.inputs.find(i => i.name === inputName)
       ?.linkedOnly;
+  }
+
+  private initializeBrandGuidelineSetting(settings: FormGroup): void {
+    this.brandSettingsSubscription?.unsubscribe();
+    const hasSetting = this.localConfig.settings.some(
+      s => s.type === 'brand_guideline',
+    );
+    this.hasBrandGuidelineSetting.set(hasSetting);
+    if (!hasSetting) {
+      this.brandSelectionState.set({enabled: false, guidelineId: null});
+      return;
+    }
+
+    if (!settings.contains('brand_guideline_id')) {
+      settings.addControl('brand_guideline_id', this.fb.control(null));
+    }
+
+    const syncFromControls = () => {
+      const enabled = !!settings.get('brand_guidelines')?.value;
+      const rawId = settings.get('brand_guideline_id')?.value;
+      const parsedId =
+        typeof rawId === 'number' && Number.isInteger(rawId) && rawId > 0
+          ? rawId
+          : null;
+      this.brandSelectionState.set({
+        enabled,
+        guidelineId: enabled ? parsedId : null,
+      });
+    };
+
+    syncFromControls();
+
+    const enabledControl = settings.get('brand_guidelines');
+    const idControl = settings.get('brand_guideline_id');
+    const streams = [
+      ...(enabledControl ? [enabledControl.valueChanges] : []),
+      ...(idControl ? [idControl.valueChanges] : []),
+    ];
+    if (streams.length > 0) {
+      this.brandSettingsSubscription = merge(...streams).subscribe(() => {
+        syncFromControls();
+      });
+    }
+  }
+
+  onBrandGuidelineSelectionChange(value: string): void {
+    const settings = this.stepForm?.get('settings') as FormGroup | null;
+    if (!settings) {
+      return;
+    }
+    if (!settings.contains('brand_guidelines')) {
+      settings.addControl('brand_guidelines', this.fb.control(false));
+    }
+    if (!settings.contains('brand_guideline_id')) {
+      settings.addControl('brand_guideline_id', this.fb.control(null));
+    }
+
+    let enabled = false;
+    let guidelineId: number | null = null;
+    if (value === 'default') {
+      enabled = true;
+      guidelineId = null;
+    } else if (value.startsWith('kit:')) {
+      const parsed = Number(value.slice(4));
+      if (Number.isInteger(parsed) && parsed > 0) {
+        enabled = true;
+        guidelineId = parsed;
+      }
+    }
+
+    const enabledControl = settings.get('brand_guidelines');
+    const idControl = settings.get('brand_guideline_id');
+    enabledControl?.setValue(enabled);
+    enabledControl?.markAsDirty();
+    idControl?.setValue(guidelineId);
+    idControl?.markAsDirty();
+    this.stepForm.markAsDirty();
+    this.brandSelectionState.set({enabled, guidelineId});
   }
 
   private initializeInputMode(

@@ -152,6 +152,7 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     generateAudio: true,
     durationSeconds: 8,
     useBrandGuidelines: false,
+    brandGuidelineId: null,
     enhancePrompt: false,
     referenceImages: [],
     resolution: '1K',
@@ -305,6 +306,7 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
       generateAudio: this.searchRequest.generateAudio,
       negativePrompt: this.searchRequest.negativePrompt || '',
       useBrandGuidelines: this.searchRequest.useBrandGuidelines,
+      brandGuidelineId: this.searchRequest.brandGuidelineId ?? null,
       enhancePrompt: this.searchRequest.enhancePrompt || false,
       mode: this.currentMode,
       referenceImages: this.referenceImages,
@@ -334,6 +336,7 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     this.searchRequest.generateAudio = state.generateAudio;
     this.searchRequest.negativePrompt = state.negativePrompt;
     this.searchRequest.useBrandGuidelines = state.useBrandGuidelines;
+    this.searchRequest.brandGuidelineId = state.brandGuidelineId ?? null;
     this.searchRequest.enhancePrompt = state.enhancePrompt;
     this.currentMode = state.mode || 'Text to Video';
     this.selectedMode.set(this.currentMode);
@@ -602,6 +605,15 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     this.clearReferenceImage(data.index, data.event as MouseEvent);
   }
 
+  onBrandGuidelineSelectionChange(selection: {
+    useBrandGuidelines: boolean;
+    brandGuidelineId: number | null;
+  }): void {
+    this.searchRequest.useBrandGuidelines = selection.useBrandGuidelines;
+    this.searchRequest.brandGuidelineId = selection.brandGuidelineId;
+    this.saveState();
+  }
+
   searchTerm() {
     const {workspaceId, contextWorkspaceId} =
       this.workspaceStateService.getReferencedGenerationWorkspaceParams();
@@ -766,8 +778,19 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
         index: v.index,
       }));
 
+    const isSharedContext =
+      !this.workspaceStateService.isPersonalWorkspaceActive();
+    const effectiveUseBrandGuidelines =
+      isSharedContext && !!this.searchRequest.useBrandGuidelines;
+    const effectiveBrandGuidelineId =
+      effectiveUseBrandGuidelines && this.searchRequest.brandGuidelineId
+        ? this.searchRequest.brandGuidelineId
+        : undefined;
+
     const payload: VeoRequest = {
       ...this.searchRequest,
+      useBrandGuidelines: effectiveUseBrandGuidelines,
+      brandGuidelineId: effectiveBrandGuidelineId,
       startImageAssetId:
         this.currentMode === 'Frames to Video' &&
         !this._input1IsVideo &&
@@ -894,6 +917,7 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
       generateAudio: true,
       durationSeconds: 8,
       useBrandGuidelines: false,
+      brandGuidelineId: null,
       enhancePrompt: false,
     };
     this.referenceImages = [];

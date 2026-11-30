@@ -64,26 +64,16 @@
       <button
         mat-menu-item
         *ngIf="activeWorkspace.scope !== WorkspaceScope.PERSONAL"
-        [disabled]="
-          !canAccessBrandGuidelines ||
-          (brandGuidelineService.activeBrandGuidelineJob$ | async)?.status ===
-            JobStatus.PROCESSING
-        "
-        (click)="openBrandGuidelinesDialog($event)"
+        [disabled]="!canAccessBrandGuidelines"
+        (click)="openBrandGuidelinesPage($event)"
       >
-        <ng-container
-          *ngIf="brandGuidelineService.activeBrandGuidelineJob$ | async as job"
-        >
-          <mat-progress-spinner
-            *ngIf="job.status === JobStatus.PROCESSING"
-            mode="indeterminate"
-            [diameter]="20"
-            class="inline-block mr-2"
-          ></mat-progress-spinner>
-          <mat-icon *ngIf="job.status !== JobStatus.PROCESSING">style</mat-icon>
-        </ng-container>
-        <mat-icon
-          *ngIf="!(brandGuidelineService.activeBrandGuidelineJob$ | async)"
+        <mat-progress-spinner
+          *ngIf="brandGuidelineService.activeProcessingCount() > 0"
+          mode="indeterminate"
+          [diameter]="20"
+          class="inline-block mr-2"
+        ></mat-progress-spinner>
+        <mat-icon *ngIf="brandGuidelineService.activeProcessingCount() === 0"
           >style</mat-icon
         >
         <span>Brand Guidelines</span>

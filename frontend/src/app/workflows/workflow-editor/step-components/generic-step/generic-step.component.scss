@@ -300,6 +300,44 @@
   gap: 16px;
 }
 
+.brand-guideline-setting-field {
+  grid-column: 1 / -1;
+  width: 100%;
+
+  .brand-guideline-hint-warning {
+    color: #fbbf24;
+  }
+}
+
+::ng-deep {
+  .brand-kit-swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  mat-icon.brand-kit-default-star {
+    font-size: 14px;
+    width: 14px;
+    height: 14px;
+    line-height: 14px;
+    color: #f59e0b;
+    flex-shrink: 0;
+  }
+
+  mat-icon.brand-kit-warning-icon {
+    font-size: 15px;
+    width: 15px;
+    height: 15px;
+    line-height: 15px;
+    color: #fbbf24;
+    flex-shrink: 0;
+  }
+}
+
 /* Prompt Variables Section */
 .prompt-variables {
   background: rgba(255, 255, 255, 0.02);

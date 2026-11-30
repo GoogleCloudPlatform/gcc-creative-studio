@@ -46,6 +46,7 @@ from src.brand_guidelines.repository.brand_guideline_repository import (
 from src.brand_guidelines.schema.brand_guideline_model import (
     BrandGuidelineModel,
 )
+from src.common.dto.pagination_response_dto import PaginationResponseDto
 from src.common.schema.media_item_model import JobStatusEnum
 from src.common.storage_service import GcsService
 from src.multimodal.gemini_service import GeminiService
@@ -66,12 +67,102 @@ logger = logging.getLogger(__name__)
 GEMINI_PDF_LIMIT_BYTES = 50 * 1024 * 1024
 
 
+def _sanitize_pg_value(value):
+    """Strips embedded NUL bytes that PostgreSQL UTF-8 text columns reject."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [_sanitize_pg_value(item) for item in value]
+    return value
+
+
+def _sanitize_pg_update_data(update_data: dict) -> dict:
+    return {k: _sanitize_pg_value(v) for k, v in update_data.items()}
+
+
+async def _mark_guideline_failed(
+    repo: BrandGuidelineRepository,
+    db,
+    guideline_id: int,
+    error: Exception,
+    worker_logger: logging.Logger,
+) -> None:
+    """Rolls back any failed transaction and persists FAILED status safely."""
+    rollback_fn = getattr(db, "rollback", None)
+    if callable(rollback_fn):
+        try:
+            await rollback_fn()
+        except Exception:  # pylint: disable=broad-exception-caught
+            worker_logger.warning(
+                "Failed to roll back DB session before marking guideline %s failed.",
+                guideline_id,
+                exc_info=True,
+            )
+
+    error_message = (
+        _sanitize_pg_value(str(error)) or "Brand guideline processing failed."
+    )
+    error_update_data = {
+        "status": JobStatusEnum.FAILED,
+        "error_message": error_message,
+    }
+    await repo.update(guideline_id, error_update_data)
+
+
+async def _finalize_processed_guideline(
+    repo: BrandGuidelineRepository,
+    gcs_service: GcsService,
+    guideline_id: int,
+    workspace_id: int | None,
+    update_data: dict,
+    *,
+    is_default_preference: bool | None = None,
+    replace_guideline_id: int | None = None,
+) -> None:
+    """Persists completed extraction results, then applies default/replace transitions.
+
+    Deferring both default switching and old-kit deletion until COMPLETED guarantees
+    that an extraction failure never leaves the workspace without its previous kit
+    or disrupts default-based generations while processing.
+    """
+    await repo.update(guideline_id, _sanitize_pg_update_data(update_data))
+
+    if workspace_id is None:
+        return
+
+    replaced_kit: BrandGuidelineModel | None = None
+    if replace_guideline_id is not None:
+        candidate = await repo.get_by_id(replace_guideline_id)
+        if candidate is not None and candidate.workspace_id == workspace_id:
+            replaced_kit = candidate
+
+    replaced_was_default = bool(replaced_kit and replaced_kit.is_default)
+
+    if is_default_preference is True or (
+        is_default_preference is None and replaced_was_default
+    ):
+        await repo.set_default(workspace_id, guideline_id)
+    elif is_default_preference is None:
+        await repo.set_default_if_none(workspace_id, guideline_id)
+
+    if replaced_kit is not None and replaced_kit.id is not None:
+        await repo.delete(replaced_kit.id)
+        if replaced_kit.source_pdf_gcs_uris:
+            delete_tasks = [
+                asyncio.to_thread(gcs_service.delete_blob_from_uri, uri)
+                for uri in replaced_kit.source_pdf_gcs_uris
+            ]
+            await asyncio.gather(*delete_tasks, return_exceptions=True)
+
+
 def _process_brand_guideline_in_background(
     guideline_id: int,
     name: str,
     original_filename: str,
     source_gcs_uri: str,
     workspace_id: int | None,
+    is_default_preference: bool | None = None,
+    replace_guideline_id: int | None = None,
 ):
     """This is the long-running worker task that runs in a separate thread.
     It handles PDF splitting, uploading, AI extraction, and database updates.
@@ -188,7 +279,7 @@ def _process_brand_guideline_in_background(
                                 "AI processing failed to extract data from the PDF.",
                             )
 
-                        # 4. Update the final, fully-populated database record
+                        # 4. Update the final record, then promote default / remove replaced kit
                         update_data = {
                             "status": JobStatusEnum.COMPLETED,
                             "source_pdf_gcs_uris": gcs_uris,
@@ -197,7 +288,15 @@ def _process_brand_guideline_in_background(
                             "visual_style_summary": extracted_data.visual_style_summary,
                             "guideline_text": extracted_data.guideline_text,
                         }
-                        await repo.update(guideline_id, update_data)
+                        await _finalize_processed_guideline(
+                            repo=repo,
+                            gcs_service=gcs_service,
+                            guideline_id=guideline_id,
+                            workspace_id=workspace_id,
+                            update_data=update_data,
+                            is_default_preference=is_default_preference,
+                            replace_guideline_id=replace_guideline_id,
+                        )
                         worker_logger.info(
                             f"Successfully processed brand guideline: {guideline_id}",
                         )
@@ -213,12 +312,14 @@ def _process_brand_guideline_in_background(
                             },
                             exc_info=True,
                         )
-                        # --- ON FAILURE, UPDATE THE DOCUMENT WITH AN ERROR STATUS ---
-                        error_update_data = {
-                            "status": JobStatusEnum.FAILED,
-                            "error_message": str(e),
-                        }
-                        await repo.update(guideline_id, error_update_data)
+                        # --- ON FAILURE, ROLL BACK AND MARK THE DOCUMENT FAILED ---
+                        await _mark_guideline_failed(
+                            repo=repo,
+                            db=db,
+                            guideline_id=guideline_id,
+                            error=e,
+                            worker_logger=worker_logger,
+                        )
 
         loop.run_until_complete(_async_worker())
         loop.close()
@@ -344,15 +445,19 @@ class BrandGuidelineService:
     async def _create_brand_guideline_response(
         self,
         guideline: BrandGuidelineModel,
+        *,
+        include_presigned_urls: bool = True,
     ) -> BrandGuidelineResponseDto:
         """Enriches a BrandGuidelineModel with presigned URLs for its assets."""
-        presigned_url_tasks = [
-            asyncio.to_thread(
-                self.iam_signer_credentials.generate_presigned_url, uri
-            )
-            for uri in guideline.source_pdf_gcs_uris
-        ]
-        presigned_urls = await asyncio.gather(*presigned_url_tasks)
+        presigned_urls: list[str] = []
+        if include_presigned_urls and guideline.source_pdf_gcs_uris:
+            presigned_url_tasks = [
+                asyncio.to_thread(
+                    self.iam_signer_credentials.generate_presigned_url, uri
+                )
+                for uri in guideline.source_pdf_gcs_uris
+            ]
+            presigned_urls = await asyncio.gather(*presigned_url_tasks)
 
         return BrandGuidelineResponseDto(
             **guideline.model_dump(),
@@ -516,6 +621,12 @@ class BrandGuidelineService:
         original_filename: str,
         current_user: UserModel,
         executor: ThreadPoolExecutor,
+        *,
+        description: str | None = None,
+        category: str | None = None,
+        tags: list[str] | None = None,
+        is_default: bool | None = None,
+        replace_guideline_id: int | None = None,
     ) -> BrandGuidelineResponseDto:
         """Creates a placeholder for a brand guideline and starts the processing
         in a background job.
@@ -535,30 +646,36 @@ class BrandGuidelineService:
         # 2. Validate that gcs_uri stays within the authorized upload prefix
         self._validate_upload_gcs_uri(gcs_uri, workspace_id)
 
-        # 3. Check for and delete an existing guideline for the workspace
-        if workspace_id is not None:
-            search_dto = BrandGuidelineSearchDto(
-                workspace_id=workspace_id, limit=1
-            )
-            existing_guidelines_response = await self.repo.query(
-                search_dto,
-                workspace_id=workspace_id,
-            )
-            if existing_guidelines_response.data:
-                await self._delete_guideline_and_assets(
-                    existing_guidelines_response.data[0],
+        # 3. Validate replacement target without deleting it yet (worker deletes on COMPLETED)
+        if replace_guideline_id is not None:
+            existing = await self.repo.get_by_id(replace_guideline_id)
+            if not existing or existing.workspace_id != workspace_id:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Brand guideline to replace was not found in this workspace.",
                 )
 
-        # 4. Create and save a placeholder document
+        cleaned_description = (description or "").strip() or None
+        cleaned_category = (category or "").strip() or None
+        cleaned_tags = list(
+            dict.fromkeys(t.strip() for t in (tags or []) if t and t.strip())
+        )
+
+        # 3. Create placeholder with is_default=False (default promotion happens on COMPLETED)
         placeholder_guideline = BrandGuidelineModel(
-            name=name,
+            name=name.strip(),
+            description=cleaned_description,
+            category=cleaned_category,
+            tags=cleaned_tags,
+            is_default=False,
+            created_by=current_user.id,
             workspace_id=workspace_id,
             status=JobStatusEnum.PROCESSING,
             source_pdf_gcs_uris=[gcs_uri],  # Store the initial upload URI
         )
         placeholder_guideline = await self.repo.create(placeholder_guideline)
 
-        # 5. Submit the job to the background process pool
+        # 4. Submit the job to the background process pool
         executor.submit(
             _process_brand_guideline_in_background,
             guideline_id=placeholder_guideline.id,
@@ -566,6 +683,8 @@ class BrandGuidelineService:
             original_filename=original_filename,
             workspace_id=workspace_id,
             source_gcs_uri=gcs_uri,
+            is_default_preference=is_default,
+            replace_guideline_id=replace_guideline_id,
         )
 
         logger.info(
@@ -603,7 +722,7 @@ class BrandGuidelineService:
         workspace_id: int,
         current_user: UserModel,
     ) -> BrandGuidelineResponseDto | None:
-        """Retrieves the unique brand guideline for a workspace."""
+        """Retrieves the default (or latest) brand guideline for a workspace."""
         await self._authorize_workspace_read(workspace_id, current_user)
 
         search_dto = BrandGuidelineSearchDto(workspace_id=workspace_id, limit=1)
@@ -613,6 +732,86 @@ class BrandGuidelineService:
             return None
 
         return await self._create_brand_guideline_response(response.data[0])
+
+    async def list_guidelines_for_workspace(
+        self,
+        workspace_id: int,
+        current_user: UserModel,
+        *,
+        q: str | None = None,
+        category: str | None = None,
+        status_filter: JobStatusEnum | None = None,
+        limit: int = 24,
+        offset: int = 0,
+    ) -> PaginationResponseDto[BrandGuidelineResponseDto]:
+        """Lists the brand guidelines catalogue for a shared workspace."""
+        await self._authorize_workspace_read(workspace_id, current_user)
+
+        search_dto = BrandGuidelineSearchDto(
+            workspace_id=workspace_id,
+            q=q,
+            category=category,
+            status=status_filter,
+            limit=limit,
+            offset=offset,
+        )
+        page = await self.repo.query(search_dto, workspace_id=workspace_id)
+        items = [
+            await self._create_brand_guideline_response(
+                g, include_presigned_urls=False
+            )
+            for g in (page.data or [])
+        ]
+        return PaginationResponseDto[BrandGuidelineResponseDto](
+            data=items,
+            count=page.count,
+            page=page.page,
+            page_size=page.page_size,
+            total_pages=page.total_pages,
+        )
+
+    async def set_default_guideline(
+        self,
+        guideline_id: int,
+        current_user: UserModel,
+    ) -> BrandGuidelineResponseDto:
+        """Marks a completed workspace brand guideline as the workspace default."""
+        guideline = await self.repo.get_by_id(guideline_id)
+        if not guideline:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Brand guideline not found.",
+            )
+        if guideline.workspace_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Global brand guidelines cannot be set as a workspace default.",
+            )
+
+        await self._authorize_workspace_manage(
+            guideline.workspace_id, current_user
+        )
+
+        status_val = (
+            guideline.status.value
+            if isinstance(guideline.status, JobStatusEnum)
+            else str(guideline.status)
+        )
+        if status_val != JobStatusEnum.COMPLETED.value:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only completed brand guidelines can be set as the workspace default.",
+            )
+
+        updated = await self.repo.set_default(
+            guideline.workspace_id, guideline_id
+        )
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Brand guideline not found.",
+            )
+        return await self._create_brand_guideline_response(updated)
 
     async def delete_guideline(
         self, guideline_id: int, current_user: UserModel
@@ -644,5 +843,12 @@ class BrandGuidelineService:
                 guideline.workspace_id, current_user
             )
 
+        was_default = bool(guideline.is_default)
+        workspace_id = guideline.workspace_id
+
         # 3. Perform deletion
         await self._delete_guideline_and_assets(guideline)
+
+        # 4. Promote the newest remaining kit if the default was deleted
+        if was_default and workspace_id is not None:
+            await self.repo.promote_latest_default(workspace_id)

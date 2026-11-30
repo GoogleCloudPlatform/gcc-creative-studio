@@ -27,6 +27,7 @@ from src.workspaces.generation_workspace import (
     WorkerReferenceAuthorizer,
     belongs_to_workspace,
     ensure_can_reference_inputs,
+    ensure_can_use_brand_guideline,
     ensure_folder_in_workspace,
     get_active_media_item,
     is_asset_deleted,
@@ -396,3 +397,72 @@ async def test_worker_reference_authorizer_caches_user_and_workspace_checks():
         await anon_authorizer.is_allowed(SimpleNamespace(workspace_id=50))
         is False
     )
+
+
+@pytest.mark.anyio
+async def test_ensure_can_use_brand_guideline_enforces_option_a_and_auth():
+    db = AsyncMock(spec=AsyncSession)
+    user = _user(7)
+
+    # None short-circuits without touching DB.
+    await ensure_can_use_brand_guideline(db, user, None, 10)
+    db.execute.assert_not_awaited()
+
+    def _row_result(row):
+        res = MagicMock()
+        res.first.return_value = row
+        return res
+
+    # Missing guideline -> 404.
+    db.execute = AsyncMock(return_value=_row_result(None))
+    with pytest.raises(HTTPException) as exc_404:
+        await ensure_can_use_brand_guideline(db, user, 99, 10)
+    assert exc_404.value.status_code == 404
+
+    # Foreign inaccessible workspace -> 403 (checked before mismatch).
+    db.execute = AsyncMock(return_value=_row_result((5, 77, "completed")))
+    with patch("src.workspaces.generation_workspace.WorkspaceAuth") as auth_cls:
+        auth_cls.return_value.authorize = AsyncMock(
+            side_effect=HTTPException(status_code=403, detail="Forbidden")
+        )
+        with pytest.raises(HTTPException) as exc_403:
+            await ensure_can_use_brand_guideline(db, user, 5, 10)
+    assert exc_403.value.status_code == 403
+
+    # Accessible shared workspace but different from active brand_workspace_id -> 400.
+    db.execute = AsyncMock(return_value=_row_result((5, 20, "completed")))
+    with patch("src.workspaces.generation_workspace.WorkspaceAuth") as auth_cls:
+        auth_cls.return_value.authorize = AsyncMock(
+            return_value=_workspace(20, WorkspaceScopeEnum.PRIVATE, owner_id=99)
+        )
+        with pytest.raises(HTTPException) as exc_mismatch:
+            await ensure_can_use_brand_guideline(db, user, 5, 10)
+    assert exc_mismatch.value.status_code == 400
+
+    # Personal workspace rejected -> 400.
+    db.execute = AsyncMock(return_value=_row_result((5, 42, "completed")))
+    with patch("src.workspaces.generation_workspace.WorkspaceAuth") as auth_cls:
+        auth_cls.return_value.authorize = AsyncMock(
+            return_value=_workspace(42, WorkspaceScopeEnum.PERSONAL, owner_id=7)
+        )
+        with pytest.raises(HTTPException) as exc_personal:
+            await ensure_can_use_brand_guideline(db, user, 5, 42)
+    assert exc_personal.value.status_code == 400
+
+    # Processing kit rejected -> 400.
+    db.execute = AsyncMock(return_value=_row_result((5, 10, "processing")))
+    with patch("src.workspaces.generation_workspace.WorkspaceAuth") as auth_cls:
+        auth_cls.return_value.authorize = AsyncMock(
+            return_value=_workspace(10, WorkspaceScopeEnum.PRIVATE, owner_id=99)
+        )
+        with pytest.raises(HTTPException) as exc_proc:
+            await ensure_can_use_brand_guideline(db, user, 5, 10)
+    assert exc_proc.value.status_code == 400
+
+    # Happy path: matching shared workspace and completed status.
+    db.execute = AsyncMock(return_value=_row_result((5, 10, "completed")))
+    with patch("src.workspaces.generation_workspace.WorkspaceAuth") as auth_cls:
+        auth_cls.return_value.authorize = AsyncMock(
+            return_value=_workspace(10, WorkspaceScopeEnum.PRIVATE, owner_id=99)
+        )
+        await ensure_can_use_brand_guideline(db, user, 5, 10)

@@ -17,6 +17,7 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Query,
     Request,
     status,
 )
@@ -31,6 +32,8 @@ from src.brand_guidelines.dto.generate_upload_url_dto import (
     GenerateUploadUrlDto,
     GenerateUploadUrlResponseDto,
 )
+from src.common.dto.pagination_response_dto import PaginationResponseDto
+from src.common.schema.media_item_model import JobStatusEnum
 from src.users.user_model import UserModel, UserRoleEnum
 
 MAX_UPLOAD_SIZE_BYTES = 500 * 1024 * 1024  # 500 MB
@@ -105,20 +108,52 @@ async def finalize_upload_and_process(
         original_filename=request_dto.original_filename,
         current_user=current_user,
         executor=executor,
+        description=request_dto.description,
+        category=request_dto.category,
+        tags=request_dto.tags,
+        is_default=request_dto.is_default,
+        replace_guideline_id=request_dto.replace_guideline_id,
+    )
+
+
+@router.get(
+    "/workspace/{workspace_id}/catalogue",
+    response_model=PaginationResponseDto[BrandGuidelineResponseDto],
+    summary="List the Brand Guidelines Catalogue for a Shared Workspace",
+)
+async def list_workspace_brand_guidelines(
+    workspace_id: int,
+    q: str | None = Query(default=None, max_length=200),
+    category: str | None = Query(default=None, max_length=64),
+    status_filter: JobStatusEnum | None = Query(default=None, alias="status"),
+    limit: int = Query(default=24, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Lists all brand guidelines in a shared workspace catalogue."""
+    return await service.list_guidelines_for_workspace(
+        workspace_id=workspace_id,
+        current_user=current_user,
+        q=q,
+        category=category,
+        status_filter=status_filter,
+        limit=limit,
+        offset=offset,
     )
 
 
 @router.get(
     "/workspace/{workspace_id}",
     response_model=BrandGuidelineResponseDto,
-    summary="Get the Brand Guideline for a Workspace",
+    summary="Get the Default Brand Guideline for a Workspace",
 )
 async def get_workspace_brand_guideline(
     workspace_id: int,
     current_user: UserModel = Depends(get_current_user),
     service: BrandGuidelineService = Depends(),
 ):
-    """Retrieves the unique brand guideline associated with a specific workspace.
+    """Retrieves the default (or latest) brand guideline for a workspace.
 
     Returns a 404 error if no guideline has been created for the workspace yet.
     """
@@ -131,6 +166,23 @@ async def get_workspace_brand_guideline(
             detail="No brand guideline found for this workspace.",
         )
     return guideline
+
+
+@router.post(
+    "/{guideline_id}/set-default",
+    response_model=BrandGuidelineResponseDto,
+    summary="Set a Brand Guideline as the Workspace Default",
+)
+async def set_default_brand_guideline(
+    guideline_id: int,
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Marks a completed brand guideline as the default kit for its workspace."""
+    return await service.set_default_guideline(
+        guideline_id=guideline_id,
+        current_user=current_user,
+    )
 
 
 @router.get(

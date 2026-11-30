@@ -18,8 +18,8 @@ import {Component, OnDestroy, OnInit, Inject, PLATFORM_ID} from '@angular/core';
 import {isPlatformBrowser} from '@angular/common';
 import {MatDialog} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
-import {ActivatedRoute} from '@angular/router';
-import {Subject, map, switchMap, takeUntil} from 'rxjs';
+import {ActivatedRoute, Router} from '@angular/router';
+import {Subject, takeUntil} from 'rxjs';
 import {WorkspaceStateService} from '../../../services/workspace/workspace-state.service';
 import {WorkspaceService} from '../../../services/workspace/workspace.service';
 import {
@@ -31,11 +31,6 @@ import {UserModel} from '../../models/user.model';
 import {Workspace, WorkspaceScope} from '../../models/workspace.model';
 import {BrandGuidelineService} from '../../services/brand-guideline/brand-guideline.service';
 import {UserService} from '../../services/user.service';
-import {
-  BrandGuidelineDialogComponent,
-  BrandGuidelineDialogData,
-} from '../brand-guideline-dialog/brand-guideline-dialog.component';
-import {ConfirmationDialogComponent} from '../confirmation-dialog/confirmation-dialog.component';
 import {CreateWorkspaceModalComponent} from '../create-workspace-modal/create-workspace-modal.component';
 import {
   InviteUserData,
@@ -64,6 +59,7 @@ export class WorkspaceSwitcherComponent implements OnInit, OnDestroy {
     public brandGuidelineService: BrandGuidelineService,
     private userService: UserService,
     private route: ActivatedRoute,
+    private router: Router,
     public dialog: MatDialog,
     private snackBar: MatSnackBar,
     @Inject(PLATFORM_ID) platformId: Object,
@@ -331,104 +327,10 @@ export class WorkspaceSwitcherComponent implements OnInit, OnDestroy {
     });
   }
 
-  openBrandGuidelinesDialog(event: MouseEvent): void {
+  openBrandGuidelinesPage(event: MouseEvent): void {
     event.stopPropagation();
-    if (!this.activeWorkspaceId) return;
-    const workspaceId = this.activeWorkspaceId;
-
-    this.brandGuidelineService
-      .getBrandGuidelineForWorkspace(workspaceId)
-      .pipe(
-        switchMap(guideline => {
-          const dialogRef = this.dialog.open<
-            BrandGuidelineDialogComponent,
-            BrandGuidelineDialogData
-          >(BrandGuidelineDialogComponent, {
-            width: '800px',
-            maxWidth: '90vw',
-            panelClass: 'brand-guideline-dialog',
-            data: {
-              workspaceId: workspaceId,
-              guideline,
-              canEdit: this.canPerformEditActionsOnBrandGuidelines,
-            },
-          });
-          return dialogRef
-            .afterClosed()
-            .pipe(map(result => ({result, guideline})));
-        }),
-      )
-      .subscribe(({result, guideline}) => {
-        if (!result) {
-          return; // Dialog was closed without action
-        }
-
-        // Handle Deletion
-        if (result.delete && guideline?.id) {
-          if (!this.canPerformEditActionsOnBrandGuidelines) {
-            return;
-          }
-          const confirmationDialogRef = this.dialog.open(
-            ConfirmationDialogComponent,
-            {
-              data: {
-                title: 'Delete Brand Guideline?',
-                message:
-                  'Are you sure you want to delete the brand guideline for this workspace? This action cannot be undone.',
-              },
-            },
-          );
-
-          confirmationDialogRef.afterClosed().subscribe(confirmed => {
-            if (confirmed) {
-              this.brandGuidelineService
-                .deleteBrandGuideline(guideline.id)
-                .subscribe({
-                  next: () => {
-                    handleSuccessSnackbar(
-                      this.snackBar,
-                      'Brand Guideline deleted.',
-                    );
-                  },
-                  error: error =>
-                    handleErrorSnackbar(
-                      this.snackBar,
-                      error,
-                      'Could not delete brand guideline.',
-                    ),
-                });
-            }
-          });
-        } else if (result.name && result.file && workspaceId) {
-          if (!this.canPerformEditActionsOnBrandGuidelines) {
-            return;
-          }
-          // 1. Immediately show spinner and show initial snackbar
-          this.brandGuidelineService.setProcessingState();
-          handleSuccessSnackbar(
-            this.snackBar,
-            'Uploading file, please keep this window open...',
-          );
-
-          // 2. Start the upload process
-          this.brandGuidelineService
-            .createBrandGuideline(workspaceId, result.file, result.name)
-            .subscribe({
-              next: () => {
-                // 3. On success, show the "processing" snackbar
-                handleSuccessSnackbar(
-                  this.snackBar,
-                  'File uploaded! We will process it and notify you upon completion. You can close this window or navigate away!',
-                );
-              },
-              error: error => {
-                // On error, clear the job so the spinner disappears
-                this.brandGuidelineService.clearActiveJob();
-                handleErrorSnackbar(this.snackBar, error, 'Upload failed');
-              },
-            });
-        }
-      });
+    if (!this.canAccessBrandGuidelines) return;
+    void this.router.navigate(['/brand-guidelines']);
   }
 
   openFeedbackForm(event: MouseEvent): void {

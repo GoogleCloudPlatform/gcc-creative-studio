@@ -15,7 +15,16 @@
 import datetime
 
 from pydantic import Field
-from sqlalchemy import DateTime, ForeignKey, String, func
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -28,9 +37,44 @@ class BrandGuideline(Base):
     """SQLAlchemy model for the 'brand_guidelines' table."""
 
     __tablename__ = "brand_guidelines"
+    __table_args__ = (
+        Index(
+            "ix_brand_guidelines_workspace_default_created",
+            "workspace_id",
+            "is_default",
+            "created_at",
+        ),
+        Index(
+            "uq_brand_guidelines_workspace_default",
+            "workspace_id",
+            unique=True,
+            postgresql_where=text(
+                "is_default IS TRUE AND workspace_id IS NOT NULL"
+            ),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String, nullable=False)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tags: Mapped[list[str]] = mapped_column(
+        ARRAY(String),
+        default=list,
+        server_default=text("'{}'::varchar[]"),
+        nullable=False,
+    )
+    is_default: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False,
+    )
+    created_by: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     status: Mapped[JobStatusEnum] = mapped_column(
         String,
         default=JobStatusEnum.PROCESSING.value,
@@ -44,9 +88,11 @@ class BrandGuideline(Base):
     )
 
     source_pdf_gcs_uris: Mapped[list[str]] = mapped_column(
-        ARRAY(String), default=[]
+        ARRAY(String), default=list
     )
-    color_palette: Mapped[list[str]] = mapped_column(ARRAY(String), default=[])
+    color_palette: Mapped[list[str]] = mapped_column(
+        ARRAY(String), default=list
+    )
 
     logo_asset_id: Mapped[int | None] = mapped_column(
         ForeignKey("source_assets.id"),
@@ -83,6 +129,11 @@ class BrandGuidelineModel(BaseDocument):
     id: int | None = None
 
     name: str
+    description: str | None = None
+    category: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    is_default: bool = False
+    created_by: int | None = None
     status: JobStatusEnum = JobStatusEnum.PROCESSING
     error_message: str | None = None
 

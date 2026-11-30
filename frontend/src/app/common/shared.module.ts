@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import {ClipboardModule} from '@angular/cdk/clipboard';
 import {NgModule} from '@angular/core';
 import {CommonModule} from '@angular/common';
 import {RouterModule} from '@angular/router';
@@ -40,6 +41,7 @@ import {ConfirmationDialogComponent} from './components/confirmation-dialog/conf
 import {InviteUserModalComponent} from './components/invite-user-modal/invite-user-modal.component';
 import {WorkspaceSwitcherComponent} from './components/workspace-switcher/workspace-switcher.component';
 import {BrandGuidelineDialogComponent} from './components/brand-guideline-dialog/brand-guideline-dialog.component';
+import {BrandGuidelinePickerComponent} from './components/brand-guideline-picker/brand-guideline-picker.component';
 import {TagsManagementDialogComponent} from './components/tags-management-dialog/tags-management-dialog.component';
 import {MatProgressSpinnerModule} from '@angular/material/progress-spinner';
 import {MarkdownModule} from 'ngx-markdown';
@@ -67,6 +69,7 @@ const DECLARATIONS = [
   InviteUserModalComponent,
   WorkspaceSwitcherComponent,
   BrandGuidelineDialogComponent,
+  BrandGuidelinePickerComponent,
   GalleryItemOverlayComponent,
   StudioButtonComponent,
   StudioSliderComponent,
@@ -88,6 +91,7 @@ const DECLARATIONS = [
 
 const MODULES = [
   CommonModule,
+  ClipboardModule,
   FormsModule,
   ReactiveFormsModule,
   MatButtonModule,
@@ -113,6 +117,7 @@ const MODULES = [
 
 const EXPORTED_MODULES = [
   CommonModule,
+  ClipboardModule,
   FormsModule,
   ReactiveFormsModule,
   MatButtonModule,

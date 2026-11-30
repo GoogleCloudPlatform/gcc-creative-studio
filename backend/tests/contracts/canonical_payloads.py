@@ -183,6 +183,7 @@ CANONICAL_BROWSER_PAYLOADS: list[tuple[str, str, dict]] = [
             "aspectRatio": "1:1",
             "numberOfMedia": 1,
             "useBrandGuidelines": True,
+            "brandGuidelineId": 42,
             "sourceMediaItems": [
                 {"mediaItemId": 10, "mediaIndex": 0, "role": "input"}
             ],
@@ -278,6 +279,10 @@ CANONICAL_BROWSER_PAYLOADS: list[tuple[str, str, dict]] = [
             "gcs_uri": "gs://b/brand.pdf",
             "name": "Brand Book",
             "original_filename": "brand.pdf",
+            "category": "Core Brand",
+            "description": "Primary brand book",
+            "tags": ["core"],
+            "is_default": True,
         },
     ),
     (

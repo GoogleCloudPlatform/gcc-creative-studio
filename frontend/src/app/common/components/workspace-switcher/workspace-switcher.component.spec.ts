@@ -15,13 +15,8 @@
  */
 
 import {OverlayContainer} from '@angular/cdk/overlay';
-import {PLATFORM_ID} from '@angular/core';
-import {
-  ComponentFixture,
-  fakeAsync,
-  flush,
-  TestBed,
-} from '@angular/core/testing';
+import {PLATFORM_ID, signal} from '@angular/core';
+import {ComponentFixture, TestBed} from '@angular/core/testing';
 import {MatDialog, MatDialogRef} from '@angular/material/dialog';
 import {MatDividerModule} from '@angular/material/divider';
 import {MatIconModule} from '@angular/material/icon';
@@ -30,10 +25,9 @@ import {MatSnackBar} from '@angular/material/snack-bar';
 import {MatTooltipModule} from '@angular/material/tooltip';
 import {By} from '@angular/platform-browser';
 import {NoopAnimationsModule} from '@angular/platform-browser/animations';
-import {ActivatedRoute, convertToParamMap} from '@angular/router';
+import {ActivatedRoute, convertToParamMap, Router} from '@angular/router';
 import {of} from 'rxjs';
 import {BrandGuidelineModel} from '../../models/brand-guideline.model';
-import {JobStatus} from '../../models/media-item.model';
 import {UserModel, UserRolesEnum} from '../../models/user.model';
 import {WorkspaceRole} from '../../models/workspace-member.model';
 import {Workspace, WorkspaceScope} from '../../models/workspace.model';
@@ -106,6 +100,7 @@ describe('WorkspaceSwitcherComponent', () => {
   let brandGuidelineServiceSpy: jasmine.SpyObj<BrandGuidelineService>;
   let dialogSpy: jasmine.SpyObj<MatDialog>;
   let overlayContainer: OverlayContainer;
+  let routerSpy: jasmine.SpyObj<Router>;
   let snackBarSpy: jasmine.SpyObj<MatSnackBar>;
   let notificationServiceSpy: jasmine.SpyObj<NotificationService>;
   let currentUser: UserModel;
@@ -143,7 +138,10 @@ describe('WorkspaceSwitcherComponent', () => {
         'clearActiveJob',
         'clearCache',
       ],
-      {activeBrandGuidelineJob$: of(null)},
+      {
+        activeBrandGuidelineJob$: of(null),
+        activeProcessingCount: signal(0),
+      },
     );
     brandGuidelineServiceSpy.getBrandGuidelineForWorkspace.and.returnValue(
       of(null),
@@ -153,6 +151,8 @@ describe('WorkspaceSwitcherComponent', () => {
     );
     brandGuidelineServiceSpy.deleteBrandGuideline.and.returnValue(of(void 0));
     dialogSpy = jasmine.createSpyObj<MatDialog>('MatDialog', ['open']);
+    routerSpy = jasmine.createSpyObj<Router>('Router', ['navigate']);
+    routerSpy.navigate.and.returnValue(Promise.resolve(true));
     snackBarSpy = jasmine.createSpyObj<MatSnackBar>('MatSnackBar', ['open']);
     notificationServiceSpy = jasmine.createSpyObj<NotificationService>(
       'NotificationService',
@@ -187,6 +187,7 @@ describe('WorkspaceSwitcherComponent', () => {
           },
         },
         {provide: MatDialog, useValue: dialogSpy},
+        {provide: Router, useValue: routerSpy},
         {provide: MatSnackBar, useValue: snackBarSpy},
         {provide: NotificationService, useValue: notificationServiceSpy},
         {provide: PLATFORM_ID, useValue: 'browser'},
@@ -399,58 +400,18 @@ describe('WorkspaceSwitcherComponent', () => {
     expect(dialogSpy.open).toHaveBeenCalledTimes(1);
   });
 
-  it('blocks Brand Guidelines delete and upload mutations when viewer or editor triggers closed actions', async () => {
+  it('navigates to /brand-guidelines only when a shared workspace is active', async () => {
     await setup({
-      workspaces: [publicWs, personalWs, privateViewerWs, privateAdminWs],
+      workspaces: [publicWs, personalWs, privateViewerWs],
     });
     fixture.detectChanges();
 
-    const existingGuideline: BrandGuidelineModel = {
-      id: 77,
-      name: 'Acme',
-      workspaceId: privateViewerWs.id,
-      sourcePdfGcsUris: ['gs://b/a.pdf'],
-      colorPalette: ['#000000'],
-      status: JobStatus.COMPLETED,
-    };
-    brandGuidelineServiceSpy.getBrandGuidelineForWorkspace.and.returnValue(
-      of(existingGuideline),
-    );
+    component.setActiveWorkspace(personalWs.id);
+    component.openBrandGuidelinesPage(new MouseEvent('click'));
+    expect(routerSpy.navigate).not.toHaveBeenCalled();
 
     component.setActiveWorkspace(privateViewerWs.id);
-    dialogSpy.open.and.returnValue({
-      afterClosed: () => of({delete: true}),
-    } as MatDialogRef<unknown>);
-    component.openBrandGuidelinesDialog(new MouseEvent('click'));
-    expect(dialogSpy.open).toHaveBeenCalledTimes(1);
-    expect(
-      brandGuidelineServiceSpy.deleteBrandGuideline,
-    ).not.toHaveBeenCalled();
-
-    dialogSpy.open.calls.reset();
-    dialogSpy.open.and.returnValue({
-      afterClosed: () =>
-        of({
-          name: 'Upload Attempt',
-          file: new File(['pdf'], 'brand.pdf', {type: 'application/pdf'}),
-        }),
-    } as MatDialogRef<unknown>);
-    component.openBrandGuidelinesDialog(new MouseEvent('click'));
-    expect(brandGuidelineServiceSpy.setProcessingState).not.toHaveBeenCalled();
-    expect(
-      brandGuidelineServiceSpy.createBrandGuideline,
-    ).not.toHaveBeenCalled();
-
-    component.setActiveWorkspace(privateAdminWs.id);
-    dialogSpy.open.calls.reset();
-    dialogSpy.open.and.returnValues(
-      {afterClosed: () => of({delete: true})} as MatDialogRef<unknown>,
-      {afterClosed: () => of(true)} as MatDialogRef<unknown>,
-    );
-    component.openBrandGuidelinesDialog(new MouseEvent('click'));
-    expect(dialogSpy.open).toHaveBeenCalledTimes(2);
-    expect(brandGuidelineServiceSpy.deleteBrandGuideline).toHaveBeenCalledWith(
-      existingGuideline.id,
-    );
+    component.openBrandGuidelinesPage(new MouseEvent('click'));
+    expect(routerSpy.navigate).toHaveBeenCalledWith(['/brand-guidelines']);
   });
 });

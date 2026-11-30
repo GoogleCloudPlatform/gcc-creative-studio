@@ -521,6 +521,65 @@ async def test_enhance_prompt_from_dto_uses_context_workspace_for_guidelines(
     assert kwargs["workspace_id"] == 30
 
 
+@pytest.mark.anyio
+async def test_apply_brand_guidelines_to_dto_uses_explicit_brand_guideline_id(
+    gemini_service,
+):
+    from src.common.schema.media_item_model import JobStatusEnum
+    from src.images.dto.create_imagen_dto import CreateImagenDto
+
+    dto = CreateImagenDto(
+        prompt="product shot",
+        generation_model="gemini-3.1-flash-image",
+        workspace_id=10,
+        context_workspace_id=20,
+        use_brand_guidelines=True,
+        brand_guideline_id=42,
+    )
+
+    gemini_service.brand_guideline_repo = AsyncMock()
+    gemini_service.brand_guideline_repo.get_by_id.return_value = MagicMock(
+        id=42,
+        workspace_id=20,
+        status=JobStatusEnum.COMPLETED,
+        visual_style_summary="Holiday studio lighting",
+        tone_of_voice_summary="Warm festive voice",
+    )
+
+    res = await gemini_service.apply_brand_guidelines_to_dto(dto)
+
+    gemini_service.brand_guideline_repo.get_by_id.assert_awaited_once_with(42)
+    gemini_service.brand_guideline_repo.query.assert_not_called()
+    assert "**Visual Style:** Holiday studio lighting" in res
+    assert "**Tone of Voice:** Warm festive voice" in res
+    assert res.endswith("product shot")
+
+    # Foreign workspace or non-completed kit is ignored safely.
+    gemini_service.brand_guideline_repo.get_by_id.return_value = MagicMock(
+        id=42,
+        workspace_id=999,
+        status=JobStatusEnum.COMPLETED,
+        visual_style_summary="Foreign style",
+        tone_of_voice_summary="Foreign tone",
+    )
+    assert (
+        await gemini_service.apply_brand_guidelines_to_dto(dto)
+        == "product shot"
+    )
+
+    gemini_service.brand_guideline_repo.get_by_id.return_value = MagicMock(
+        id=42,
+        workspace_id=20,
+        status=JobStatusEnum.PROCESSING,
+        visual_style_summary="In progress",
+        tone_of_voice_summary="In progress",
+    )
+    assert (
+        await gemini_service.apply_brand_guidelines_to_dto(dto)
+        == "product shot"
+    )
+
+
 def test_generate_text_failure(gemini_service):
     gemini_service.client.models.generate_content.side_effect = Exception(
         "API Error"
