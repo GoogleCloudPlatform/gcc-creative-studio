@@ -287,6 +287,34 @@ CANONICAL_BROWSER_PAYLOADS: list[tuple[str, str, dict]] = [
     ),
     (
         "POST",
+        "/api/brand-guidelines/manual",
+        {
+            "workspace_id": 1,
+            "name": "Manual Brand Kit",
+            "description": "Hand-crafted brand kit",
+            "category": "Core Brand",
+            "tags": ["core", "manual"],
+            "color_palette": ["#1A73E8", "#FFFFFF"],
+            "tone_of_voice_summary": "Confident and clear.",
+            "visual_style_summary": "Clean studio lighting.",
+            "is_default": True,
+        },
+    ),
+    (
+        "PATCH",
+        "/api/brand-guidelines/{}",
+        {
+            "name": "Updated Brand Kit",
+            "description": "Refined copy",
+            "category": "Campaign",
+            "tags": ["q4"],
+            "color_palette": ["#112233"],
+            "tone_of_voice_summary": "Warm and direct.",
+            "visual_style_summary": "Soft natural lighting.",
+        },
+    ),
+    (
+        "POST",
         "/api/source_assets/generate-upload-url",
         {
             "workspaceId": 1,

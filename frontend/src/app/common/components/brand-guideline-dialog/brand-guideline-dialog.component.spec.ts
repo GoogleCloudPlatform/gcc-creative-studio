@@ -294,4 +294,96 @@ describe('BrandGuidelineDialogComponent', () => {
       'bold and it',
     );
   });
+
+  it('supports switching to Create Manually mode, editing color palette, and submitting manual kit', async () => {
+    await setup({
+      workspaceId: 4,
+      guideline: null,
+      canEdit: true,
+      allowDefaultToggle: true,
+    });
+
+    component.setCreateTab('manual');
+    fixture.detectChanges();
+    expect(component.dialogMode()).toBe('manual');
+    expect(component.canSubmitManualOrEdit).toBeFalse();
+
+    component.manualForm.patchValue({
+      name: 'Summer Manual Kit',
+      category: 'Campaign',
+      description: 'Warm coastal campaign',
+      tagsText: 'summer, beach, summer',
+      visualStyleSummary: 'Golden hour photography with soft grain.',
+      toneOfVoiceSummary: 'Warm and optimistic.',
+      isDefault: true,
+    });
+    component.manualForm.get('isDefault')?.markAsDirty();
+
+    component.onHexInputChange('not-hex');
+    component.addColorFromInput();
+    expect(component.hexError()).toContain('valid hex color');
+
+    component.onHexInputChange('#abc');
+    component.addColorFromInput();
+    component.onHexInputChange('#1a73e8');
+    component.addColorFromInput();
+    expect(component.paletteColors()).toEqual(['#AABBCC', '#1A73E8']);
+
+    component.removeColor('#AABBCC');
+    expect(component.paletteColors()).toEqual(['#1A73E8']);
+
+    expect(component.canSubmitManualOrEdit).toBeTrue();
+    component.onSaveManualOrEdit();
+
+    expect(dialogRefSpy.close).toHaveBeenCalledWith({
+      manualCreate: {
+        workspaceId: 4,
+        name: 'Summer Manual Kit',
+        description: 'Warm coastal campaign',
+        category: 'Campaign',
+        tags: ['summer', 'beach'],
+        colorPalette: ['#1A73E8'],
+        toneOfVoiceSummary: 'Warm and optimistic.',
+        visualStyleSummary: 'Golden hour photography with soft grain.',
+        isDefault: true,
+      },
+    });
+  });
+
+  it('supports inline editing from details view and blocks inline editing for read-only users', async () => {
+    await setup({workspaceId: 3, guideline: sampleGuideline, canEdit: false});
+    expect(buttonLabels()).not.toContain('Edit');
+    component.startInlineEdit();
+    expect(component.dialogMode()).toBe('view');
+
+    TestBed.resetTestingModule();
+    await setup({workspaceId: 4, guideline: sampleGuideline, canEdit: true});
+    expect(buttonLabels()).toContain('Edit');
+
+    component.startInlineEdit();
+    fixture.detectChanges();
+    expect(component.dialogMode()).toBe('edit');
+    expect(component.manualForm.value.name).toBe('Brand Book');
+    expect(component.paletteColors()).toEqual(['#112233']);
+
+    component.manualForm.patchValue({
+      name: 'Brand Book Refined',
+      visualStyleSummary: 'Refined minimal geometric style.',
+    });
+    component.onHexInputChange('#ff00aa');
+    component.addColorFromInput();
+    component.onSaveManualOrEdit();
+
+    expect(dialogRefSpy.close).toHaveBeenCalledWith({
+      inlineEdit: {
+        name: 'Brand Book Refined',
+        description: null,
+        category: null,
+        tags: [],
+        colorPalette: ['#112233', '#FF00AA'],
+        toneOfVoiceSummary: 'Clear and confident.',
+        visualStyleSummary: 'Refined minimal geometric style.',
+      },
+    });
+  });
 });

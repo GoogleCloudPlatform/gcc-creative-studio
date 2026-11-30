@@ -491,3 +491,312 @@ async def test_finalize_and_failure_handlers_strip_nul_bytes_and_rollback():
     )
 
     assert call_order == ["rollback", "update:3:failed"]
+
+
+def test_manual_and_update_brand_guideline_dto_validation():
+    from src.brand_guidelines.dto.brand_guideline_editor_dto import (
+        CreateManualBrandGuidelineDto,
+        UpdateBrandGuidelineDto,
+    )
+
+    manual = CreateManualBrandGuidelineDto(
+        workspace_id=5,
+        name="  Summer Kit  ",
+        description="  Launch palette  ",
+        category="  Campaign ",
+        tags=["  summer ", "summer", ""],
+        color_palette=["#abc", "#112233", "#AABBCC"],
+        visual_style_summary="  Bright sunlight  ",
+    )
+    assert manual.name == "Summer Kit"
+    assert manual.description == "Launch palette"
+    assert manual.category == "Campaign"
+    assert manual.tags == ["summer"]
+    assert manual.color_palette == ["#AABBCC", "#112233"]
+    assert manual.visual_style_summary == "Bright sunlight"
+    assert manual.tone_of_voice_summary is None
+
+    # Rejects invalid hex color
+    with pytest.raises(ValidationError, match="Invalid hex color"):
+        CreateManualBrandGuidelineDto(
+            workspace_id=5,
+            name="Bad Colors",
+            color_palette=["not-a-color"],
+            visual_style_summary="Clean.",
+        )
+
+    # Rejects manual kit with neither visual nor tone summary
+    with pytest.raises(ValidationError, match="Provide at least"):
+        CreateManualBrandGuidelineDto(
+            workspace_id=5,
+            name="Blank Kit",
+            color_palette=["#FFFFFF"],
+        )
+
+    # Rejects empty PATCH payload and null non-nullable fields
+    with pytest.raises(ValidationError, match="At least one field"):
+        UpdateBrandGuidelineDto()
+
+    with pytest.raises(ValidationError, match="name cannot be null"):
+        UpdateBrandGuidelineDto(name=None)
+
+    with pytest.raises(ValidationError, match="color_palette cannot be null"):
+        UpdateBrandGuidelineDto(color_palette=None)
+
+    patch_dto = UpdateBrandGuidelineDto(
+        name="  Renamed  ",
+        description="   ",
+        color_palette=["#0f0"],
+    )
+    assert patch_dto.name == "Renamed"
+    assert patch_dto.description is None
+    assert patch_dto.color_palette == ["#00FF00"]
+    assert patch_dto.model_fields_set == {
+        "name",
+        "description",
+        "color_palette",
+    }
+
+
+@pytest.mark.anyio
+async def test_create_manual_guideline_service_auth_and_default_promotion():
+    from src.brand_guidelines.dto.brand_guideline_editor_dto import (
+        CreateManualBrandGuidelineDto,
+    )
+
+    service, repo, _, _ = _service()
+    admin = _user(2)
+    editor = _user(3)
+
+    dto = CreateManualBrandGuidelineDto(
+        workspace_id=5,
+        name="Manual Core",
+        color_palette=["#1A73E8"],
+        visual_style_summary="Bold geometric studio lighting.",
+        is_default=True,
+    )
+
+    # Non-manager rejected with 403
+    with patch(
+        "src.brand_guidelines.brand_guideline_service.WorkspaceAuth.authorize",
+        new=AsyncMock(
+            return_value=_workspace(5, role=WorkspaceRoleEnum.EDITOR)
+        ),
+    ):
+        with pytest.raises(HTTPException) as exc_editor:
+            await service.create_manual_guideline(dto, editor)
+    assert exc_editor.value.status_code == 403
+
+    # Personal workspace rejected with 400
+    with patch(
+        "src.brand_guidelines.brand_guideline_service.WorkspaceAuth.authorize",
+        new=AsyncMock(
+            return_value=_workspace(
+                9,
+                scope=WorkspaceScopeEnum.PERSONAL,
+                role=WorkspaceRoleEnum.OWNER,
+            )
+        ),
+    ):
+        with pytest.raises(HTTPException) as exc_personal:
+            await service.create_manual_guideline(
+                dto.model_copy(update={"workspace_id": 9}), admin
+            )
+    assert exc_personal.value.status_code == 400
+
+    # Global manual kit requires system admin
+    global_dto = dto.model_copy(update={"workspace_id": None})
+    with pytest.raises(HTTPException) as exc_global:
+        await service.create_manual_guideline(global_dto, admin)
+    assert exc_global.value.status_code == 403
+
+    # Manager succeeds: created immediately as COMPLETED, promoted atomically via set_default
+    created_model = _guideline(
+        88,
+        ws_id=5,
+        is_default=False,
+        status=JobStatusEnum.COMPLETED,
+    ).model_copy(
+        update={
+            "name": "Manual Core",
+            "source_pdf_gcs_uris": [],
+            "color_palette": ["#1A73E8"],
+        }
+    )
+    promoted_model = created_model.model_copy(update={"is_default": True})
+    repo.create = AsyncMock(return_value=created_model)
+    repo.set_default = AsyncMock(return_value=promoted_model)
+    repo.set_default_if_none = AsyncMock()
+
+    with patch(
+        "src.brand_guidelines.brand_guideline_service.WorkspaceAuth.authorize",
+        new=AsyncMock(return_value=_workspace(5, role=WorkspaceRoleEnum.ADMIN)),
+    ):
+        result = await service.create_manual_guideline(dto, admin)
+
+    assert result.id == 88
+    assert result.status == JobStatusEnum.COMPLETED
+    assert result.source_pdf_gcs_uris == []
+    assert result.is_default is True
+    repo.set_default.assert_awaited_once_with(5, 88)
+    repo.set_default_if_none.assert_not_called()
+
+    # When is_default is omitted (None), falls back to set_default_if_none
+    auto_dto = dto.model_copy(update={"is_default": None})
+    repo.set_default.reset_mock()
+    repo.set_default_if_none = AsyncMock(return_value=promoted_model)
+    with patch(
+        "src.brand_guidelines.brand_guideline_service.WorkspaceAuth.authorize",
+        new=AsyncMock(return_value=_workspace(5, role=WorkspaceRoleEnum.ADMIN)),
+    ):
+        await service.create_manual_guideline(auto_dto, admin)
+    repo.set_default.assert_not_called()
+    repo.set_default_if_none.assert_awaited_once_with(5, 88)
+
+
+@pytest.mark.anyio
+async def test_update_guideline_service_guards_and_partial_patch():
+    from src.brand_guidelines.dto.brand_guideline_editor_dto import (
+        UpdateBrandGuidelineDto,
+    )
+
+    service, repo, _, signer = _service()
+    admin = _user(2)
+    editor = _user(3)
+
+    # Not found -> 404
+    repo.get_by_id = AsyncMock(return_value=None)
+    with pytest.raises(HTTPException) as exc_404:
+        await service.update_guideline(
+            999, UpdateBrandGuidelineDto(name="New Name"), admin
+        )
+    assert exc_404.value.status_code == 404
+
+    # Non-completed kit cannot be edited -> 400
+    processing = _guideline(12, ws_id=5, status=JobStatusEnum.PROCESSING)
+    repo.get_by_id = AsyncMock(return_value=processing)
+    with patch(
+        "src.brand_guidelines.brand_guideline_service.WorkspaceAuth.authorize",
+        new=AsyncMock(return_value=_workspace(5, role=WorkspaceRoleEnum.ADMIN)),
+    ):
+        with pytest.raises(HTTPException) as exc_proc:
+            await service.update_guideline(
+                12, UpdateBrandGuidelineDto(name="New Name"), admin
+            )
+    assert exc_proc.value.status_code == 400
+
+    # Non-manager rejected -> 403
+    completed = _guideline(15, ws_id=5).model_copy(
+        update={
+            "visual_style_summary": "Original visual",
+            "tone_of_voice_summary": "Original tone",
+            "source_pdf_gcs_uris": ["gs://bucket/original.pdf"],
+        }
+    )
+    repo.get_by_id = AsyncMock(return_value=completed)
+    with patch(
+        "src.brand_guidelines.brand_guideline_service.WorkspaceAuth.authorize",
+        new=AsyncMock(
+            return_value=_workspace(5, role=WorkspaceRoleEnum.EDITOR)
+        ),
+    ):
+        with pytest.raises(HTTPException) as exc_403:
+            await service.update_guideline(
+                15, UpdateBrandGuidelineDto(name="Blocked"), editor
+            )
+    assert exc_403.value.status_code == 403
+
+    # Clearing both summaries rejected -> 400
+    with patch(
+        "src.brand_guidelines.brand_guideline_service.WorkspaceAuth.authorize",
+        new=AsyncMock(return_value=_workspace(5, role=WorkspaceRoleEnum.ADMIN)),
+    ):
+        with pytest.raises(HTTPException) as exc_empty:
+            await service.update_guideline(
+                15,
+                UpdateBrandGuidelineDto(
+                    visual_style_summary="",
+                    tone_of_voice_summary="",
+                ),
+                admin,
+            )
+    assert exc_empty.value.status_code == 400
+
+    # Partial PATCH updates only provided fields and preserves PDF presigned URLs
+    updated_kit = completed.model_copy(
+        update={"name": "Refined Brand", "color_palette": ["#112233"]}
+    )
+    repo.update = AsyncMock(return_value=updated_kit)
+    with patch(
+        "src.brand_guidelines.brand_guideline_service.WorkspaceAuth.authorize",
+        new=AsyncMock(return_value=_workspace(5, role=WorkspaceRoleEnum.ADMIN)),
+    ):
+        result = await service.update_guideline(
+            15,
+            UpdateBrandGuidelineDto(
+                name="Refined Brand",
+                color_palette=["#123"],
+            ),
+            admin,
+        )
+
+    repo.update.assert_awaited_once_with(
+        15,
+        {"name": "Refined Brand", "color_palette": ["#112233"]},
+    )
+    assert result.name == "Refined Brand"
+    assert result.presigned_source_pdf_urls == ["https://signed/url.pdf"]
+    signer.generate_presigned_url.assert_called_once_with(
+        "gs://bucket/original.pdf"
+    )
+
+
+def test_brand_guideline_controller_manual_and_patch_routes():
+    app = FastAPI()
+    app.include_router(router)
+    app.state.executor = MagicMock()
+
+    mock_service = AsyncMock()
+    created_dto = BrandGuidelineResponseDto(
+        **_guideline(55, ws_id=5, is_default=True)
+        .model_copy(update={"name": "Manual Kit", "source_pdf_gcs_uris": []})
+        .model_dump(),
+        presigned_source_pdf_urls=[],
+    )
+    updated_dto = created_dto.model_copy(update={"name": "Edited Kit"})
+    mock_service.create_manual_guideline.return_value = created_dto
+    mock_service.update_guideline.return_value = updated_dto
+
+    caller = _user(2)
+    app.dependency_overrides[get_current_user] = lambda: caller
+    app.dependency_overrides[BrandGuidelineService] = lambda: mock_service
+
+    client = TestClient(app)
+
+    create_res = client.post(
+        "/api/brand-guidelines/manual",
+        json={
+            "workspace_id": 5,
+            "name": "Manual Kit",
+            "color_palette": ["#1a73e8"],
+            "visual_style_summary": "Crisp minimalist style.",
+            "is_default": True,
+        },
+    )
+    assert create_res.status_code == 201
+    assert create_res.json()["id"] == 55
+    assert create_res.json()["sourcePdfGcsUris"] == []
+
+    patch_res = client.patch(
+        "/api/brand-guidelines/55",
+        json={"name": "Edited Kit"},
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["name"] == "Edited Kit"
+
+    # Extra unknown field rejected by extra="forbid"
+    bad_res = client.patch(
+        "/api/brand-guidelines/55",
+        json={"name": "Edited Kit", "unknown_field": 123},
+    )
+    assert bad_res.status_code == 422

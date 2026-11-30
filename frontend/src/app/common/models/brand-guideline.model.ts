@@ -60,6 +60,28 @@ export interface BrandGuidelineUploadOptions {
   replaceGuidelineId?: number | null;
 }
 
+export interface CreateManualBrandGuidelinePayload {
+  workspaceId: number;
+  name: string;
+  description?: string | null;
+  category?: string | null;
+  tags?: string[];
+  colorPalette?: string[];
+  toneOfVoiceSummary?: string | null;
+  visualStyleSummary?: string | null;
+  isDefault?: boolean | null;
+}
+
+export interface UpdateBrandGuidelinePayload {
+  name?: string;
+  description?: string | null;
+  category?: string | null;
+  tags?: string[];
+  colorPalette?: string[];
+  toneOfVoiceSummary?: string | null;
+  visualStyleSummary?: string | null;
+}
+
 /**
  * DTO for the response from the generate-upload-url endpoint.
  */

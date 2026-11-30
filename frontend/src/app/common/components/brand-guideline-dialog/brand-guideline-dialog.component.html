@@ -15,16 +15,18 @@
 -->
 
 <h1 mat-dialog-title>
-  @if (isEditing && data.guideline) {
+  @if (dialogMode() === 'view' && data.guideline) {
     Brand Guideline Details
-  } @else if (isReplacing) {
+  } @else if (dialogMode() === 'edit') {
+    Edit Brand Guideline
+  } @else if (dialogMode() === 'replace') {
     Replace Brand Guideline PDF
   } @else {
     Add Brand Guideline
   }
 </h1>
 
-@if (isEditing && data.guideline) {
+@if (dialogMode() === 'view' && data.guideline) {
   <div mat-dialog-content class="view-mode">
     <div class="flex flex-wrap items-center gap-2">
       <h2 class="text-xl font-semibold m-0">{{ data.guideline.name }}</h2>
@@ -207,6 +209,11 @@
     <div class="management-actions flex items-center gap-1.5 ml-auto">
       <button mat-button (click)="onCancel()">Close</button>
       @if (data.canEdit) {
+        @if (data.guideline.status === JobStatus.COMPLETED) {
+          <button mat-button type="button" (click)="startInlineEdit()">
+            Edit
+          </button>
+        }
         @if (
           !data.guideline.isDefault &&
           data.guideline.status === JobStatus.COMPLETED
@@ -237,8 +244,239 @@
   <div mat-dialog-actions align="end">
     <button mat-button (click)="onCancel()">Close</button>
   </div>
+} @else if (dialogMode() === 'manual' || dialogMode() === 'edit') {
+  <div mat-dialog-content>
+    @if (!data.guideline) {
+      <div class="mode-switcher mb-3" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="mode-tab"
+          [class.active]="false"
+          [attr.aria-selected]="false"
+          (click)="setCreateTab('upload')"
+        >
+          <mat-icon>upload_file</mat-icon>
+          <span>Upload PDF</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="mode-tab active"
+          [attr.aria-selected]="true"
+          (click)="setCreateTab('manual')"
+        >
+          <mat-icon>edit_note</mat-icon>
+          <span>Create Manually</span>
+        </button>
+      </div>
+    }
+
+    <p class="text-sm text-neutral-300 mb-2">
+      @if (dialogMode() === 'edit') {
+        Edit this brand kit's metadata, color palette, tone of voice, or visual
+        style directly without re-uploading a PDF.
+      } @else {
+        Define your brand kit directly with colors, tone of voice, and visual
+        style rules. It will be ready to use immediately.
+      }
+    </p>
+
+    <form [formGroup]="manualForm" class="flex flex-col gap-3 pt-2">
+      <mat-form-field appearance="outline">
+        <mat-label>Guideline Name</mat-label>
+        <input
+          matInput
+          formControlName="name"
+          placeholder="e.g. Q4 Holiday Campaign"
+          required
+        />
+        @if (manualForm.get('name')?.hasError('required')) {
+          <mat-error>A name for the guideline is required.</mat-error>
+        }
+        @if (manualForm.get('name')?.hasError('minlength')) {
+          <mat-error>Name must be at least 3 characters long.</mat-error>
+        }
+      </mat-form-field>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <mat-form-field appearance="outline">
+          <mat-label>Category (optional)</mat-label>
+          <mat-select formControlName="category">
+            <mat-option value="">None</mat-option>
+            @for (cat of categories; track cat) {
+              <mat-option [value]="cat">{{ cat }}</mat-option>
+            }
+          </mat-select>
+        </mat-form-field>
+
+        <mat-form-field appearance="outline">
+          <mat-label>Tags (optional, comma-separated)</mat-label>
+          <input
+            matInput
+            formControlName="tagsText"
+            placeholder="e.g. holiday, social, dark-mode"
+          />
+        </mat-form-field>
+      </div>
+
+      <mat-form-field appearance="outline">
+        <mat-label>Short Description (optional)</mat-label>
+        <textarea
+          matInput
+          formControlName="description"
+          rows="2"
+          maxlength="500"
+          placeholder="Brief note on when to use this brand kit..."
+        ></textarea>
+      </mat-form-field>
+
+      <!-- Interactive Color Palette Editor -->
+      <div class="palette-editor">
+        <div class="flex items-center justify-between mb-2">
+          <label class="text-xs font-medium text-neutral-300">
+            Color Palette (optional)
+          </label>
+          <span class="text-xs text-neutral-500">
+            {{ paletteColors().length }} / {{ maxPaletteColors }}
+          </span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            type="color"
+            class="native-color-input"
+            aria-label="Pick brand color"
+            [value]="colorPickerValue()"
+            (input)="onColorPickerChange($any($event.target).value)"
+          />
+          <input
+            type="text"
+            class="hex-text-input"
+            placeholder="#1A73E8"
+            maxlength="7"
+            aria-label="Hex color code"
+            [value]="hexInput()"
+            (input)="onHexInputChange($any($event.target).value)"
+            (keydown.enter)="addColorFromInput($event)"
+          />
+          <button
+            type="button"
+            mat-stroked-button
+            (click)="addColorFromInput()"
+          >
+            <mat-icon>add</mat-icon>
+            Add Color
+          </button>
+        </div>
+
+        @if (hexError()) {
+          <p class="text-xs text-red-400 mt-1.5 mb-0">{{ hexError() }}</p>
+        }
+
+        @if (paletteColors().length) {
+          <div class="flex flex-wrap gap-1.5 mt-2.5">
+            @for (color of paletteColors(); track color) {
+              <span class="palette-chip">
+                <span
+                  class="palette-chip-dot"
+                  [style.backgroundColor]="color"
+                ></span>
+                <span class="font-mono text-xs">{{ color }}</span>
+                <button
+                  type="button"
+                  class="palette-chip-remove"
+                  [attr.aria-label]="'Remove ' + color"
+                  (click)="removeColor(color)"
+                >
+                  <mat-icon>close</mat-icon>
+                </button>
+              </span>
+            }
+          </div>
+        }
+      </div>
+
+      <mat-form-field appearance="outline">
+        <mat-label>Visual Style Summary</mat-label>
+        <textarea
+          matInput
+          formControlName="visualStyleSummary"
+          rows="4"
+          placeholder="Describe visual identity: photography style, lighting, composition, typography, color usage..."
+        ></textarea>
+      </mat-form-field>
+
+      <mat-form-field appearance="outline">
+        <mat-label>Tone of Voice Summary</mat-label>
+        <textarea
+          matInput
+          formControlName="toneOfVoiceSummary"
+          rows="3"
+          placeholder="Describe brand voice, personality, mood, and messaging style..."
+        ></textarea>
+      </mat-form-field>
+
+      @if (!hasManualContent) {
+        <p class="text-xs text-amber-300 m-0">
+          Provide at least a Visual Style Summary or Tone of Voice Summary.
+        </p>
+      }
+
+      @if (dialogMode() === 'manual' && data.allowDefaultToggle !== false) {
+        <mat-checkbox
+          formControlName="isDefault"
+          class="default-toggle-checkbox"
+        >
+          Set as workspace default brand guideline
+        </mat-checkbox>
+      }
+    </form>
+  </div>
+  <div mat-dialog-actions align="end">
+    <button mat-button type="button" (click)="onCancel()">Cancel</button>
+    <button
+      mat-raised-button
+      color="primary"
+      type="button"
+      (click)="onSaveManualOrEdit()"
+      [disabled]="!canSubmitManualOrEdit"
+    >
+      @if (dialogMode() === 'edit') {
+        Save Changes
+      } @else {
+        Create Brand Guideline
+      }
+    </button>
+  </div>
 } @else {
   <div mat-dialog-content>
+    @if (!data.guideline) {
+      <div class="mode-switcher mb-3" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="mode-tab active"
+          [attr.aria-selected]="true"
+          (click)="setCreateTab('upload')"
+        >
+          <mat-icon>upload_file</mat-icon>
+          <span>Upload PDF</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="mode-tab"
+          [class.active]="false"
+          [attr.aria-selected]="false"
+          (click)="setCreateTab('manual')"
+        >
+          <mat-icon>edit_note</mat-icon>
+          <span>Create Manually</span>
+        </button>
+      </div>
+    }
+
     <p class="text-sm text-neutral-300">
       Upload a PDF with your brand guidelines. We'll analyze it with Gemini to
       extract your palette, tone of voice, and visual style.

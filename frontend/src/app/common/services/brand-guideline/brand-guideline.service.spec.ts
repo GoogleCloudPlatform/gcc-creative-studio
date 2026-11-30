@@ -266,4 +266,93 @@ describe('BrandGuidelineService', () => {
     expect(service.catalogueByWorkspace()[5].map(k => k.id)).toEqual([2]);
     expect(service.totalCountByWorkspace()[5]).toBe(1);
   });
+
+  it('creates manual brand guideline via POST /manual and updates catalogue signals', () => {
+    service.catalogueByWorkspace.set({5: []});
+    service.totalCountByWorkspace.set({5: 0});
+
+    service
+      .createManualBrandGuideline({
+        workspaceId: 5,
+        name: 'Manual Core',
+        category: 'Core Brand',
+        description: 'Direct palette',
+        tags: ['core'],
+        colorPalette: ['#1A73E8'],
+        visualStyleSummary: 'Bright minimalist studio photography.',
+        toneOfVoiceSummary: null,
+        isDefault: true,
+      })
+      .subscribe();
+
+    const req = httpMock.expectOne(`${apiUrl}/manual`);
+    expect(req.request.method).toBe('POST');
+    expect(req.request.body).toEqual({
+      workspace_id: 5,
+      name: 'Manual Core',
+      category: 'Core Brand',
+      description: 'Direct palette',
+      tags: ['core'],
+      color_palette: ['#1A73E8'],
+      visual_style_summary: 'Bright minimalist studio photography.',
+      tone_of_voice_summary: null,
+      is_default: true,
+    });
+
+    req.flush({
+      id: 90,
+      name: 'Manual Core',
+      workspaceId: 5,
+      isDefault: true,
+      status: JobStatus.COMPLETED,
+      colorPalette: ['#1A73E8'],
+      sourcePdfGcsUris: [],
+      visualStyleSummary: 'Bright minimalist studio photography.',
+    } as BrandGuidelineModel);
+
+    expect(service.catalogueByWorkspace()[5].map(k => k.id)).toEqual([90]);
+    expect(service.totalCountByWorkspace()[5]).toBe(1);
+  });
+
+  it('updates brand guideline inline via PATCH /:id and updates catalogue signals in place', () => {
+    const existing: BrandGuidelineModel = {
+      id: 40,
+      name: 'Original Name',
+      workspaceId: 5,
+      isDefault: true,
+      status: JobStatus.COMPLETED,
+      colorPalette: ['#000000'],
+      sourcePdfGcsUris: ['gs://b/doc.pdf'],
+      visualStyleSummary: 'Old visual',
+    };
+    service.catalogueByWorkspace.set({5: [existing]});
+
+    service
+      .updateBrandGuideline(40, {
+        name: 'Updated Name',
+        colorPalette: ['#FFFFFF'],
+        visualStyleSummary: 'Refined visual',
+      })
+      .subscribe();
+
+    const req = httpMock.expectOne(`${apiUrl}/40`);
+    expect(req.request.method).toBe('PATCH');
+    expect(req.request.body).toEqual({
+      name: 'Updated Name',
+      color_palette: ['#FFFFFF'],
+      visual_style_summary: 'Refined visual',
+    });
+
+    req.flush({
+      ...existing,
+      name: 'Updated Name',
+      colorPalette: ['#FFFFFF'],
+      visualStyleSummary: 'Refined visual',
+    });
+
+    expect(service.catalogueByWorkspace()[5][0].name).toBe('Updated Name');
+    expect(service.catalogueByWorkspace()[5][0].colorPalette).toEqual([
+      '#FFFFFF',
+    ]);
+  });
 });
