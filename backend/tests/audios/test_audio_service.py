@@ -14,6 +14,9 @@
 
 from contextlib import contextmanager
 import json
+import re
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from pydantic import ValidationError
@@ -1091,6 +1094,76 @@ class TestLyria3Helpers:
         assert mime == "audio/mpeg"
 
 
+_TAKE_INDEX_RE = re.compile(r"_(\d+)\.[^./]+$")
+_URI_INDEX_RE = re.compile(r"(\d+)\.[^./]+$")
+
+
+def _make_deterministic_gcs_side_effect(gcs_uris: list):
+    """Returns a thread-safe store_to_gcs mock aligned with each take's index."""
+    lock = threading.Lock()
+    indexed_map: dict[int, int] = {}
+    all_indexed = bool(gcs_uris)
+    for pos, uri in enumerate(gcs_uris):
+        if not isinstance(uri, str):
+            all_indexed = False
+            break
+        basename = uri.rsplit("/", 1)[-1]
+        match = _URI_INDEX_RE.search(basename)
+        if not match:
+            all_indexed = False
+            break
+        key = int(match.group(1))
+        if key in indexed_map:
+            all_indexed = False
+            break
+        indexed_map[key] = pos
+    if not all_indexed:
+        indexed_map = {}
+
+    used_positions: set[int] = set()
+
+    def _resolve_value(val):
+        if isinstance(val, BaseException) or (
+            isinstance(val, type) and issubclass(val, BaseException)
+        ):
+            raise val
+        return val
+
+    def _store_side_effect(*args, **kwargs):
+        file_name = kwargs.get("file_name")
+        if file_name is None and len(args) > 1:
+            file_name = args[1]
+        take_match = (
+            _TAKE_INDEX_RE.search(file_name)
+            if isinstance(file_name, str)
+            else None
+        )
+        take_idx = int(take_match.group(1)) if take_match else None
+
+        with lock:
+            if indexed_map:
+                if take_idx is not None and take_idx in indexed_map:
+                    pos = indexed_map[take_idx]
+                    if pos not in used_positions:
+                        used_positions.add(pos)
+                        return _resolve_value(gcs_uris[pos])
+            elif (
+                take_idx is not None
+                and 0 <= take_idx < len(gcs_uris)
+                and take_idx not in used_positions
+            ):
+                used_positions.add(take_idx)
+                return _resolve_value(gcs_uris[take_idx])
+
+            for pos, uri in enumerate(gcs_uris):
+                if pos not in used_positions:
+                    used_positions.add(pos)
+                    return _resolve_value(uri)
+            raise StopIteration("No unused mock GCS URIs remaining")
+
+    return _store_side_effect
+
+
 @contextmanager
 def _audio_worker_env(
     *,
@@ -1141,7 +1214,9 @@ def _audio_worker_env(
 
         gcs = MagicMock()
         if isinstance(gcs_uris, list):
-            gcs.store_to_gcs.side_effect = gcs_uris
+            gcs.store_to_gcs.side_effect = _make_deterministic_gcs_side_effect(
+                gcs_uris
+            )
         else:
             gcs.store_to_gcs.return_value = gcs_uris
         mock_gcs_cls.return_value = gcs
@@ -2184,6 +2259,62 @@ class TestReferenceAudioIteration:
                 "iteration_steps": ["Jazz solo on Rhodes"],
             }
 
+    @patch("src.audios.audio_service.random.randint", return_value=1000)
+    def test_lyria2_preserves_take_order_when_worker_threads_finish_out_of_order(
+        self, _mock_randint, sample_user
+    ):
+        delays_by_seed = {1000: 0.04, 1001: 0.02, 1002: 0.0}
+
+        def _staggered_predict(**kwargs):
+            seed_val = int(
+                kwargs["instances"][0].struct_value.fields["seed"].number_value
+            )
+            time.sleep(delays_by_seed.get(seed_val, 0.0))
+            return MagicMock(predictions=[{"bytesBase64Encoded": "SGVsbG8="}])
+
+        with _audio_worker_env(
+            gcs_uris=["gs://foo/t0.wav", "gs://foo/t1.wav", "gs://foo/t2.wav"],
+            metadata_return={
+                "titles": ["Take 0", "Take 1", "Take 2"],
+                "descriptions": ["Desc 0", "Desc 1", "Desc 2"],
+            },
+        ) as env:
+            env.ai_client.predict.side_effect = _staggered_predict
+            dto = CreateAudioDto(
+                workspace_id=1,
+                prompt="Jazz solo on Rhodes",
+                model=GenerationModelEnum.LYRIA_002,
+                sample_count=3,
+                seed=None,
+            )
+            env.run(6011, dto, sample_user)
+
+            env.gemini.generate_media_metadata.assert_called_once_with(
+                prompt=(
+                    "Describe this generated audio based on prompt: "
+                    "Jazz solo on Rhodes"
+                ),
+                media_uris=[
+                    "gs://foo/t0.wav",
+                    "gs://foo/t1.wav",
+                    "gs://foo/t2.wav",
+                ],
+                model_name=GenerationModelEnum.GEMINI_3_5_FLASH,
+                mime_type=None,
+                include_audio_profile=True,
+            )
+            updated = env.media_repo.update.call_args.args[1]
+            assert updated["gcs_uris"] == [
+                "gs://foo/t0.wav",
+                "gs://foo/t1.wav",
+                "gs://foo/t2.wav",
+            ]
+            assert [t["seed"] for t in updated["audio_analysis"]["tracks"]] == [
+                1000,
+                1001,
+                1002,
+            ]
+
     @patch("src.audios.audio_service.random.randint")
     def test_lyria2_inherits_per_take_seed_musical_profile_and_caps_iteration_steps(
         self, mock_randint, sample_user
@@ -2540,13 +2671,11 @@ class TestReferenceAudioIteration:
     def test_process_lyria2_partial_take_failure_updates_seed_and_num_media(
         self, sample_user
     ):
-        call_idx = 0
-
-        def _predict_side_effect(**_kwargs):
-            nonlocal call_idx
-            current = call_idx
-            call_idx += 1
-            if current == 0:
+        def _predict_side_effect(**kwargs):
+            seed_val = int(
+                kwargs["instances"][0].struct_value.fields["seed"].number_value
+            )
+            if seed_val == 500:
                 raise RuntimeError("transient take 0 failure")
             return MagicMock(predictions=[{"bytesBase64Encoded": "SGVsbG8="}])
 
