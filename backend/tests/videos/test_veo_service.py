@@ -38,6 +38,9 @@ from src.videos.veo_service import (
     _process_video_concatenation_in_background,
     _process_video_in_background,
 )
+from src.workspaces.generation_workspace import (
+    belongs_to_workspace as _belongs_to_workspace,
+)
 
 
 @pytest.fixture(name="mock_media_repo")
@@ -2977,39 +2980,33 @@ class TestBelongsToWorkspace:
     """Tests for the workspace ownership helper."""
 
     def test_returns_false_when_workspace_id_is_none(self):
-        from src.videos.veo_service import _belongs_to_workspace
 
         obj = SimpleNamespace(workspace_id=None)
         assert _belongs_to_workspace(obj, 1) is False
 
     def test_returns_false_when_workspace_id_attribute_missing(self):
-        from src.videos.veo_service import _belongs_to_workspace
 
         obj = SimpleNamespace()
         assert _belongs_to_workspace(obj, 1) is False
 
     def test_returns_true_when_workspace_id_matches(self):
-        from src.videos.veo_service import _belongs_to_workspace
 
         obj = SimpleNamespace(workspace_id=1)
         assert _belongs_to_workspace(obj, 1) is True
 
     def test_returns_false_when_workspace_id_differs(self):
-        from src.videos.veo_service import _belongs_to_workspace
 
         obj = SimpleNamespace(workspace_id=2)
         assert _belongs_to_workspace(obj, 1) is False
 
     def test_system_scope_bypasses_when_allowed(self):
         from src.source_assets.schema.source_asset_model import AssetScopeEnum
-        from src.videos.veo_service import _belongs_to_workspace
 
         obj = SimpleNamespace(workspace_id=None, scope=AssetScopeEnum.SYSTEM)
         assert _belongs_to_workspace(obj, 1, allow_system_scope=True) is True
 
     def test_system_scope_without_flag_and_no_workspace_is_rejected(self):
         from src.source_assets.schema.source_asset_model import AssetScopeEnum
-        from src.videos.veo_service import _belongs_to_workspace
 
         obj = SimpleNamespace(workspace_id=None, scope=AssetScopeEnum.SYSTEM)
         assert _belongs_to_workspace(obj, 1) is False

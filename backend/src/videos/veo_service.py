@@ -72,7 +72,6 @@ from src.videos.dto.create_veo_dto import (
 )
 from src.workspaces.generation_workspace import (
     WorkerReferenceAuthorizer,
-    belongs_to_workspace as _belongs_to_workspace,  # pylint: disable=unused-import
     ensure_can_reference_inputs,
     get_active_media_item as _get_active_media_item,
     is_asset_deleted as _is_asset_deleted,

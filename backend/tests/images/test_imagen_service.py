@@ -142,7 +142,6 @@ def _start_imagen_job(imagen_service, job, user, executor, folder_id):
         user=user,
         executor=executor,
         workspace_id=1,
-        gcs_uri="gs://input/original.png",
         mime_type="image/png",
         file_bytes=b"fake_bytes",
         folder_id=folder_id,
@@ -216,7 +215,6 @@ class TestImagenServiceMethods:
             user=sample_user,
             executor=mock_executor,
             workspace_id=1,
-            gcs_uri="gs://input/original.png",
             mime_type="image/png",
             file_bytes=b"fake_bytes",  # pass bytes to bypass validation GCS check
         )
@@ -533,7 +531,6 @@ class TestImagenServiceMethods:
                     source_asset_id=101,
                     upscale_factor="x4",
                     mime_type="image/png",
-                    gcs_uri="",
                 )
 
             assert exc_info.value.status_code == 400
@@ -577,7 +574,6 @@ class TestImagenServiceMethods:
             media_item_id_existing=111,
             upscale_factor="x4",
             mime_type="image/png",
-            gcs_uri="",
         )
 
         assert response is not None
@@ -2984,7 +2980,6 @@ class TestImagenServiceRevisionLineage:
                 user=sample_user,
                 executor=mock_executor,
                 workspace_id=10,
-                gcs_uri="",
                 mime_type="image/png",
                 file_bytes=b"fake_bytes",
                 media_item_id_existing=210,
@@ -3098,7 +3093,6 @@ class TestImagenServiceRevisionLineage:
                     user=sample_user,
                     executor=mock_executor,
                     workspace_id=10,
-                    gcs_uri="",
                     mime_type="image/png",
                     media_item_id_existing=210,
                     upscale_factor="x4",
@@ -3586,7 +3580,23 @@ class TestImagenWorkersRejectUnauthorizedReferences:
         )
 
     @pytest.mark.anyio
-    async def test_start_upload_upscale_rejects_raw_gcs_uri_without_reference(
+    async def test_start_upload_upscale_rejects_non_positive_source_asset_id(
+        self, imagen_service, mock_media_repo, sample_user
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=MagicMock(),
+                workspace_id=10,
+                mime_type="image/png",
+                source_asset_id=0,
+            )
+        assert exc_info.value.status_code == 400
+        assert "Invalid source asset id" in exc_info.value.detail
+        mock_media_repo.create.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_start_upload_upscale_requires_a_file_or_reference(
         self, imagen_service, mock_media_repo, sample_user
     ):
         mock_executor = MagicMock()
@@ -3595,7 +3605,6 @@ class TestImagenWorkersRejectUnauthorizedReferences:
                 user=sample_user,
                 executor=mock_executor,
                 workspace_id=10,
-                gcs_uri="gs://victim-bucket/secret.png",
                 mime_type="image/png",
                 file_bytes=None,
                 source_asset_id=None,

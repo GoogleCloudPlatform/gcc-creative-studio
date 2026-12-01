@@ -1880,13 +1880,12 @@ class ImagenService:
         user: UserModel,
         executor: ThreadPoolExecutor,
         workspace_id: int,
-        gcs_uri: str,
         mime_type: str,
         # original_filename is removed
         scope: AssetScopeEnum | None = None,
         file_bytes: bytes | None = None,
         filename: str | None = None,
-        source_asset_id: str | None = None,
+        source_asset_id: int | None = None,
         media_item_id_existing: int | None = None,
         upscale_factor: str | None = None,
         aspect_ratio: AspectRatioEnum | None = None,
@@ -1902,7 +1901,6 @@ class ImagenService:
             user: The current user.
             executor: ThreadPoolExecutor for background tasks.
             workspace_id: The ID of the workspace.
-            gcs_uri: The GCS URI of the image if it's already in GCS.
             mime_type: The MIME type of the image.
             # original_filename is removed
             scope: The scope of the asset (e.g., WORKSPACE, USER).
@@ -1925,19 +1923,13 @@ class ImagenService:
 
         parsed_asset_id: int | None = None
         if not file_bytes:
-            if source_asset_id is not None and source_asset_id != "":
-                try:
-                    parsed_asset_id = int(source_asset_id)
-                except (ValueError, TypeError) as exc:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=f"Invalid source asset id: {source_asset_id}",
-                    ) from exc
-                if parsed_asset_id <= 0:
+            if source_asset_id is not None:
+                if source_asset_id <= 0:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=f"Invalid source asset id: {source_asset_id}",
                     )
+                parsed_asset_id = source_asset_id
             elif (
                 media_item_id_existing is not None
                 and media_item_id_existing <= 0
