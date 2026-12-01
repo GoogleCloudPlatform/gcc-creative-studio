@@ -267,10 +267,16 @@ class BrandGuidelineService:
             "%Y%m%d%H%M%S",
         )
         file_uuid = uuid.uuid4()
+        safe_filename = BrandGuidelineService._sanitize_upload_filename(
+            original_filename, fallback="guideline.pdf"
+        )
+        scope_segment = (
+            str(workspace_id) if workspace_id is not None else "global"
+        )
 
         if file_size <= GEMINI_PDF_LIMIT_BYTES:
             # No splitting needed, upload the single file
-            destination_blob_name = f"brand-guidelines/{workspace_id or 'global'}/{timestamp}-{file_uuid}-{original_filename}"
+            destination_blob_name = f"brand-guidelines/{scope_segment}/{timestamp}-{file_uuid}-{safe_filename}"
             # Run the single upload in a thread to keep the function async
             gcs_uri = await asyncio.to_thread(
                 gcs_service.upload_bytes_to_gcs,
@@ -302,10 +308,10 @@ class BrandGuidelineService:
                 chunk_bytes = chunk_bytes_io.getvalue()
 
             chunk_filename = (
-                f"{timestamp}-{file_uuid}-part-{i + 1}-{original_filename}"
+                f"{timestamp}-{file_uuid}-part-{i + 1}-{safe_filename}"
             )
             dest_blob_name = (
-                f"brand-guidelines/{workspace_id or 'global'}/{chunk_filename}"
+                f"brand-guidelines/{scope_segment}/{chunk_filename}"
             )
             upload_tasks.append(
                 asyncio.to_thread(
@@ -386,13 +392,83 @@ class BrandGuidelineService:
             )
         return workspace
 
+    @staticmethod
+    def _sanitize_upload_filename(
+        filename: str,
+        *,
+        fallback: str | None = None,
+    ) -> str:
+        """Extracts a safe single-segment filename for upload object paths."""
+        safe_name = os.path.basename(
+            (filename or "").strip().replace("\\", "/")
+        )
+        if safe_name in ("", ".", "..") or any(
+            ord(ch) < 32 for ch in safe_name
+        ):
+            if fallback is not None:
+                return fallback
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid filename.",
+            )
+        return safe_name
+
+    def _configured_bucket_name(self) -> str:
+        """Returns the configured GCS bucket name or fails closed with 500."""
+        bucket_name = (self.gcs_service.bucket_name or "").strip()
+        if not bucket_name:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Storage bucket is not configured.",
+            )
+        return bucket_name
+
+    def _validate_upload_gcs_uri(
+        self,
+        gcs_uri: str,
+        workspace_id: int | None,
+    ) -> None:
+        """Validates that gcs_uri belongs to the configured bucket and upload prefix."""
+        bucket_name = self._configured_bucket_name()
+        scope_segment = (
+            str(workspace_id) if workspace_id is not None else "global"
+        )
+        expected_prefix = (
+            f"gs://{bucket_name}/brand-guidelines/{scope_segment}/uploads/"
+        )
+        if not gcs_uri.startswith(expected_prefix):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid GCS URI path.",
+            )
+
+        relative_path = gcs_uri[len(expected_prefix) :]
+        if (
+            not relative_path
+            or "\\" in relative_path
+            or any(ord(ch) < 32 for ch in relative_path)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid GCS URI path.",
+            )
+
+        segments = relative_path.split("/")
+        if len(segments) != 2 or any(
+            seg in ("", ".", "..") for seg in segments
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid GCS URI path.",
+            )
+
     async def generate_signed_upload_url(
         self,
         request_dto: GenerateUploadUrlDto,
         current_user: UserModel,
     ) -> GenerateUploadUrlResponseDto:
         """Generates a GCS v4 signed URL for a client-side upload."""
-        if request_dto.workspace_id:
+        if request_dto.workspace_id is not None:
             await self._authorize_workspace_manage(
                 request_dto.workspace_id, current_user
             )
@@ -402,14 +478,24 @@ class BrandGuidelineService:
                 detail="Only a system admin can upload global brand guidelines.",
             )
 
+        bucket_name = self._configured_bucket_name()
+        safe_filename = self._sanitize_upload_filename(request_dto.filename)
+        scope_segment = (
+            str(request_dto.workspace_id)
+            if request_dto.workspace_id is not None
+            else "global"
+        )
         file_uuid = uuid.uuid4()
-        destination_blob_name = f"brand-guidelines/{request_dto.workspace_id or 'global'}/uploads/{file_uuid}/{request_dto.filename}"
+        destination_blob_name = (
+            f"brand-guidelines/{scope_segment}/uploads/"
+            f"{file_uuid}/{safe_filename}"
+        )
 
         signed_url, gcs_uri = await asyncio.to_thread(
             self.iam_signer_credentials.generate_v4_upload_signed_url,
             destination_blob_name,
             request_dto.content_type,
-            self.gcs_service.bucket_name,
+            bucket_name,
         )
 
         if not signed_url or not gcs_uri:
@@ -437,7 +523,7 @@ class BrandGuidelineService:
         # 1. Authorization Check
         is_system_admin = UserRoleEnum.ADMIN in (current_user.roles or [])
 
-        if workspace_id:
+        if workspace_id is not None:
             await self._authorize_workspace_manage(workspace_id, current_user)
         elif not is_system_admin:
             # If no workspace is specified, it's a global guideline, which only admins can create.
@@ -446,8 +532,11 @@ class BrandGuidelineService:
                 detail="Only a system admin can create global brand guidelines.",
             )
 
-        # 2. Check for and delete an existing guideline for the workspace
-        if workspace_id:
+        # 2. Validate that gcs_uri stays within the authorized upload prefix
+        self._validate_upload_gcs_uri(gcs_uri, workspace_id)
+
+        # 3. Check for and delete an existing guideline for the workspace
+        if workspace_id is not None:
             search_dto = BrandGuidelineSearchDto(
                 workspace_id=workspace_id, limit=1
             )
