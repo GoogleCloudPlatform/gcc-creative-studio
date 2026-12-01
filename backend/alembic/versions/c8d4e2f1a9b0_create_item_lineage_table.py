@@ -277,6 +277,12 @@ def upgrade() -> None:
     )
     op.execute(
         """
+        CREATE INDEX IF NOT EXISTS ix_item_lineage_child_primary
+        ON item_lineage (child_type, child_id, is_primary_parent);
+        """
+    )
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS ix_item_lineage_parent
         ON item_lineage (workspace_id, parent_type, parent_id);
         """
@@ -285,5 +291,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("DROP INDEX IF EXISTS ix_item_lineage_parent;")
+    op.execute("DROP INDEX IF EXISTS ix_item_lineage_child_primary;")
     op.execute("DROP INDEX IF EXISTS ix_item_lineage_child;")
     op.execute("DROP TABLE IF EXISTS item_lineage;")

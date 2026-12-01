@@ -161,8 +161,7 @@ class LineageRepository:
                     )
                 FROM item_lineage p_il
                 JOIN primary_chain pc
-                  ON p_il.workspace_id = :workspace_id
-                 AND p_il.child_type = pc.parent_type
+                  ON p_il.child_type = pc.parent_type
                  AND p_il.child_id = pc.parent_id
                  AND p_il.is_primary_parent = TRUE
                 WHERE pc.depth < :max_depth

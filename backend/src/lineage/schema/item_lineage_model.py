@@ -84,6 +84,12 @@ class ItemLineage(Base):
             "child_id",
         ),
         Index(
+            "ix_item_lineage_child_primary",
+            "child_type",
+            "child_id",
+            "is_primary_parent",
+        ),
+        Index(
             "ix_item_lineage_parent",
             "workspace_id",
             "parent_type",

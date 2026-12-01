@@ -323,8 +323,7 @@ async def _inspect_upgraded(ids: dict[str, int]) -> dict[str, Any]:
                        )
                 FROM item_lineage p
                 JOIN primary_chain pc
-                  ON p.workspace_id = $1
-                 AND p.child_type = pc.parent_type
+                  ON p.child_type = pc.parent_type
                  AND p.child_id = pc.parent_id
                  AND p.is_primary_parent = TRUE
                 WHERE pc.depth < 25
@@ -416,6 +415,7 @@ def test_item_lineage_migration_backfill_cte_and_downgrade(scenario):
 
     assert {
         "ix_item_lineage_child",
+        "ix_item_lineage_child_primary",
         "ix_item_lineage_parent",
     } <= upgraded["indexes"]
 

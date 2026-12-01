@@ -473,9 +473,10 @@ async def test_get_item_lineage_tombstones_youtube_and_system_asset_auth():
     assert resp.spine[0].deleted is True
     assert resp.spine[0].thumbnail_url is None
     assert resp.spine[0].prompt == "Deleted root prompt"
-    # Step 1: missing row -> tombstone with edge summary preserved
+    # Step 1: missing row -> fails closed without leaking edge summary or role
     assert resp.spine[1].deleted is True
-    assert resp.spine[1].prompt == "Missing step edit"
+    assert resp.spine[1].prompt is None
+    assert resp.spine[1].role is None
     # Step 2: YouTube asset -> YouTube thumbnail + external preview URL
     assert (
         resp.spine[2].thumbnail_url
@@ -565,7 +566,7 @@ async def test_get_item_lineage_resolves_shared_ancestors_and_redacts_foreign():
             parent_id=20,
             parent_index=0,
             role="image_edit_source",
-            action_summary=None,
+            action_summary="Top secret foreign action summary",
             depth=3,
         ),
         AncestorChainRow(
@@ -712,6 +713,7 @@ async def test_get_item_lineage_resolves_shared_ancestors_and_redacts_foreign():
     assert resp.spine[2].model is None
     assert resp.spine[2].created_at is None
     assert resp.spine[2].prompt is None
+    assert resp.spine[2].role is None
 
     # SYSTEM SourceAsset in ws 88 resolves without authorizing ws 88
     assert resp.spine[3].deleted is False

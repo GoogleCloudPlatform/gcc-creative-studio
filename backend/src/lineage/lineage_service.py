@@ -156,7 +156,11 @@ class LineageService:
     ) -> dict[int, MediaItem]:
         if not ids:
             return {}
-        stmt = select(MediaItem).where(MediaItem.id.in_(sorted(ids)))
+        stmt = (
+            select(MediaItem)
+            .where(MediaItem.id.in_(sorted(ids)))
+            .execution_options(include_deleted=True)
+        )
         result = await self.db.execute(stmt)
         return {row.id: row for row in result.scalars().all()}
 
@@ -165,7 +169,11 @@ class LineageService:
     ) -> dict[int, SourceAsset]:
         if not ids:
             return {}
-        stmt = select(SourceAsset).where(SourceAsset.id.in_(sorted(ids)))
+        stmt = (
+            select(SourceAsset)
+            .where(SourceAsset.id.in_(sorted(ids)))
+            .execution_options(include_deleted=True)
+        )
         result = await self.db.execute(stmt)
         return {row.id: row for row in result.scalars().all()}
 
@@ -290,9 +298,10 @@ class LineageService:
             return (
                 {
                     "deleted": True,
-                    "prompt": edge_summary
-                    or ("Original source unavailable" if is_root else None),
-                    "role": edge_role,
+                    "prompt": (
+                        "Original source unavailable" if is_root else None
+                    ),
+                    "role": None,
                 },
                 None,
                 None,
@@ -302,6 +311,19 @@ class LineageService:
             in_workspace = row.workspace_id in readable_workspace_ids
             is_deleted = row.deleted_at is not None or not in_workspace
             if is_deleted and not (is_admin and in_workspace):
+                redacted_prompt = (
+                    (
+                        edge_summary
+                        or (
+                            _first_non_empty(row.original_prompt, row.prompt)
+                            or "Original source removed"
+                            if is_root
+                            else None
+                        )
+                    )
+                    if in_workspace
+                    else ("Original source removed" if is_root else None)
+                )
                 return (
                     {
                         "mime_type": (
@@ -309,15 +331,8 @@ class LineageService:
                         ),
                         "model": _enum_str(row.model) if in_workspace else None,
                         "deleted": True,
-                        "prompt": edge_summary
-                        or (
-                            _first_non_empty(row.original_prompt, row.prompt)
-                            if in_workspace and is_root
-                            else (
-                                "Original source removed" if is_root else None
-                            )
-                        ),
-                        "role": edge_role,
+                        "prompt": redacted_prompt,
+                        "role": edge_role if in_workspace else None,
                         "created_at": row.created_at if in_workspace else None,
                     },
                     None,
@@ -369,15 +384,22 @@ class LineageService:
         )
         is_deleted = row.deleted_at is not None or not in_workspace
         if is_deleted and not (is_admin and in_workspace):
+            redacted_prompt = (
+                (
+                    edge_summary
+                    or ("Uploaded source removed" if is_root else None)
+                )
+                if in_workspace
+                else ("Uploaded source removed" if is_root else None)
+            )
             return (
                 {
                     "mime_type": (
                         _enum_str(row.mime_type) if in_workspace else None
                     ),
                     "deleted": True,
-                    "prompt": edge_summary
-                    or ("Uploaded source removed" if is_root else None),
-                    "role": edge_role,
+                    "prompt": redacted_prompt,
+                    "role": edge_role if in_workspace else None,
                     "created_at": row.created_at if in_workspace else None,
                 },
                 None,

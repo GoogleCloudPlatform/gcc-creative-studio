@@ -1920,27 +1920,76 @@ class VeoService:
         )
 
         omni_explicit_primary: ExplicitPrimarySpec | None = None
-        matching_parent_ref = next(
-            (
+        has_conflicting_omni_input = bool(
+            request_dto.start_image_asset_id
+            or request_dto.end_image_asset_id
+            or request_dto.source_video_asset_id
+            or any(
+                item.role
+                in (
+                    AssetRoleEnum.START_FRAME,
+                    AssetRoleEnum.END_FRAME,
+                    AssetRoleEnum.VIDEO_EXTENSION_SOURCE,
+                )
+                for item in combined_source_media_items
+            )
+        )
+        if request_dto.parent_media_item_id and not has_conflicting_omni_input:
+            requested_parent_idx = max(
+                0, int(request_dto.parent_media_index or 0)
+            )
+            matching_parent_refs = [
                 ref
                 for ref in raw_video_refs
                 if ref.type == "media_item"
                 and ref.id == request_dto.parent_media_item_id
-            ),
-            None,
-        )
-        if request_dto.parent_media_item_id and matching_parent_ref is not None:
-            omni_explicit_primary = ExplicitPrimarySpec(
-                parent_type=LineageItemTypeEnum.MEDIA_ITEM,
-                parent_id=request_dto.parent_media_item_id,
-                parent_index=(
+            ]
+            matching_parent_ref = next(
+                (
+                    ref
+                    for ref in matching_parent_refs
+                    if (ref.index if ref.index is not None else 0)
+                    == requested_parent_idx
+                ),
+                matching_parent_refs[0] if matching_parent_refs else None,
+            )
+            matching_source_links = [
+                item
+                for item in combined_source_media_items
+                if item.role == AssetRoleEnum.VIDEO_REFERENCE
+                and item.media_item_id == request_dto.parent_media_item_id
+            ]
+            matching_source_link = next(
+                (
+                    item
+                    for item in matching_source_links
+                    if (item.media_index or 0) == requested_parent_idx
+                ),
+                matching_source_links[0] if matching_source_links else None,
+            )
+
+            resolved_parent_idx: int | None = None
+            if matching_parent_ref is not None:
+                resolved_parent_idx = (
                     matching_parent_ref.index
                     if matching_parent_ref.index is not None
-                    else request_dto.parent_media_index
-                ),
-                role=LineageRoleEnum.OMNI_EDIT_SOURCE.value,
-                action_summary=request_dto.prompt,
-            )
+                    else requested_parent_idx
+                )
+            elif matching_source_link is not None:
+                resolved_parent_idx = max(
+                    0, int(matching_source_link.media_index or 0)
+                )
+            elif request_dto.generation_model.is_gemini_omni_model:
+                resolved_parent_idx = requested_parent_idx
+
+            if resolved_parent_idx is not None:
+                omni_explicit_primary = ExplicitPrimarySpec(
+                    parent_type=LineageItemTypeEnum.MEDIA_ITEM,
+                    parent_id=request_dto.parent_media_item_id,
+                    parent_index=resolved_parent_idx,
+                    role=LineageRoleEnum.OMNI_EDIT_SOURCE.value,
+                    action_summary=request_dto.prompt,
+                )
         await record_lineage_safely(
             getattr(self.media_repo, "db", None),
             workspace_id=ctx.output_workspace_id,

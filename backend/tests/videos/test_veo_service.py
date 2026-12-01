@@ -3902,3 +3902,205 @@ class TestConcatenationWorkerAuthorization:
             mock_concat.assert_not_called()
             failed = mock_media_repo.update.call_args[0][1]
             assert failed["status"] == JobStatusEnum.FAILED
+
+
+class TestVeoOmniParentLineageFallback:
+    """Verifies OMNI_EDIT_SOURCE lineage fallback in start_video_generation_job."""
+
+    @pytest.mark.anyio
+    async def test_omni_parent_from_source_media_items_video_reference(
+        self, veo_service, mock_media_repo, sample_user
+    ):
+        from src.common.schema.media_item_model import (
+            AssetRoleEnum,
+            SourceMediaItemLink,
+        )
+        from src.lineage.schema.item_lineage_model import (
+            LineageItemTypeEnum,
+            LineageRoleEnum,
+        )
+        from src.workspaces.generation_workspace import GenerationContext
+
+        parent_item = _build_video_media_item(42, workspace_id=10)
+        parent_item.gcs_uris = ["gs://bucket/v0.mp4", "gs://bucket/v1.mp4"]
+        mock_media_repo.get_by_id.return_value = parent_item
+
+        async def _create(item: MediaItemModel) -> MediaItemModel:
+            item.id = 801
+            return item
+
+        mock_media_repo.create.side_effect = _create
+        dto = CreateVeoDto(
+            prompt="Make it dusk",
+            workspace_id=10,
+            generation_model=GenerationModelEnum.GEMINI_OMNI_1_2_FLASH,
+            parent_media_item_id=42,
+            parent_media_index=1,
+            source_media_items=[
+                SourceMediaItemLink(
+                    media_item_id=42,
+                    media_index=1,
+                    role=AssetRoleEnum.VIDEO_REFERENCE,
+                )
+            ],
+        )
+
+        with (
+            patch(
+                "src.videos.veo_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "src.videos.veo_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            patch(
+                "src.videos.veo_service.resolve_revision_lineage",
+                new=AsyncMock(return_value=RevisionLineage(42, 42, 2, None)),
+            ),
+            patch(
+                "src.videos.veo_service.record_lineage_safely",
+                new=AsyncMock(return_value=None),
+            ) as mock_record,
+        ):
+            await veo_service.start_video_generation_job(
+                request_dto=dto,
+                user=sample_user,
+                executor=MagicMock(),
+            )
+
+        explicit_primary = mock_record.await_args.kwargs["explicit_primary"]
+        assert explicit_primary is not None
+        assert explicit_primary.parent_type == LineageItemTypeEnum.MEDIA_ITEM
+        assert explicit_primary.parent_id == 42
+        assert explicit_primary.parent_index == 1
+        assert explicit_primary.role == LineageRoleEnum.OMNI_EDIT_SOURCE.value
+
+    @pytest.mark.anyio
+    async def test_omni_direct_parent_id_and_index_without_reference_videos(
+        self, veo_service, mock_media_repo, sample_user
+    ):
+        from src.lineage.schema.item_lineage_model import (
+            LineageItemTypeEnum,
+            LineageRoleEnum,
+        )
+        from src.workspaces.generation_workspace import GenerationContext
+
+        parent_item = _build_video_media_item(55, workspace_id=10)
+        parent_item.gcs_uris = ["gs://bucket/p0.mp4", "gs://bucket/p1.mp4"]
+        mock_media_repo.get_by_id.return_value = parent_item
+
+        async def _create(item: MediaItemModel) -> MediaItemModel:
+            item.id = 802
+            return item
+
+        mock_media_repo.create.side_effect = _create
+        dto = CreateVeoDto(
+            prompt="Add gentle snowfall",
+            workspace_id=10,
+            generation_model=GenerationModelEnum.GEMINI_OMNI_1_2_FLASH,
+            parent_media_item_id=55,
+            parent_media_index=1,
+        )
+
+        with (
+            patch(
+                "src.videos.veo_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "src.videos.veo_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            patch(
+                "src.videos.veo_service.resolve_revision_lineage",
+                new=AsyncMock(return_value=RevisionLineage(55, 55, 2, None)),
+            ),
+            patch(
+                "src.videos.veo_service.record_lineage_safely",
+                new=AsyncMock(return_value=None),
+            ) as mock_record,
+        ):
+            await veo_service.start_video_generation_job(
+                request_dto=dto,
+                user=sample_user,
+                executor=MagicMock(),
+            )
+
+        explicit_primary = mock_record.await_args.kwargs["explicit_primary"]
+        assert explicit_primary is not None
+        assert explicit_primary.parent_type == LineageItemTypeEnum.MEDIA_ITEM
+        assert explicit_primary.parent_id == 55
+        assert explicit_primary.parent_index == 1
+        assert explicit_primary.role == LineageRoleEnum.OMNI_EDIT_SOURCE.value
+        assert explicit_primary.action_summary == "Add gentle snowfall"
+
+    @pytest.mark.anyio
+    async def test_omni_parent_not_set_when_conflicting_frame_or_non_omni_model(
+        self, veo_service, mock_media_repo, sample_user
+    ):
+        from src.common.schema.media_item_model import (
+            AssetRoleEnum,
+            SourceMediaItemLink,
+        )
+        from src.workspaces.generation_workspace import GenerationContext
+
+        parent_item = _build_video_media_item(66, workspace_id=10)
+        mock_media_repo.get_by_id.return_value = parent_item
+
+        async def _create(item: MediaItemModel) -> MediaItemModel:
+            item.id = 803
+            return item
+
+        mock_media_repo.create.side_effect = _create
+        dto_with_start_frame = CreateVeoDto(
+            prompt="Animate from start frame",
+            workspace_id=10,
+            generation_model=GenerationModelEnum.GEMINI_OMNI_1_2_FLASH,
+            parent_media_item_id=66,
+            source_media_items=[
+                SourceMediaItemLink(
+                    media_item_id=66,
+                    media_index=0,
+                    role=AssetRoleEnum.START_FRAME,
+                )
+            ],
+        )
+        dto_non_omni = CreateVeoDto(
+            prompt="Fresh Veo generation",
+            workspace_id=10,
+            generation_model=GenerationModelEnum.VEO_3_1_GENERATE_001,
+            parent_media_item_id=66,
+        )
+
+        with (
+            patch(
+                "src.videos.veo_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "src.videos.veo_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            patch(
+                "src.videos.veo_service.resolve_revision_lineage",
+                new=AsyncMock(return_value=RevisionLineage(66, 66, 2, None)),
+            ),
+            patch(
+                "src.videos.veo_service.record_lineage_safely",
+                new=AsyncMock(return_value=None),
+            ) as mock_record,
+        ):
+            await veo_service.start_video_generation_job(
+                request_dto=dto_with_start_frame,
+                user=sample_user,
+                executor=MagicMock(),
+            )
+            assert mock_record.await_args.kwargs["explicit_primary"] is None
+
+            await veo_service.start_video_generation_job(
+                request_dto=dto_non_omni,
+                user=sample_user,
+                executor=MagicMock(),
+            )
+            assert mock_record.await_args.kwargs["explicit_primary"] is None
