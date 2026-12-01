@@ -204,4 +204,14 @@ describe('BrandGuidelineDialogComponent', () => {
     fixture.detectChanges();
     expect(el.querySelector('markdown.markdown-content')).not.toBeNull();
   });
+
+  it('keeps spaced asterisks in collapsed previews while stripping emphasis', async () => {
+    await setup({workspaceId: 4, canEdit: false, guideline: sampleGuideline});
+
+    expect(component.getCollapsedPreview('a * b * c')).toBe('a * b * c');
+    expect(component.getCollapsedPreview('***x***')).toBe('x');
+    expect(component.getCollapsedPreview('**bold** and *it*')).toBe(
+      'bold and it',
+    );
+  });
 });
