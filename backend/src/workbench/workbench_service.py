@@ -47,7 +47,7 @@ from src.common.schema.media_item_model import (
     SourceAssetLink,
     SourceMediaItemLink,
 )
-from src.common.storage_service import GcsService
+from src.common.storage_service import GcsService, parse_gcs_uri_for_bucket
 from src.folders.agent_output_folder import resolve_agent_output_folder_id
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
 from src.images.repository.media_item_repository import MediaRepository
@@ -726,9 +726,12 @@ class WorkbenchService:
             raise ValueError(f"Unsupported URL scheme: {url}")
 
     def _download_gcs_blob(self, gcs_uri: str, dest: str):
+        expected_bucket = self.gcs_service.bucket_name
+        blob_name = parse_gcs_uri_for_bucket(gcs_uri, expected_bucket)
+        if blob_name is None:
+            raise ValueError("Invalid or disallowed GCS URI.")
         try:
-            bucket_name, blob_name = gcs_uri.replace("gs://", "").split("/", 1)
-            bucket = self.storage_client.bucket(bucket_name)
+            bucket = self.storage_client.bucket(expected_bucket)
             blob = bucket.blob(blob_name)
             blob.download_to_filename(dest)
         except Exception as e:

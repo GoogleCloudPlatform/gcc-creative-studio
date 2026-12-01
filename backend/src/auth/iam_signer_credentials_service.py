@@ -25,6 +25,9 @@ import threading
 from google.auth import credentials
 from google.cloud import iam_credentials_v1, storage
 
+from src.common.storage_service import parse_gcs_uri_for_bucket
+from src.config.config_service import config_service
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_PRESIGNED_EXPIRATION_HOURS = 6
@@ -191,6 +194,11 @@ class IamSignerCredentials(credentials.Signing):
         if not gcs_uri or not gcs_uri.startswith("gs://"):
             return gcs_uri or ""
 
+        allowed_bucket = config_service.GENMEDIA_BUCKET
+        blob_name = parse_gcs_uri_for_bucket(gcs_uri, allowed_bucket)
+        if blob_name is None:
+            return ""
+
         if not self.service_account_email:
             return gcs_uri
 
@@ -200,8 +208,7 @@ class IamSignerCredentials(credentials.Signing):
 
         try:
             storage_client = _get_storage_client()
-            bucket_name, blob_name = gcs_uri.removeprefix("gs://").split("/", 1)
-            bucket = storage_client.bucket(bucket_name)
+            bucket = storage_client.bucket(allowed_bucket)
             blob = bucket.blob(blob_name)
 
             logger.info(
@@ -235,6 +242,12 @@ class IamSignerCredentials(credentials.Signing):
         """
         if not gcs_uri or not gcs_uri.startswith("gs://"):
             return gcs_uri or ""
+
+        if (
+            parse_gcs_uri_for_bucket(gcs_uri, config_service.GENMEDIA_BUCKET)
+            is None
+        ):
+            return ""
 
         if not self.service_account_email:
             return gcs_uri
