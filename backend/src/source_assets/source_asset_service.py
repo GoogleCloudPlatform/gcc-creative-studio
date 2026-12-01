@@ -81,7 +81,7 @@ def _sanitize_filename(filename: str | None, default: str = "asset") -> str:
     """Returns a single-segment filename safe for temp files and GCS paths."""
     if not filename:
         return default
-    cleaned = filename.replace("\x00", "").replace("\\", "/")
+    cleaned = "".join(ch for ch in filename if ord(ch) >= 32).replace("\\", "/")
     base = os.path.basename(cleaned).strip()
     if not base or base in {".", ".."}:
         return default

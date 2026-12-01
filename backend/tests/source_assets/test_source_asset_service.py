@@ -1372,3 +1372,147 @@ def test_resolve_safe_temp_path_rejects_symlink_escape(tmp_path):
     with pytest.raises(HTTPException) as exc_info:
         _resolve_safe_temp_path(str(temp_dir), "link.mp4")
     assert exc_info.value.status_code == 400
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("raw_filename", "expected_basename"),
+    [
+        ("../../../evil.png", "evil.png"),
+        ("..\\..\\evil.png", "evil.png"),
+        ("..", "asset"),
+        ("subdir/", "asset"),
+        ("evil\x00.png", "evil.png"),
+    ],
+)
+async def test_generate_signed_upload_url_sanitizes_filename(
+    service, mock_dependencies, sample_user, raw_filename, expected_basename
+):
+    from src.source_assets.dto.generate_upload_url_dto import (
+        GenerateSourceAssetUploadUrlDto,
+    )
+
+    mock_dependencies["gcs_service"].bucket_name = "bucket"
+    mock_dependencies[
+        "iam_signer"
+    ].generate_v4_upload_signed_url.return_value = (
+        "https://signed.gcs/upload",
+        f"gs://bucket/source_assets/1/uploads/uuid/{expected_basename}",
+    )
+
+    dto = GenerateSourceAssetUploadUrlDto(
+        workspace_id=1,
+        filename=raw_filename,
+        content_type="image/png",
+        size=1024,
+    )
+    await service.generate_signed_upload_url(dto, sample_user)
+
+    blob_name = mock_dependencies[
+        "iam_signer"
+    ].generate_v4_upload_signed_url.call_args.args[0]
+    assert blob_name.endswith(f"/{expected_basename}")
+    assert ".." not in blob_name
+    assert "\\" not in blob_name
+    assert "\x00" not in blob_name
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("raw_filename", "expected_original"),
+    [
+        ("../../../evil.png", "evil.png"),
+        ("..\\..\\evil.png", "evil.png"),
+        ("..", "untitled"),
+        ("subdir/", "untitled"),
+        ("evil\x00.png", "evil.png"),
+    ],
+)
+async def test_finalize_direct_upload_sanitizes_original_filename(
+    service, mock_dependencies, sample_user, raw_filename, expected_original
+):
+    mock_dependencies["gcs_service"].bucket_name = "test-bucket"
+    mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
+        "https://signed.url"
+    )
+    mock_dependencies["repo"].create.side_effect = (
+        lambda model: model.model_copy(update={"id": 203})
+    )
+    mock_blob = MagicMock()
+    mock_blob.size = 1024
+    mock_dependencies[
+        "gcs_service"
+    ].client.bucket.return_value.blob.return_value = mock_blob
+
+    res = await service.finalize_direct_upload(
+        FinalizeSourceAssetUploadDto(
+            workspace_id=1,
+            gcs_uri="gs://test-bucket/source_assets/1/uploads/uuid/evil.png",
+            filename=raw_filename,
+            mime_type="image/png",
+            size=1024,
+        ),
+        sample_user,
+    )
+
+    created_asset = mock_dependencies["repo"].create.call_args.args[0]
+    assert created_asset.original_filename == expected_original
+    assert res.original_filename == expected_original
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    (
+        "raw_filename",
+        "mime_type",
+        "file_bytes",
+        "expected_original",
+        "expected_ext",
+    ),
+    [
+        ("../../../evil.wav", "audio/wav", b"fake_wav", "evil.wav", ".wav"),
+        ("..", "audio/mpeg", b"fake_mp3", "untitled", ".mp3"),
+        ("subdir/", "audio/mpeg", b"fake_mp3", "untitled", ".mp3"),
+        ("../../../evil.png", "image/png", None, "evil.png", None),
+    ],
+)
+async def test_upload_asset_audio_and_image_sanitize_filename(
+    service,
+    mock_dependencies,
+    sample_user,
+    raw_filename,
+    mime_type,
+    file_bytes,
+    expected_original,
+    expected_ext,
+):
+    mock_dependencies["repo"].find_by_hash.return_value = None
+    mock_dependencies["gcs_service"].store_to_gcs.return_value = (
+        "gs://bucket/stored"
+    )
+    mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
+        "https://signed.url"
+    )
+    mock_dependencies["repo"].create.side_effect = (
+        lambda model: model.model_copy(update={"id": 204})
+    )
+
+    payload = file_bytes if file_bytes is not None else get_dummy_image_bytes()
+    res = await service.upload_asset(
+        user=sample_user,
+        file_bytes=payload,
+        filename=raw_filename,
+        workspace_id=1,
+        mime_type=mime_type,
+    )
+
+    created_asset = mock_dependencies["repo"].create.call_args.args[0]
+    assert created_asset.original_filename == expected_original
+    assert res.original_filename == expected_original
+    if expected_ext is not None:
+        stored_name = mock_dependencies[
+            "gcs_service"
+        ].store_to_gcs.call_args.kwargs["file_name"]
+        assert stored_name.endswith(expected_ext)
+        assert "/" not in stored_name
+        assert "\\" not in stored_name
