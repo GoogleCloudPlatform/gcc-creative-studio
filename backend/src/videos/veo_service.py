@@ -16,7 +16,6 @@
 
 import asyncio
 import base64
-import datetime
 import logging
 import os
 import shutil
@@ -63,10 +62,6 @@ from src.multimodal.gemini_service import GeminiService, PromptTargetEnum
 from src.source_assets.repository.source_asset_repository import (
     SourceAssetRepository,
 )
-from src.source_assets.schema.source_asset_model import (
-    AssetScopeEnum,
-    SourceAssetModel,
-)
 from src.users.repository.user_repository import UserRepository
 from src.users.user_model import UserModel
 from src.videos.dto.concatenate_videos_dto import ConcatenateVideosDto
@@ -76,7 +71,10 @@ from src.videos.dto.create_veo_dto import (
     reference_video_key,
 )
 from src.workspaces.generation_workspace import (
+    WorkerReferenceAuthorizer,
     ensure_can_reference_inputs,
+    get_active_media_item as _get_active_media_item,
+    is_asset_deleted as _is_asset_deleted,
     resolve_generation_context,
 )
 from src.workspaces.repository.workspace_repository import WorkspaceRepository
@@ -89,34 +87,6 @@ VIDEO_RESOLUTION_MAP = {
     "2K": "1080p",
     "4K": "4k",
 }
-
-
-def _is_asset_deleted(asset: object) -> bool:
-    return isinstance(getattr(asset, "deleted_at", None), datetime.datetime)
-
-
-def _belongs_to_workspace(
-    obj: object, workspace_id: int, *, allow_system_scope: bool = False
-) -> bool:
-    if (
-        allow_system_scope
-        and getattr(obj, "scope", None) == AssetScopeEnum.SYSTEM
-    ):
-        return True
-    obj_ws = getattr(obj, "workspace_id", None)
-    if isinstance(obj_ws, int):
-        return obj_ws == workspace_id
-    return False
-
-
-async def _get_active_media_item(
-    media_repo: MediaRepository, item_id: int
-) -> MediaItemModel | None:
-    """Fetches a MediaItem, treating soft-deleted items as missing."""
-    media_item = await media_repo.get_by_id(item_id)
-    if media_item is None or _is_asset_deleted(media_item):
-        return None
-    return media_item
 
 
 def _format_omni_prompt(
@@ -207,50 +177,18 @@ def _process_video_in_background(
                     # Create new instances of dependencies within this process
                     media_repo = MediaRepository(db)
                     source_asset_repo = SourceAssetRepository(db)
-                    worker_user: UserModel | None = None
-                    worker_user_loaded = False
-                    authorized_worker_workspaces: set[int] = set()
-
-                    async def _is_worker_item_allowed(
-                        obj: MediaItemModel | SourceAssetModel,
-                        *,
-                        allow_system_scope: bool = False,
-                    ) -> bool:
-                        nonlocal worker_user, worker_user_loaded
-                        if _belongs_to_workspace(
-                            obj,
-                            request_dto.workspace_id,
-                            allow_system_scope=allow_system_scope,
-                        ):
-                            return True
-                        ctx_ws = request_dto.context_workspace_id
-                        if ctx_ws is not None and _belongs_to_workspace(
-                            obj,
-                            ctx_ws,
-                            allow_system_scope=allow_system_scope,
-                        ):
-                            return True
-                        obj_ws = obj.workspace_id
-                        if not isinstance(obj_ws, int):
-                            return False
-                        if obj_ws in authorized_worker_workspaces:
-                            return True
-                        if not worker_user_loaded:
-                            worker_user_loaded = True
-                            if user_email:
-                                worker_user = await UserRepository(
-                                    db
-                                ).get_by_email(user_email)
-                        if worker_user is None:
-                            return False
-                        try:
-                            await WorkspaceAuth(
-                                WorkspaceRepository(db)
-                            ).authorize(obj_ws, worker_user)
-                            authorized_worker_workspaces.add(obj_ws)
-                            return True
-                        except HTTPException:
-                            return False
+                    authorizer = WorkerReferenceAuthorizer(
+                        db,
+                        request_dto.workspace_id,
+                        context_workspace_id=request_dto.context_workspace_id,
+                        user_email=user_email,
+                        workspace_auth_cls=WorkspaceAuth,
+                        workspace_repo_cls=WorkspaceRepository,
+                        user_repo_cls=UserRepository,
+                    )
+                    is_worker_item_allowed = (  # pylint: disable=invalid-name
+                        authorizer.is_allowed
+                    )
 
                     from src.brand_guidelines.repository.brand_guideline_repository import (
                         BrandGuidelineRepository,
@@ -323,7 +261,7 @@ def _process_video_in_background(
                                 idx = ref.index or 0
                                 if (
                                     not parent_item
-                                    or not await _is_worker_item_allowed(
+                                    or not await is_worker_item_allowed(
                                         parent_item
                                     )
                                     or not parent_item.gcs_uris
@@ -346,7 +284,7 @@ def _process_video_in_background(
                                 if (
                                     not video_asset
                                     or _is_asset_deleted(video_asset)
-                                    or not await _is_worker_item_allowed(
+                                    or not await is_worker_item_allowed(
                                         video_asset,
                                         allow_system_scope=True,
                                     )
@@ -369,7 +307,7 @@ def _process_video_in_background(
                                 idx = ref.index or 0
                                 if (
                                     not parent_item
-                                    or not await _is_worker_item_allowed(
+                                    or not await is_worker_item_allowed(
                                         parent_item
                                     )
                                 ):
@@ -390,7 +328,7 @@ def _process_video_in_background(
                                 if (
                                     not start_asset
                                     or _is_asset_deleted(start_asset)
-                                    or not await _is_worker_item_allowed(
+                                    or not await is_worker_item_allowed(
                                         start_asset,
                                         allow_system_scope=True,
                                     )
@@ -413,7 +351,7 @@ def _process_video_in_background(
                                 idx = ref.index or 0
                                 if (
                                     not parent_item
-                                    or not await _is_worker_item_allowed(
+                                    or not await is_worker_item_allowed(
                                         parent_item
                                     )
                                 ):
@@ -434,7 +372,7 @@ def _process_video_in_background(
                                 if (
                                     not end_asset
                                     or _is_asset_deleted(end_asset)
-                                    or not await _is_worker_item_allowed(
+                                    or not await is_worker_item_allowed(
                                         end_asset,
                                         allow_system_scope=True,
                                     )
@@ -461,7 +399,7 @@ def _process_video_in_background(
                                 )
                                 if asset and (
                                     _is_asset_deleted(asset)
-                                    or not await _is_worker_item_allowed(
+                                    or not await is_worker_item_allowed(
                                         asset,
                                         allow_system_scope=True,
                                     )
@@ -512,7 +450,7 @@ def _process_video_in_background(
                                 )
                                 if (
                                     parent_item
-                                    and not await _is_worker_item_allowed(
+                                    and not await is_worker_item_allowed(
                                         parent_item
                                     )
                                 ):
@@ -632,7 +570,7 @@ def _process_video_in_background(
                                 )
                                 if (
                                     not parent_item
-                                    or not await _is_worker_item_allowed(
+                                    or not await is_worker_item_allowed(
                                         parent_item
                                     )
                                 ):
@@ -658,7 +596,7 @@ def _process_video_in_background(
                                 if (
                                     not video_asset
                                     or _is_asset_deleted(video_asset)
-                                    or not await _is_worker_item_allowed(
+                                    or not await is_worker_item_allowed(
                                         video_asset,
                                         allow_system_scope=True,
                                     )
@@ -739,7 +677,7 @@ def _process_video_in_background(
                                 )
                                 if (
                                     parent_media_item
-                                    and not await _is_worker_item_allowed(
+                                    and not await is_worker_item_allowed(
                                         parent_media_item,
                                     )
                                 ):
@@ -1456,6 +1394,7 @@ def _process_video_in_background(
 def _process_video_concatenation_in_background(
     media_item_id: int,
     request_dto: ConcatenateVideosDto,
+    user_email: str | None = None,
 ):
     """Background worker to concatenate multiple videos."""
     # pylint: disable=import-outside-toplevel
@@ -1499,6 +1438,14 @@ def _process_video_concatenation_in_background(
                     try:
                         start_time = time.monotonic()
                         local_video_paths = []
+                        authorizer = WorkerReferenceAuthorizer(
+                            db,
+                            request_dto.workspace_id,
+                            user_email=user_email,
+                            workspace_auth_cls=WorkspaceAuth,
+                            workspace_repo_cls=WorkspaceRepository,
+                            user_repo_cls=UserRepository,
+                        )
 
                         # 1. Download all source videos
                         for video_input in request_dto.inputs:
@@ -1507,18 +1454,29 @@ def _process_video_concatenation_in_background(
                                 item = await _get_active_media_item(
                                     media_repo, video_input.id
                                 )
-                                if not item or not item.gcs_uris:
+                                if (
+                                    not item
+                                    or not await authorizer.is_allowed(item)
+                                    or not item.gcs_uris
+                                ):
                                     raise ValueError(
-                                        f"MediaItem '{video_input.id}' not found or has no video.",
+                                        f"MediaItem '{video_input.id}' not found, not accessible, or has no video.",
                                     )
                                 gcs_uri = item.gcs_uris[0]
                             elif video_input.type == "source_asset":
                                 asset = await source_asset_repo.get_by_id(
                                     video_input.id,
                                 )
-                                if not asset or not asset.gcs_uri:
+                                if (
+                                    not asset
+                                    or _is_asset_deleted(asset)
+                                    or not await authorizer.is_allowed(
+                                        asset, allow_system_scope=True
+                                    )
+                                    or not asset.gcs_uri
+                                ):
                                     raise ValueError(
-                                        f"SourceAsset '{video_input.id}' not found or has no video.",
+                                        f"SourceAsset '{video_input.id}' not found, not accessible, or has no video.",
                                     )
                                 gcs_uri = asset.gcs_uri
 
@@ -2063,6 +2021,7 @@ class VeoService:
             _process_video_concatenation_in_background,
             media_item_id=placeholder_item.id,
             request_dto=worker_dto,
+            user_email=user.email,
         )
 
         logger.info("Video concatenation job queued: %s", placeholder_item.id)

@@ -274,7 +274,6 @@ export class SourceAssetService {
     } else {
       formData.append('id', String(asset.id));
     }
-    formData.append('gcsUri', asset.gcsUri);
     formData.append('originalFilename', asset.originalFilename);
     formData.append('mimeType', asset.mimeType);
     formData.append('aspectRatio', asset.aspectRatio);
