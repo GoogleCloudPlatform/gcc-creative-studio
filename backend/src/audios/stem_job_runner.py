@@ -88,16 +88,27 @@ def read_cached_manifest_sync(
     return payload
 
 
-def read_job_record_sync(
+def _is_gcs_precondition_failed(exc: Exception) -> bool:
+    """Returns True when a GCS conditional write failed due to generation mismatch."""
+    if getattr(exc, "code", None) == 412:
+        return True
+    return exc.__class__.__name__ == "PreconditionFailed"
+
+
+def read_job_record_with_generation_sync(
     gcs_service: GcsService,
     cache_key: str,
-) -> dict[str, Any] | None:
-    """Reads ``job.json`` state for ``cache_key`` if present in GCS."""
+) -> tuple[dict[str, Any] | None, int]:
+    """Reads ``job.json`` and its GCS generation (``0`` if absent)."""
     blob_name = job_record_blob_path(cache_key)
     try:
         blob = gcs_service.bucket.blob(blob_name)
         if not blob.exists():
-            return None
+            return (None, 0)
+        reload_fn = getattr(blob, "reload", None)
+        if callable(reload_fn):
+            reload_fn()
+        generation = int(getattr(blob, "generation", None) or 0)
         payload = json.loads(blob.download_as_bytes().decode("utf-8"))
     except Exception as exc:
         logger.warning(
@@ -105,8 +116,41 @@ def read_job_record_sync(
             blob_name,
             exc,
         )
-        return None
-    return payload if isinstance(payload, dict) else None
+        return (None, 0)
+    if not isinstance(payload, dict):
+        return (None, generation)
+    return (payload, generation)
+
+
+def read_job_record_sync(
+    gcs_service: GcsService,
+    cache_key: str,
+) -> dict[str, Any] | None:
+    """Reads ``job.json`` state for ``cache_key`` if present in GCS."""
+    record, _ = read_job_record_with_generation_sync(gcs_service, cache_key)
+    return record
+
+
+def _build_job_record_payload(
+    *,
+    status: str,
+    source_gcs_uri: str,
+    execution_ref: str = "",
+    started_at: float | None = None,
+    error: str | None = None,
+    error_code: int | None = None,
+) -> dict[str, Any]:
+    now = time.time()
+    return {
+        "schema_version": STEM_CACHE_SCHEMA_VERSION,
+        "status": status,
+        "source_gcs_uri": source_gcs_uri,
+        "execution_ref": execution_ref,
+        "started_at": started_at if started_at is not None else now,
+        "updated_at": now,
+        "error": error,
+        "error_code": error_code,
+    }
 
 
 def write_job_record_sync(
@@ -121,23 +165,72 @@ def write_job_record_sync(
     error_code: int | None = None,
 ) -> dict[str, Any]:
     """Writes ``job.json`` tracking stem job progress or terminal errors."""
-    now = time.time()
-    record: dict[str, Any] = {
-        "schema_version": STEM_CACHE_SCHEMA_VERSION,
-        "status": status,
-        "source_gcs_uri": source_gcs_uri,
-        "execution_ref": execution_ref,
-        "started_at": started_at if started_at is not None else now,
-        "updated_at": now,
-        "error": error,
-        "error_code": error_code,
-    }
+    record = _build_job_record_payload(
+        status=status,
+        source_gcs_uri=source_gcs_uri,
+        execution_ref=execution_ref,
+        started_at=started_at,
+        error=error,
+        error_code=error_code,
+    )
     gcs_service.upload_bytes_to_gcs(
         json.dumps(record).encode("utf-8"),
         job_record_blob_path(cache_key),
         "application/json",
     )
     return record
+
+
+def try_write_job_record_if_generation_matches_sync(
+    gcs_service: GcsService,
+    cache_key: str,
+    *,
+    expected_generation: int,
+    status: str,
+    source_gcs_uri: str,
+    execution_ref: str = "",
+    started_at: float | None = None,
+    error: str | None = None,
+    error_code: int | None = None,
+) -> tuple[bool, dict[str, Any] | None, int]:
+    """Atomically creates or updates ``job.json`` using GCS ``if_generation_match``.
+
+    Returns ``(True, record, new_generation)`` when this caller won the CAS, or
+    ``(False, None, 0)`` on HTTP 412 ``PreconditionFailed``.
+    """
+    record = _build_job_record_payload(
+        status=status,
+        source_gcs_uri=source_gcs_uri,
+        execution_ref=execution_ref,
+        started_at=started_at,
+        error=error,
+        error_code=error_code,
+    )
+    payload_bytes = json.dumps(record).encode("utf-8")
+    blob_name = job_record_blob_path(cache_key)
+    blob = gcs_service.bucket.blob(blob_name)
+    upload_fn = getattr(blob, "upload_from_string", None)
+    if callable(upload_fn):
+        try:
+            upload_fn(
+                payload_bytes,
+                content_type="application/json",
+                if_generation_match=expected_generation,
+            )
+        except Exception as exc:
+            if _is_gcs_precondition_failed(exc):
+                return (False, None, 0)
+            raise
+        new_gen = int(getattr(blob, "generation", None) or 0)
+        return (True, record, new_gen)
+
+    # Fallback for minimal test doubles without upload_from_string
+    gcs_service.upload_bytes_to_gcs(
+        payload_bytes,
+        blob_name,
+        "application/json",
+    )
+    return (True, record, expected_generation + 1)
 
 
 def download_model_from_gcs_sync(
@@ -185,6 +278,7 @@ def execute_stem_separation_to_gcs_sync(
         audio_bytes,
         cache_dir=config_service.AUDIO_STEM_MODEL_CACHE_DIR,
         model_url=config_service.AUDIO_STEM_MODEL_URL,
+        expected_sha256=config_service.AUDIO_STEM_MODEL_SHA256,
         intra_op_threads=config_service.AUDIO_STEM_ORT_THREADS,
         bitrate="192k",
         gcs_download_fn=lambda dest: download_model_from_gcs_sync(
@@ -245,6 +339,29 @@ def execute_stem_separation_to_gcs_sync(
     return manifest
 
 
+def _resolve_latest_job_metadata(
+    gcs: GcsService,
+    cache_key: str,
+    fallback_started_at: Any,
+    fallback_execution_ref: str,
+) -> tuple[float | None, str]:
+    """Re-reads ``job.json`` so terminal writes never clobber a populated ``execution_ref``."""
+    latest = read_job_record_sync(gcs, cache_key) or {}
+    latest_exec_ref = str(latest.get("execution_ref") or "").strip()
+    latest_started_at = latest.get("started_at")
+    effective_exec_ref = latest_exec_ref or fallback_execution_ref
+    effective_started_at = (
+        float(latest_started_at)
+        if isinstance(latest_started_at, (int, float))
+        else (
+            float(fallback_started_at)
+            if isinstance(fallback_started_at, (int, float))
+            else None
+        )
+    )
+    return (effective_started_at, effective_exec_ref)
+
+
 def run_job_from_args(
     source_gcs_uri: str,
     cache_key: str = "",
@@ -262,7 +379,11 @@ def run_job_from_args(
     gcs = gcs_service if gcs_service is not None else GcsService()
     existing_job = read_job_record_sync(gcs, resolved_key) or {}
     started_at = existing_job.get("started_at")
-    execution_ref = str(existing_job.get("execution_ref") or "")
+    execution_ref = str(
+        existing_job.get("execution_ref")
+        or os.getenv("STEM_EXECUTION_REF", "")
+        or ""
+    ).strip()
 
     try:
         execute_stem_separation_to_gcs_sync(
@@ -270,15 +391,16 @@ def run_job_from_args(
             source_gcs_uri=clean_uri,
             cache_key=resolved_key,
         )
+        final_started_at, final_execution_ref = _resolve_latest_job_metadata(
+            gcs, resolved_key, started_at, execution_ref
+        )
         write_job_record_sync(
             gcs,
             resolved_key,
             status="completed",
             source_gcs_uri=clean_uri,
-            execution_ref=execution_ref,
-            started_at=(
-                started_at if isinstance(started_at, (int, float)) else None
-            ),
+            execution_ref=final_execution_ref,
+            started_at=final_started_at,
         )
         logger.info(
             "Completed audio stem job for %s (cache_key=%s).",
@@ -293,15 +415,18 @@ def run_job_from_args(
             exc,
         )
         try:
+            final_started_at, final_execution_ref = (
+                _resolve_latest_job_metadata(
+                    gcs, resolved_key, started_at, execution_ref
+                )
+            )
             write_job_record_sync(
                 gcs,
                 resolved_key,
                 status="failed",
                 source_gcs_uri=clean_uri,
-                execution_ref=execution_ref,
-                started_at=(
-                    started_at if isinstance(started_at, (int, float)) else None
-                ),
+                execution_ref=final_execution_ref,
+                started_at=final_started_at,
                 error=str(exc),
                 error_code=422,
             )
@@ -318,15 +443,18 @@ def run_job_from_args(
             exc_info=True,
         )
         try:
+            final_started_at, final_execution_ref = (
+                _resolve_latest_job_metadata(
+                    gcs, resolved_key, started_at, execution_ref
+                )
+            )
             write_job_record_sync(
                 gcs,
                 resolved_key,
                 status="failed",
                 source_gcs_uri=clean_uri,
-                execution_ref=execution_ref,
-                started_at=(
-                    started_at if isinstance(started_at, (int, float)) else None
-                ),
+                execution_ref=final_execution_ref,
+                started_at=final_started_at,
                 error=str(exc) or "Audio stem separation failed.",
                 error_code=502,
             )

@@ -51,6 +51,8 @@ from src.audios.stem_job_launcher import (
 from src.audios.stem_job_runner import (
     read_cached_manifest_sync,
     read_job_record_sync,
+    read_job_record_with_generation_sync,
+    try_write_job_record_if_generation_matches_sync,
     write_job_record_sync,
 )
 from src.auth.iam_signer_credentials_service import IamSignerCredentials
@@ -84,6 +86,7 @@ logger = logging.getLogger(__name__)
 
 _MAX_ITERATION_STEPS = 6
 _STEM_JOB_STALE_SECONDS = 900.0
+_STEM_JOB_DISPATCH_GRACE_SECONDS = 60.0
 _SUBPROCESS_HOLD_SECONDS = 25.0
 _SAVE_WAIT_POLL_SECONDS = 1.5
 _SAVE_WAIT_MAX_SECONDS = 300.0
@@ -175,6 +178,44 @@ def _extract_parent_track_analysis(
     return parent_track, prior_steps
 
 
+def _adapt_structure_for_stems(
+    structure: Any,
+    *,
+    include_vocals: bool,
+) -> dict[str, Any] | list[Any] | None:
+    """Preserves list or dict Lyria 3 song structure, stripping lyrics when vocals are muted."""
+
+    def _copy_sections(raw_sections: list[Any]) -> list[Any]:
+        adapted_sections: list[Any] = []
+        for section in raw_sections:
+            if isinstance(section, dict):
+                section_copy = dict(section)
+                if not include_vocals:
+                    section_copy.pop("lyrics", None)
+                adapted_sections.append(section_copy)
+            else:
+                adapted_sections.append(section)
+        return adapted_sections
+
+    if isinstance(structure, dict):
+        if not structure:
+            return None
+        adapted_dict = dict(structure)
+        if not include_vocals:
+            adapted_dict.pop("lyrics", None)
+        sections = adapted_dict.get("sections")
+        if isinstance(sections, list):
+            adapted_dict["sections"] = _copy_sections(sections)
+        return adapted_dict or None
+
+    if isinstance(structure, list):
+        if not structure:
+            return None
+        return _copy_sections(structure)
+
+    return None
+
+
 def _build_stemmed_track_analysis(
     parent_track: dict[str, Any] | None,
     included_stems: Sequence[str],
@@ -197,9 +238,12 @@ def _build_stemmed_track_analysis(
     stem_labels = [STEM_LABELS[s] for s in included_stems if s in STEM_LABELS]
 
     if isinstance(parent_track, dict):
-        structure = parent_track.get("structure")
-        if isinstance(structure, list) and structure:
-            track["structure"] = structure
+        adapted_structure = _adapt_structure_for_stems(
+            parent_track.get("structure"),
+            include_vocals=has_vocals,
+        )
+        if adapted_structure:
+            track["structure"] = adapted_structure
 
         if has_vocals:
             lyrics = parent_track.get("lyrics")
@@ -254,6 +298,9 @@ class AudioStemService:
         self.iam_signer_credentials = iam_signer_credentials
         self.gcs_service = gcs_service
         self.stem_job_launcher = _resolve_launcher(stem_job_launcher)
+        bind_fn = getattr(self.stem_job_launcher, "bind_gcs_service", None)
+        if callable(bind_fn):
+            bind_fn(self.gcs_service)
 
     async def _resolve_audio_source(
         self,
@@ -445,11 +492,14 @@ class AudioStemService:
     ) -> dict[str, Any] | None:
         """Starts a subprocess / Cloud Run stem job unless one is already running.
 
-        Returns a completed ``manifest`` dict immediately when the job finishes
-        within the bounded long-poll window.
+        Uses GCS generation preconditions (``if_generation_match``) on
+        ``job.json`` so concurrent requests across Gunicorn workers or Cloud Run
+        instances never spawn duplicate stem jobs. Returns a completed
+        ``manifest`` dict immediately when the job finishes within the bounded
+        long-poll window.
         """
-        existing_job = await asyncio.to_thread(
-            read_job_record_sync, self.gcs_service, cache_key
+        existing_job, existing_gen = await asyncio.to_thread(
+            read_job_record_with_generation_sync, self.gcs_service, cache_key
         )
         if isinstance(existing_job, dict) and (
             existing_job.get("status") == "processing"
@@ -457,34 +507,80 @@ class AudioStemService:
             started_at = float(existing_job.get("started_at") or 0.0)
             age_sec = time.time() - started_at if started_at > 0 else 0.0
             exec_ref = str(existing_job.get("execution_ref") or "").strip()
-            if age_sec < _STEM_JOB_STALE_SECONDS and exec_ref:
-                exec_state = await self.stem_job_launcher.get_execution_state(
-                    exec_ref
-                )
-                if exec_state.state == "running":
-                    await self._hold_if_supported(exec_ref)
-                    ready = await asyncio.to_thread(
-                        read_cached_manifest_sync, self.gcs_service, cache_key
+            if age_sec < _STEM_JOB_STALE_SECONDS:
+                if not exec_ref:
+                    # Another worker claimed job.json and is still dispatching.
+                    if age_sec < _STEM_JOB_DISPATCH_GRACE_SECONDS:
+                        return None
+                else:
+                    exec_state = (
+                        await self.stem_job_launcher.get_execution_state(
+                            exec_ref
+                        )
                     )
-                    if ready is not None:
-                        return ready
-                    return None
-                if exec_state.state == "succeeded":
-                    ready = await asyncio.to_thread(
-                        read_cached_manifest_sync, self.gcs_service, cache_key
-                    )
-                    if ready is not None:
-                        return ready
+                    if exec_state.state == "running":
+                        await self._hold_if_supported(exec_ref)
+                        ready = await asyncio.to_thread(
+                            read_cached_manifest_sync,
+                            self.gcs_service,
+                            cache_key,
+                        )
+                        if ready is not None:
+                            return ready
+                        return None
+                    if exec_state.state in ("succeeded", "failed"):
+                        ready = await asyncio.to_thread(
+                            read_cached_manifest_sync,
+                            self.gcs_service,
+                            cache_key,
+                        )
+                        if ready is not None:
+                            return ready
+                    if (
+                        exec_state.state == "unknown"
+                        and age_sec < _STEM_JOB_DISPATCH_GRACE_SECONDS
+                    ):
+                        return None
 
         started_ts = time.time()
-        await asyncio.to_thread(
-            write_job_record_sync,
+        claimed, _, claim_gen = await asyncio.to_thread(
+            try_write_job_record_if_generation_matches_sync,
             self.gcs_service,
             cache_key,
+            expected_generation=existing_gen,
             status="processing",
             source_gcs_uri=source_gcs_uri,
             started_at=started_ts,
         )
+        if not claimed:
+            # Another worker/instance won the atomic GCS claim; join it.
+            ready = await asyncio.to_thread(
+                read_cached_manifest_sync, self.gcs_service, cache_key
+            )
+            if ready is not None:
+                return ready
+            raced_job = await asyncio.to_thread(
+                read_job_record_sync, self.gcs_service, cache_key
+            )
+            if isinstance(raced_job, dict):
+                if raced_job.get("status") == "failed":
+                    raise HTTPException(
+                        status_code=int(raced_job.get("error_code") or 502),
+                        detail=str(
+                            raced_job.get("error")
+                            or "Audio stem separation failed."
+                        ),
+                    )
+                raced_ref = str(raced_job.get("execution_ref") or "").strip()
+                if raced_ref:
+                    await self._hold_if_supported(raced_ref)
+                    ready_after = await asyncio.to_thread(
+                        read_cached_manifest_sync, self.gcs_service, cache_key
+                    )
+                    if ready_after is not None:
+                        return ready_after
+            return None
+
         try:
             execution_ref = await self.stem_job_launcher.start_job(
                 source_gcs_uri=source_gcs_uri,
@@ -500,9 +596,10 @@ class AudioStemService:
                 exc_info=True,
             )
             await asyncio.to_thread(
-                write_job_record_sync,
+                try_write_job_record_if_generation_matches_sync,
                 self.gcs_service,
                 cache_key,
+                expected_generation=claim_gen,
                 status="failed",
                 source_gcs_uri=source_gcs_uri,
                 started_at=started_ts,
@@ -520,30 +617,38 @@ class AudioStemService:
         if manifest is not None:
             return manifest
 
-        # Only persist 'processing' if the runner did not already finish/fail
-        # synchronously during start_job (e.g. in-process test launchers).
-        latest_job = await asyncio.to_thread(
-            read_job_record_sync, self.gcs_service, cache_key
+        # Conditionally attach execution_ref using our claim generation so we
+        # never overwrite a terminal completed/failed record written by the job.
+        updated, _, _ = await asyncio.to_thread(
+            try_write_job_record_if_generation_matches_sync,
+            self.gcs_service,
+            cache_key,
+            expected_generation=claim_gen,
+            status="processing",
+            source_gcs_uri=source_gcs_uri,
+            execution_ref=execution_ref,
+            started_at=started_ts,
         )
-        if not isinstance(latest_job, dict) or (
-            latest_job.get("status") == "processing"
-        ):
-            await asyncio.to_thread(
-                write_job_record_sync,
-                self.gcs_service,
-                cache_key,
-                status="processing",
-                source_gcs_uri=source_gcs_uri,
-                execution_ref=execution_ref,
-                started_at=started_ts,
+        if not updated:
+            manifest_after_race = await asyncio.to_thread(
+                read_cached_manifest_sync, self.gcs_service, cache_key
             )
-        elif latest_job.get("status") == "failed":
-            raise HTTPException(
-                status_code=int(latest_job.get("error_code") or 502),
-                detail=str(
-                    latest_job.get("error") or "Audio stem separation failed."
-                ),
+            if manifest_after_race is not None:
+                return manifest_after_race
+            latest_job = await asyncio.to_thread(
+                read_job_record_sync, self.gcs_service, cache_key
             )
+            if (
+                isinstance(latest_job, dict)
+                and latest_job.get("status") == "failed"
+            ):
+                raise HTTPException(
+                    status_code=int(latest_job.get("error_code") or 502),
+                    detail=str(
+                        latest_job.get("error")
+                        or "Audio stem separation failed."
+                    ),
+                )
 
         await self._hold_if_supported(execution_ref)
         manifest_after_hold = await asyncio.to_thread(

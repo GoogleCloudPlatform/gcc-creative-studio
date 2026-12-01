@@ -170,8 +170,10 @@ async def test_cloud_run_stem_job_launcher_run_and_status():
 
 
 @pytest.mark.asyncio
-async def test_local_subprocess_stem_job_launcher_lifecycle():
-    launcher = LocalSubprocessStemJobLauncher()
+async def test_local_subprocess_stem_job_launcher_lifecycle(tmp_path: Path):
+    from src.audios import stem_job_launcher
+
+    launcher = LocalSubprocessStemJobLauncher(state_dir=tmp_path)
 
     fake_proc = MagicMock()
     fake_proc.pid = 43210
@@ -205,9 +207,234 @@ async def test_local_subprocess_stem_job_launcher_lifecycle():
         assert failed_state.state == "failed"
         assert "Fatal audio decode error" in (failed_state.error_message or "")
 
-    assert (await launcher.get_execution_state("local:unknown")).state == (
+    # Simulate another Gunicorn worker (empty in-memory _LOCAL_RUNS) reading
+    # persisted state from shared disk.
+    stem_job_launcher._LOCAL_RUNS.pop(ref, None)
+    other_worker = LocalSubprocessStemJobLauncher(state_dir=tmp_path)
+    cross_worker_failed = await other_worker.get_execution_state(ref)
+    assert cross_worker_failed.state == "failed"
+    assert "Fatal audio decode error" in (
+        cross_worker_failed.error_message or ""
+    )
+
+    # Sibling worker on the same container:
+    # 1. Dead child PID while spawning owner_pid is still alive -> returns
+    #    'running' so we never race a just-exited successful job before the
+    #    monitor records its exit code.
+    running_ref = "local:54321:alive999"
+    stem_job_launcher._write_local_run_state(
+        tmp_path,
+        running_ref,
+        {
+            "execution_ref": running_ref,
+            "cache_key": "k-live",
+            "pid": 54321,
+            "owner_pid": 9900,
+            "instance_id": other_worker.instance_id,
+            "status": "running",
+            "returncode": None,
+            "stderr_tail": "",
+            "created_at": 1000.0,
+            "finished_at": None,
+        },
+    )
+    with patch(
+        "src.audios.stem_job_launcher._is_pid_alive",
+        side_effect=lambda p: p == 9900,
+    ):
+        assert (
+            await other_worker.get_execution_state(running_ref)
+        ).state == "running"
+        await other_worker.wait_for_completion(
+            running_ref, timeout_seconds=0.02
+        )
+
+    # 2. Both owner_pid and child_pid dead -> returns 'failed' read-only
+    #    without mutating the persisted state file.
+    with patch(
+        "src.audios.stem_job_launcher._is_pid_alive", return_value=False
+    ):
+        crashed = await other_worker.get_execution_state(running_ref)
+        assert crashed.state == "failed"
+        assert "unexpectedly" in (crashed.error_message or "")
+    persisted_after = stem_job_launcher._read_local_run_state(
+        tmp_path, running_ref
+    )
+    assert persisted_after is not None
+    assert persisted_after["status"] == "running"
+
+    assert (await other_worker.get_execution_state("local:unknown")).state == (
         "unknown"
     )
+
+
+@pytest.mark.asyncio
+async def test_local_launcher_cross_instance_gcs_state_dedupe_and_crash(
+    tmp_path: Path,
+):
+    import time
+
+    from src.audios import stem_job_launcher
+    from src.audios.dto.stem_audio_dto import StemJobStatusEnum
+
+    gcs = _InMemoryGcsService()
+    src_uri = "gs://test-bucket/cross_instance.mp3"
+    cache_key = compute_stem_cache_key(src_uri)
+
+    dir_a = tmp_path / "inst_a"
+    dir_b = tmp_path / "inst_b"
+    launcher_a = LocalSubprocessStemJobLauncher(
+        state_dir=dir_a, instance_id="inst-a"
+    )
+    launcher_b = LocalSubprocessStemJobLauncher(
+        state_dir=dir_b, instance_id="inst-b"
+    )
+
+    def _make_service(launcher):
+        media_repo = MagicMock()
+        media_repo.db = AsyncMock()
+        source_asset_repo = MagicMock()
+        source_asset_repo.get_by_id = AsyncMock(
+            return_value=SourceAssetModel(
+                id=31,
+                workspace_id=4,
+                user_id=1,
+                gcs_uri=src_uri,
+                mime_type=MimeTypeEnum.AUDIO_MPEG,
+                scope=AssetScopeEnum.PRIVATE,
+            )
+        )
+        return AudioStemService(
+            media_repo=media_repo,
+            source_asset_repo=source_asset_repo,
+            iam_signer_credentials=MagicMock(),
+            gcs_service=gcs,
+            stem_job_launcher=launcher,
+        )
+
+    service_a = _make_service(launcher_a)
+    service_b = _make_service(launcher_b)
+    assert launcher_a.gcs_service is gcs
+    assert launcher_b.gcs_service is gcs
+
+    user = UserModel(id=1, email="u@example.com", name="U", roles=["user"])
+    dto = ExtractStemsDto(
+        workspace_id=4,
+        source=AssetReferenceDto(id=31, type="source_asset"),
+    )
+
+    fake_proc = MagicMock()
+    fake_proc.pid = 65432
+    fake_proc.returncode = None
+    done_event = asyncio.Event()
+
+    async def _fake_communicate():
+        await done_event.wait()
+        return b"", b"OOMKilled in ONNX runtime\n"
+
+    fake_proc.communicate = _fake_communicate
+
+    with patch(
+        "asyncio.create_subprocess_exec",
+        new=AsyncMock(return_value=fake_proc),
+    ) as spawn_mock:
+        # Instance A starts the subprocess (shorten hold to return quickly)
+        with patch(
+            "src.audios.audio_stem_service._SUBPROCESS_HOLD_SECONDS", 0.01
+        ):
+            res_a = await service_a.extract_stems(dto, user)
+        assert res_a.status == StemJobStatusEnum.PROCESSING
+        assert spawn_mock.call_count == 1
+
+        job_rec = read_job_record_sync(gcs, cache_key)
+        assert job_rec is not None
+        exec_ref = job_rec["execution_ref"]
+        assert exec_ref.startswith("local:65432:")
+
+        # Simulate Instance B (no _LOCAL_RUNS entry, separate /tmp dir) at t=120s
+        # (> 60s dispatch grace window): reads GCS 'running' without PID checks
+        # and does NOT spawn a duplicate subprocess or hold for 25s.
+        saved_entry = stem_job_launcher._LOCAL_RUNS.pop(exec_ref)
+        write_job_record_sync(
+            gcs,
+            cache_key,
+            status="processing",
+            source_gcs_uri=src_uri,
+            execution_ref=exec_ref,
+            started_at=time.time() - 120.0,
+        )
+        with patch(
+            "src.audios.stem_job_launcher._is_pid_alive",
+            side_effect=AssertionError(
+                "Remote instance must never probe another instance's PID"
+            ),
+        ):
+            t0 = time.monotonic()
+            res_b = await service_b.extract_stems(dto, user)
+            elapsed = time.monotonic() - t0
+        assert res_b.status == StemJobStatusEnum.PROCESSING
+        assert spawn_mock.call_count == 1
+        assert elapsed < 1.0
+
+        # Subprocess crashes on Instance A -> monitor writes 'failed' to GCS ->
+        # Instance B immediately surfaces 502 with stderr_tail on next poll.
+        stem_job_launcher._LOCAL_RUNS[exec_ref] = saved_entry
+        fake_proc.returncode = 137
+        done_event.set()
+        await launcher_a.wait_for_completion(exec_ref, timeout_seconds=1.0)
+        stem_job_launcher._LOCAL_RUNS.pop(exec_ref, None)
+
+        with pytest.raises(HTTPException) as exc_502:
+            await service_b.get_stem_extraction_status(dto, user)
+        assert exc_502.value.status_code == 502
+        assert "OOMKilled" in exc_502.value.detail
+
+
+def test_runner_preserves_execution_ref_written_after_startup():
+    gcs = _InMemoryGcsService()
+    src_uri = "gs://test-bucket/late_ref.mp3"
+    cache_key = compute_stem_cache_key(src_uri)
+
+    # Initial job.json has empty execution_ref when runner starts
+    write_job_record_sync(
+        gcs,
+        cache_key,
+        status="processing",
+        source_gcs_uri=src_uri,
+        execution_ref="",
+        started_at=1234.5,
+    )
+
+    def _simulate_worker_writing_exec_ref(**_kwargs):
+        # Web worker persists execution_ref while separation is running
+        write_job_record_sync(
+            gcs,
+            cache_key,
+            status="processing",
+            source_gcs_uri=src_uri,
+            execution_ref="projects/p/locations/r/jobs/j/executions/late-42",
+            started_at=1234.5,
+        )
+        return {"stems": {}}
+
+    with patch(
+        "src.audios.stem_job_runner.execute_stem_separation_to_gcs_sync",
+        side_effect=_simulate_worker_writing_exec_ref,
+    ):
+        rc = run_job_from_args(
+            source_gcs_uri=src_uri,
+            cache_key=cache_key,
+            gcs_service=gcs,
+        )
+    assert rc == 0
+    final_rec = read_job_record_sync(gcs, cache_key)
+    assert final_rec is not None
+    assert final_rec["status"] == "completed"
+    assert (
+        final_rec["execution_ref"]
+        == "projects/p/locations/r/jobs/j/executions/late-42"
+    )
+    assert final_rec["started_at"] == 1234.5
 
 
 def test_runner_records_validation_and_runtime_errors_and_gcs_model_helpers(

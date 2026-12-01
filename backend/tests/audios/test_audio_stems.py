@@ -166,10 +166,22 @@ def test_decode_and_encode_validation_errors():
 def test_ensure_model_file_uses_gcs_cache_and_https_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    import hashlib
+
+    from src.config.config_service import ConfigService
+
     monkeypatch.delenv("AUDIO_STEM_MODEL_PATH", raising=False)
     fake_payload = b"x" * 1_100_000
+    fake_sha256 = hashlib.sha256(fake_payload).hexdigest()
+    wrong_sha256 = hashlib.sha256(b"tampered" * 200_000).hexdigest()
 
-    # 1. GCS cache hit
+    # 0. Default config pins commit SHA (not mutable 'main') and SHA-256
+    cfg = ConfigService(PROJECT_ID="demo-proj")
+    assert audio_stems.DEFAULT_MODEL_COMMIT_SHA in cfg.AUDIO_STEM_MODEL_URL
+    assert "/resolve/main/" not in cfg.AUDIO_STEM_MODEL_URL
+    assert cfg.AUDIO_STEM_MODEL_SHA256 == audio_stems.DEFAULT_MODEL_SHA256
+
+    # 1. GCS cache hit with matching SHA-256
     gcs_dir = tmp_path / "gcs_case"
 
     def _gcs_hit(dest: Path) -> bool:
@@ -179,12 +191,13 @@ def test_ensure_model_file_uses_gcs_cache_and_https_fallback(
     resolved_gcs = ensure_model_file(
         gcs_dir,
         "https://example.com/model.onnx",
+        expected_sha256=fake_sha256,
         gcs_download_fn=_gcs_hit,
     )
     assert resolved_gcs == gcs_dir / DEFAULT_MODEL_FILENAME
     assert resolved_gcs.stat().st_size == len(fake_payload)
 
-    # 2. HTTPS download + GCS mirror upload
+    # 2. Corrupt GCS blob fails SHA-256 and falls back to verified HTTPS download
     https_dir = tmp_path / "https_case"
     mirrored: list[Path] = []
 
@@ -195,6 +208,10 @@ def test_ensure_model_file_uses_gcs_cache_and_https_fallback(
         def __exit__(self, *args):
             self.close()
 
+    def _gcs_corrupt(dest: Path) -> bool:
+        dest.write_bytes(b"corrupt!" * 200_000)
+        return True
+
     with patch(
         "urllib.request.urlopen",
         return_value=_FakeHttpResponse(fake_payload),
@@ -202,23 +219,53 @@ def test_ensure_model_file_uses_gcs_cache_and_https_fallback(
         resolved_https = ensure_model_file(
             https_dir,
             "https://example.com/model.onnx",
-            gcs_download_fn=lambda _p: False,
+            expected_sha256=fake_sha256,
+            gcs_download_fn=_gcs_corrupt,
             gcs_upload_fn=mirrored.append,
         )
 
     assert resolved_https == https_dir / DEFAULT_MODEL_FILENAME
     assert len(mirrored) == 1
 
-    # 3. Explicit env override validation
+    # 3. Tampered HTTPS download raises checksum mismatch and leaves no target
+    bad_https_dir = tmp_path / "bad_https_case"
+    with patch(
+        "urllib.request.urlopen",
+        return_value=_FakeHttpResponse(fake_payload),
+    ):
+        with pytest.raises(RuntimeError, match="checksum mismatch"):
+            ensure_model_file(
+                bad_https_dir,
+                "https://example.com/model.onnx",
+                expected_sha256=wrong_sha256,
+                gcs_download_fn=lambda _p: False,
+            )
+    assert not (bad_https_dir / DEFAULT_MODEL_FILENAME).exists()
+
+    # 4. Explicit env override verifies SHA-256 and missing file
     monkeypatch.setenv("AUDIO_STEM_MODEL_PATH", str(resolved_https))
     assert (
-        ensure_model_file(tmp_path / "unused", "https://example.com/m.onnx")
+        ensure_model_file(
+            tmp_path / "unused",
+            "https://example.com/m.onnx",
+            expected_sha256=fake_sha256,
+        )
         == resolved_https
     )
+    with pytest.raises(RuntimeError, match="checksum mismatch"):
+        ensure_model_file(
+            tmp_path / "unused",
+            "https://example.com/m.onnx",
+            expected_sha256=wrong_sha256,
+        )
 
     monkeypatch.setenv("AUDIO_STEM_MODEL_PATH", str(tmp_path / "missing.onnx"))
     with pytest.raises(FileNotFoundError):
-        ensure_model_file(tmp_path / "unused", "https://example.com/m.onnx")
+        ensure_model_file(
+            tmp_path / "unused",
+            "https://example.com/m.onnx",
+            expected_sha256=fake_sha256,
+        )
 
 
 def test_get_ort_session_caches_instance(tmp_path: Path):
@@ -279,6 +326,7 @@ def test_separate_audio_bytes_end_to_end_with_mock_ort(
             wav_bytes,
             cache_dir=tmp_path,
             model_url="https://example.com/model.onnx",
+            expected_sha256=None,
         )
 
     assert set(stems.keys()) == set(HTDEMUCS_6S_SOURCES)
@@ -314,6 +362,7 @@ def test_separate_and_encode_stems_mp3_streams_multi_chunk_accurately(
             wav_bytes,
             cache_dir=tmp_path,
             model_url="https://example.com/model.onnx",
+            expected_sha256=None,
         )
 
     assert stream_session.calls == 2

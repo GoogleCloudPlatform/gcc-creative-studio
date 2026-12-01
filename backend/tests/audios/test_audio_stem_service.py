@@ -50,13 +50,29 @@ from src.source_assets.schema.source_asset_model import (
 from src.users.user_model import UserModel
 
 
+class _FakePreconditionFailed(Exception):
+    """Minimal HTTP 412 stand-in matching google.api_core.exceptions.PreconditionFailed."""
+
+    code = 412
+
+
 class _InMemoryBlob:
-    def __init__(self, store: dict[str, bytes], name: str):
+    def __init__(
+        self,
+        store: dict[str, bytes],
+        generations: dict[str, int],
+        name: str,
+    ):
         self._store = store
+        self._generations = generations
         self._name = name
+        self.generation: int | None = generations.get(name)
 
     def exists(self) -> bool:
         return self._name in self._store
+
+    def reload(self) -> None:
+        self.generation = self._generations.get(self._name)
 
     def download_as_bytes(self) -> bytes:
         return self._store[self._name]
@@ -65,6 +81,28 @@ class _InMemoryBlob:
         with open(filename, "wb") as out:
             out.write(self._store[self._name])
 
+    def upload_from_string(
+        self,
+        data: bytes | str,
+        *,
+        content_type: str | None = None,
+        if_generation_match: int | None = None,
+    ) -> None:
+        del content_type
+        current_gen = self._generations.get(self._name, 0)
+        if (
+            if_generation_match is not None
+            and current_gen != if_generation_match
+        ):
+            raise _FakePreconditionFailed(
+                f"Expected generation {if_generation_match}, found {current_gen}"
+            )
+        raw = data.encode("utf-8") if isinstance(data, str) else data
+        next_gen = current_gen + 1
+        self._store[self._name] = raw
+        self._generations[self._name] = next_gen
+        self.generation = next_gen
+
 
 class _InMemoryGcsService:
     """In-memory stand-in for GcsService to test caching and uploads deterministically."""
@@ -72,15 +110,18 @@ class _InMemoryGcsService:
     def __init__(self, bucket_name: str = "test-bucket"):
         self.bucket_name = bucket_name
         self.objects: dict[str, bytes] = {}
+        self.generations: dict[str, int] = {}
         self.bucket = MagicMock()
         self.bucket.blob.side_effect = lambda name: _InMemoryBlob(
-            self.objects, name
+            self.objects, self.generations, name
         )
 
     def put_uri(self, gcs_uri: str, payload: bytes) -> None:
         prefix = f"gs://{self.bucket_name}/"
         assert gcs_uri.startswith(prefix)
-        self.objects[gcs_uri[len(prefix) :]] = payload
+        blob_name = gcs_uri[len(prefix) :]
+        self.objects[blob_name] = payload
+        self.generations[blob_name] = self.generations.get(blob_name, 0) + 1
 
     def download_bytes_from_gcs(self, gcs_uri: str) -> bytes | None:
         prefix = f"gs://{self.bucket_name}/"
@@ -93,6 +134,9 @@ class _InMemoryGcsService:
     ) -> str:
         del mime_type
         self.objects[destination_blob_name] = content_bytes
+        self.generations[destination_blob_name] = (
+            self.generations.get(destination_blob_name, 0) + 1
+        )
         return f"gs://{self.bucket_name}/{destination_blob_name}"
 
     def upload_file_to_gcs(
@@ -101,6 +145,9 @@ class _InMemoryGcsService:
         del mime_type
         with open(local_path, "rb") as f:
             self.objects[destination_blob_name] = f.read()
+        self.generations[destination_blob_name] = (
+            self.generations.get(destination_blob_name, 0) + 1
+        )
         return f"gs://{self.bucket_name}/{destination_blob_name}"
 
 
@@ -621,3 +668,216 @@ async def test_stems_cross_workspace_input_auth_and_private_first_save_routing(
         assert saved.gcs_uris[0].startswith(
             "gs://test-bucket/stemmed_audio/ws_11/"
         )
+
+
+def test_build_stemmed_track_analysis_preserves_dict_structure_and_strips_lyrics():
+    from src.audios.audio_stem_service import _build_stemmed_track_analysis
+
+    parent_track = {
+        "lyrics": "[Verse]\nMidnight neon skies",
+        "structure": {
+            "bpm": 118,
+            "caption": "Synthwave groove with punchy drums",
+            "mosic": "A minor",
+            "lyrics": "Top-level inline lyrics",
+            "sections": [
+                {
+                    "role": "Intro",
+                    "start": 0.0,
+                    "end": 8.0,
+                    "caption": "Warm analog pads",
+                },
+                {
+                    "role": "Verse",
+                    "start": 8.0,
+                    "end": 24.0,
+                    "caption": "Driving bassline",
+                    "lyrics": "Midnight neon skies",
+                },
+            ],
+        },
+        "musical_profile": {
+            "tempo": "118 BPM",
+            "vocalProfile": "Breathy lead vocal",
+        },
+    }
+
+    # Instrumental stem mix (vocals excluded): keeps dict structure & section
+    # roles/timestamps/captions while stripping all lyrics and vocalProfile.
+    instrumental = _build_stemmed_track_analysis(
+        parent_track,
+        included_stems=["drums", "bass"],
+        waveform=[0.2, 0.8],
+        duration_seconds=24.0,
+    )
+    assert "lyrics" not in instrumental
+    assert instrumental["structure"]["bpm"] == 118
+    assert instrumental["structure"]["caption"] == (
+        "Synthwave groove with punchy drums"
+    )
+    assert instrumental["structure"]["mosic"] == "A minor"
+    assert "lyrics" not in instrumental["structure"]
+    assert len(instrumental["structure"]["sections"]) == 2
+    assert "lyrics" not in instrumental["structure"]["sections"][1]
+    assert instrumental["structure"]["sections"][1]["role"] == "Verse"
+    assert instrumental["structure"]["sections"][1]["start"] == 8.0
+    assert "vocalProfile" not in instrumental["musical_profile"]
+    # Original parent_track must not be mutated
+    assert parent_track["structure"]["sections"][1]["lyrics"] == (
+        "Midnight neon skies"
+    )
+
+    # Mix with vocals included: preserves top-level and per-section lyrics.
+    vocal_mix = _build_stemmed_track_analysis(
+        parent_track,
+        included_stems=["vocals", "drums"],
+        waveform=[0.3, 0.9],
+        duration_seconds=24.0,
+    )
+    assert vocal_mix["lyrics"] == "[Verse]\nMidnight neon skies"
+    assert vocal_mix["structure"]["bpm"] == 118
+    assert vocal_mix["structure"]["sections"][1]["lyrics"] == (
+        "Midnight neon skies"
+    )
+    assert vocal_mix["musical_profile"]["vocalProfile"] == "Breathy lead vocal"
+
+
+@pytest.mark.asyncio
+async def test_start_or_join_deduplicates_empty_exec_ref_and_gcs_cas_races(
+    stem_service_bundle,
+    test_user: UserModel,
+):
+    from src.audios.audio_stems import compute_stem_cache_key
+    from src.audios.dto.stem_audio_dto import StemJobStatusEnum
+    from src.audios.stem_job_runner import (
+        read_job_record_sync,
+        write_job_record_sync,
+    )
+
+    service, _, source_asset_repo, gcs, launcher = stem_service_bundle
+    src_uri = "gs://test-bucket/uploads/race_track.mp3"
+    cache_key = compute_stem_cache_key(src_uri)
+    source_asset_repo.get_by_id.return_value = SourceAssetModel(
+        id=91,
+        workspace_id=5,
+        user_id=test_user.id,
+        gcs_uri=src_uri,
+        original_filename="race_track.mp3",
+        mime_type=MimeTypeEnum.AUDIO_MPEG,
+        scope=AssetScopeEnum.PRIVATE,
+    )
+    req = ExtractStemsDto(
+        workspace_id=5,
+        source=AssetReferenceDto(id=91, type="source_asset"),
+    )
+
+    # 1. Recent processing job with empty execution_ref (dispatch in flight)
+    # must NOT launch a second job.
+    write_job_record_sync(
+        gcs,
+        cache_key,
+        status="processing",
+        source_gcs_uri=src_uri,
+        execution_ref="",
+    )
+    res_in_flight = await service.extract_stems(req, test_user)
+    assert res_in_flight.status == StemJobStatusEnum.PROCESSING
+    assert launcher.start_job.call_count == 0
+
+    # 2. Simultaneous race on empty cache (if_generation_match=0): clear job.json
+    # and simulate another worker winning the CAS right before our claim.
+    gcs.objects.clear()
+    gcs.generations.clear()
+    orig_blob_fn = gcs.bucket.blob.side_effect
+    injected = False
+
+    def _race_blob(name: str):
+        nonlocal injected
+        blob = orig_blob_fn(name)
+        if name.endswith("/job.json") and not injected:
+            orig_upload = blob.upload_from_string
+
+            def _raced_upload(*args, **kwargs):
+                nonlocal injected
+                if not injected and kwargs.get("if_generation_match") == 0:
+                    injected = True
+                    # Simulate Worker B winning generation 0 -> 1 first
+                    write_job_record_sync(
+                        gcs,
+                        cache_key,
+                        status="processing",
+                        source_gcs_uri=src_uri,
+                        execution_ref="local:555:winner",
+                    )
+                return orig_upload(*args, **kwargs)
+
+            blob.upload_from_string = _raced_upload
+        return blob
+
+    gcs.bucket.blob.side_effect = _race_blob
+    res_loser = await service.extract_stems(req, test_user)
+    assert res_loser.status == StemJobStatusEnum.PROCESSING
+    assert launcher.start_job.call_count == 0
+
+    # 3. Runner finishing synchronously with 'failed' before web worker writes
+    # execution_ref must NOT be overwritten back to 'processing'.
+    gcs.bucket.blob.side_effect = orig_blob_fn
+    gcs.objects.clear()
+    gcs.generations.clear()
+
+    async def _sync_failing_start_job(source_gcs_uri: str, cache_key: str):
+        write_job_record_sync(
+            gcs,
+            cache_key,
+            status="failed",
+            source_gcs_uri=source_gcs_uri,
+            error="Audio is too long",
+            error_code=422,
+        )
+        return "local:777:syncfail"
+
+    launcher.start_job = AsyncMock(side_effect=_sync_failing_start_job)
+    with pytest.raises(HTTPException) as exc_sync_fail:
+        await service.extract_stems(req, test_user)
+    assert exc_sync_fail.value.status_code == 422
+    final_rec = read_job_record_sync(gcs, cache_key)
+    assert final_rec is not None
+    assert final_rec["status"] == "failed"
+
+    # 4. If exec_state reports 'failed' but manifest.json already exists in GCS,
+    # _start_or_join_stem_job returns the completed manifest instead of relaunching.
+    from src.audios.stem_job_launcher import ExecutionState
+
+    gcs.objects.clear()
+    gcs.generations.clear()
+    write_job_record_sync(
+        gcs,
+        cache_key,
+        status="processing",
+        source_gcs_uri=src_uri,
+        execution_ref="local:888:done",
+    )
+    stems_manifest = {
+        stem_name: {"gcs_uri": f"gs://test-bucket/{stem_name}.mp3"}
+        for stem_name in UI_STEM_ORDER
+    }
+    gcs.upload_bytes_to_gcs(
+        json.dumps(
+            {
+                "schema_version": STEM_CACHE_SCHEMA_VERSION,
+                "source_gcs_uri": src_uri,
+                "duration_seconds": 3.0,
+                "stems": stems_manifest,
+            }
+        ).encode("utf-8"),
+        f"audio_stems_cache/{cache_key}/manifest.json",
+        "application/json",
+    )
+    launcher.start_job = AsyncMock(return_value="should-not-be-called")
+    launcher.get_execution_state = AsyncMock(
+        return_value=ExecutionState(state="failed", error_message="transient")
+    )
+    recovered = await service._start_or_join_stem_job(src_uri, cache_key)
+    assert recovered is not None
+    assert recovered["source_gcs_uri"] == src_uri
+    assert launcher.start_job.call_count == 0

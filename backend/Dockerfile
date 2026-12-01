@@ -47,8 +47,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 # bind mounts do not shadow the model file.
 ENV AUDIO_STEM_MODEL_PATH="/opt/creative-studio-models/htdemucs_6s_fp16weights.onnx"
 RUN mkdir -p /opt/creative-studio-models && \
-    python -c "import shutil, urllib.request; req = urllib.request.Request('https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/main/htdemucs_6s_fp16weights.onnx', headers={'User-Agent': 'google-cloud-creative-studio/1.0'}); resp = urllib.request.urlopen(req, timeout=300); out = open('/opt/creative-studio-models/htdemucs_6s_fp16weights.onnx', 'wb'); shutil.copyfileobj(resp, out); out.close(); resp.close()" && \
-    test "$(wc -c < /opt/creative-studio-models/htdemucs_6s_fp16weights.onnx)" -ge 1000000
+    python -c "import shutil, urllib.request; req = urllib.request.Request('https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/49df9b6989cf2150840ea65b0bef77a2e471b678/htdemucs_6s_fp16weights.onnx', headers={'User-Agent': 'google-cloud-creative-studio/1.0'}); resp = urllib.request.urlopen(req, timeout=300); out = open('/opt/creative-studio-models/htdemucs_6s_fp16weights.onnx', 'wb'); shutil.copyfileobj(resp, out); out.close(); resp.close()" && \
+    echo "7ce55792e2231c93fbf92de95f5fd5b3a5e6c89f7db690dfd693e8f1dce56869  /opt/creative-studio-models/htdemucs_6s_fp16weights.onnx" | sha256sum -c -
 
 # Reset the entrypoint, don't invoke `uv`
 ENTRYPOINT []
