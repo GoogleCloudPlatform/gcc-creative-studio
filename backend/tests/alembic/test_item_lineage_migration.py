@@ -18,33 +18,33 @@ application database untouched, and skips cleanly if Postgres is unavailable.
 """
 
 import asyncio
-from collections.abc import Callable, Iterator
-import concurrent.futures
+from collections.abc import Iterator
 import json
 import logging
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 from unittest.mock import patch
 
-from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 import asyncpg
 import pytest
 
-from src.config.config_service import config_service
-from src.database import get_conn_string
+from tests.postgres_harness import (
+    connect_throwaway_db,
+    drop_throwaway_db,
+    in_worker_thread,
+    recreate_throwaway_db,
+    run_alembic_downgrade,
+    run_alembic_upgrade,
+)
 
 logger = logging.getLogger(__name__)
-T = TypeVar("T")
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REVISION = "c8d4e2f1a9b0"
 DOWN_REVISION = "a9e4c2f18b07"
 THROWAWAY_DB = "creative_studio_lineage_migration_test"
-MAINTENANCE_DB = "postgres"
-CONNECT_TIMEOUT_SECONDS = 5
-DROP_THROWAWAY_SQL = f'DROP DATABASE IF EXISTS "{THROWAWAY_DB}" WITH (FORCE)'
 
 DB_ERRORS = (
     OSError,
@@ -54,54 +54,14 @@ DB_ERRORS = (
 )
 
 
-def _in_worker_thread(func: Callable[..., T], *args: Any) -> T:
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(func, *args).result()
-
-
-async def _connect(database: str) -> asyncpg.Connection:
-    return await asyncpg.connect(
-        user=config_service.DB_USER,
-        password=config_service.DB_PASS,
-        host=config_service.DB_HOST,
-        port=config_service.DB_PORT,
-        database=database,
-        timeout=CONNECT_TIMEOUT_SECONDS,
-    )
-
-
-async def _recreate_throwaway_db() -> None:
-    conn = await _connect(MAINTENANCE_DB)
-    try:
-        await conn.execute(DROP_THROWAWAY_SQL)
-        await conn.execute(f'CREATE DATABASE "{THROWAWAY_DB}"')
-    finally:
-        await conn.close()
-
-
-async def _drop_throwaway_db() -> None:
-    conn = await _connect(MAINTENANCE_DB)
-    try:
-        await conn.execute(DROP_THROWAWAY_SQL)
-    finally:
-        await conn.close()
-
-
 def _alembic_config() -> Config:
     cfg = Config()
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
     return cfg
 
 
-def _migrate(action: Callable[[Config, str], None], revision: str) -> None:
-    with patch.object(config_service, "DB_NAME", THROWAWAY_DB):
-        if not get_conn_string().endswith(f"/{THROWAWAY_DB}"):
-            raise RuntimeError("Refusing to migrate a non-throwaway database")
-        action(_alembic_config(), revision)
-
-
 async def _seed_legacy_media_items() -> dict[str, int]:
-    conn = await _connect(THROWAWAY_DB)
+    conn = await connect_throwaway_db(THROWAWAY_DB)
     try:
         user_id = await conn.fetchval(
             "INSERT INTO users (email, roles, name, picture) "
@@ -273,7 +233,7 @@ async def _inspect_upgraded(ids: dict[str, int]) -> dict[str, Any]:
         .get_revision(REVISION)
         .module.BACKFILL_ITEM_LINEAGE_SQL
     )
-    conn = await _connect(THROWAWAY_DB)
+    conn = await connect_throwaway_db(THROWAWAY_DB)
     try:
         count_before_rerun = await conn.fetchval(
             "SELECT COUNT(*) FROM item_lineage"
@@ -350,7 +310,7 @@ async def _inspect_upgraded(ids: dict[str, int]) -> dict[str, Any]:
 
 
 async def _table_exists() -> str | None:
-    conn = await _connect(THROWAWAY_DB)
+    conn = await connect_throwaway_db(THROWAWAY_DB)
     try:
         return await conn.fetchval(
             "SELECT to_regclass('public.item_lineage')::text"
@@ -360,16 +320,16 @@ async def _table_exists() -> str | None:
 
 
 def _run_scenario() -> dict[str, Any]:
-    _migrate(command.upgrade, DOWN_REVISION)
+    run_alembic_upgrade(THROWAWAY_DB, DOWN_REVISION)
     ids = asyncio.run(_seed_legacy_media_items())
 
-    _migrate(command.upgrade, REVISION)
+    run_alembic_upgrade(THROWAWAY_DB, REVISION)
     upgraded = asyncio.run(_inspect_upgraded(ids))
 
-    _migrate(command.downgrade, DOWN_REVISION)
+    run_alembic_downgrade(THROWAWAY_DB, DOWN_REVISION)
     downgraded_table = asyncio.run(_table_exists())
 
-    _migrate(command.upgrade, REVISION)
+    run_alembic_upgrade(THROWAWAY_DB, REVISION)
     reupgraded_table = asyncio.run(_table_exists())
 
     return {
@@ -380,33 +340,30 @@ def _run_scenario() -> dict[str, Any]:
     }
 
 
-def _skip_reason() -> str | None:
-    if (
-        config_service.INSTANCE_CONNECTION_NAME
-        and not config_service.USE_CLOUD_SQL_AUTH_PROXY
-    ):
-        return "Cloud SQL connector configured; needs a direct Postgres."
-    if config_service.DB_NAME == THROWAWAY_DB:
-        return "DB_NAME is the throwaway database; refusing to recreate it."
-    try:
-        _in_worker_thread(asyncio.run, _recreate_throwaway_db())
-    except DB_ERRORS as exc:
-        return f"Postgres unavailable ({type(exc).__name__})."
-    return None
-
-
 @pytest.fixture(name="scenario", scope="module")
 def fixture_scenario() -> Iterator[dict[str, Any]]:
-    reason = _skip_reason()
-    if reason:
-        pytest.skip(reason)
+    in_worker_thread(asyncio.run, recreate_throwaway_db(THROWAWAY_DB))
     try:
-        yield _in_worker_thread(_run_scenario)
+        yield in_worker_thread(_run_scenario)
     finally:
         try:
-            _in_worker_thread(asyncio.run, _drop_throwaway_db())
+            in_worker_thread(asyncio.run, drop_throwaway_db(THROWAWAY_DB))
         except DB_ERRORS as exc:
             logger.warning("Could not drop %s: %s", THROWAWAY_DB, exc)
+
+
+def test_fixture_scenario_respects_require_postgres_tests(monkeypatch):
+    async def _fail_connect(*_args, **_kwargs):
+        raise OSError("connection refused")
+
+    with patch("tests.postgres_harness.asyncpg.connect", new=_fail_connect):
+        monkeypatch.setenv("REQUIRE_POSTGRES_TESTS", "1")
+        with pytest.raises(RuntimeError, match="REQUIRE_POSTGRES_TESTS=1"):
+            next(fixture_scenario.__wrapped__())
+
+        monkeypatch.delenv("REQUIRE_POSTGRES_TESTS", raising=False)
+        with pytest.raises(pytest.skip.Exception):
+            next(fixture_scenario.__wrapped__())
 
 
 def test_item_lineage_migration_backfill_cte_and_downgrade(scenario):

@@ -360,12 +360,18 @@
                         data-testid="lineage-step-link"
                         class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-neutral-900/80 hover:bg-neutral-700 border border-gray-600/70 text-[11px] text-blue-300 hover:text-blue-200 transition-colors max-w-full"
                       >
-                        <img
-                          *ngIf="!isAudioLineageNode(node) && (node.thumbnailUrl || node.previewUrl)"
-                          [src]="node.thumbnailUrl || node.previewUrl"
-                          alt=""
-                          class="w-4 h-4 rounded-sm object-cover flex-shrink-0"
-                        />
+                        <ng-container *ngIf="!isAudioLineageNode(node)">
+                          <img
+                            *ngIf="getLineageNodeImageUrl(node) as stepImgUrl"
+                            [src]="stepImgUrl"
+                            alt=""
+                            class="w-4 h-4 rounded-sm object-cover flex-shrink-0"
+                          />
+                          <mat-icon
+                            *ngIf="!getLineageNodeImageUrl(node) && isVideoLineageNode(node)"
+                            class="!text-xs !w-3.5 !h-3.5 text-gray-300 flex-shrink-0"
+                          >videocam</mat-icon>
+                        </ng-container>
                         <mat-icon
                           *ngIf="isAudioLineageNode(node)"
                           class="!text-xs !w-3.5 !h-3.5 text-blue-300 flex-shrink-0"
@@ -542,11 +548,16 @@
                   </ng-container>
                   <ng-template #nonAudioDerivative>
                     <img
-                      *ngIf="deriv.thumbnailUrl || deriv.previewUrl"
-                      [src]="deriv.thumbnailUrl || deriv.previewUrl"
+                      *ngIf="getLineageNodeImageUrl(deriv) as derivImgUrl; else nonAudioDerivativeIcon"
+                      [src]="derivImgUrl"
                       alt="Derived Item"
                       class="w-full h-full object-cover"
                     />
+                    <ng-template #nonAudioDerivativeIcon>
+                      <mat-icon
+                        class="text-gray-300 !text-2xl !h-6 !w-6 flex items-center justify-center"
+                      >{{ isVideoLineageNode(deriv) ? 'videocam' : 'image' }}</mat-icon>
+                    </ng-template>
                     <span
                       class="absolute inset-x-0 bottom-0 bg-black/75 text-[10px] text-gray-200 text-center py-0.5 truncate px-1"
                     >{{ getDerivativeRoleBadge(deriv) }}</span>

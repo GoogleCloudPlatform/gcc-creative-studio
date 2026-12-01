@@ -375,7 +375,28 @@ export class MediaDetailComponent implements OnDestroy {
   }
 
   isAudioLineageNode(node: LineageNode | null | undefined): boolean {
-    return Boolean(node?.mimeType?.startsWith('audio/'));
+    return Boolean(node?.mimeType?.toLowerCase().startsWith('audio/'));
+  }
+
+  isVideoLineageNode(node: LineageNode | null | undefined): boolean {
+    return Boolean(node?.mimeType?.toLowerCase().startsWith('video/'));
+  }
+
+  getLineageNodeImageUrl(node: LineageNode | null | undefined): string | null {
+    if (!node || this.isAudioLineageNode(node)) {
+      return null;
+    }
+    const thumb = node.thumbnailUrl?.trim();
+    if (thumb) {
+      return thumb;
+    }
+    if (node.mimeType?.toLowerCase().startsWith('image/')) {
+      const preview = node.previewUrl?.trim();
+      if (preview) {
+        return preview;
+      }
+    }
+    return null;
   }
 
   getSourceRoleBadge(ref: any): string {

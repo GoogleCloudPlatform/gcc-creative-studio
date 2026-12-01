@@ -1284,5 +1284,119 @@ describe('MediaDetailComponent', () => {
       expect(historySection?.textContent).toContain('Acoustic guitar intro');
       expect(historySection?.textContent).toContain('Add cello solo');
     });
+
+    it('renders safe icon fallbacks instead of broken <img> tags for missing thumbnails', () => {
+      mockGalleryService.getItemLineage.and.returnValue(
+        of({
+          spine: [
+            {
+              itemType: 'media_item',
+              id: 501,
+              mediaIndex: 0,
+              mimeType: 'video/mp4',
+              prompt: 'Uploaded video without thumbnail',
+              thumbnailUrl: null,
+              previewUrl: 'https://example.com/clip.mp4',
+              deleted: false,
+            },
+            {
+              itemType: 'media_item',
+              id: 502,
+              mediaIndex: 0,
+              mimeType: 'audio/mpeg',
+              role: 'audio_iteration_source',
+              prompt: 'Audio with stray thumb',
+              thumbnailUrl: 'https://example.com/should-not-render.png',
+              previewUrl: 'https://example.com/track.mp3',
+              deleted: false,
+            },
+            {
+              itemType: 'media_item',
+              id: 503,
+              mediaIndex: 0,
+              mimeType: 'image/png',
+              role: 'image_edit_source',
+              prompt: 'Current image',
+              deleted: false,
+            },
+          ],
+          derivatives: [
+            {
+              itemType: 'media_item',
+              id: 601,
+              mediaIndex: 0,
+              mimeType: 'video/mp4',
+              role: 'start_frame',
+              thumbnailUrl: null,
+              previewUrl: 'https://example.com/derived.mp4',
+              deleted: false,
+            },
+            {
+              itemType: 'source_asset',
+              id: 602,
+              mediaIndex: 0,
+              mimeType: null,
+              role: 'crop_source',
+              thumbnailUrl: null,
+              previewUrl: 'https://example.com/unknown-blob',
+              deleted: false,
+            },
+            {
+              itemType: 'media_item',
+              id: 603,
+              mediaIndex: 0,
+              mimeType: 'image/png',
+              role: 'upscale_source',
+              thumbnailUrl: null,
+              previewUrl: 'https://example.com/upscaled.png',
+              deleted: false,
+            },
+            {
+              itemType: 'media_item',
+              id: 604,
+              mediaIndex: 0,
+              mimeType: 'audio/wav',
+              role: 'audio_iteration_source',
+              thumbnailUrl: 'https://example.com/ignore-audio-thumb.png',
+              previewUrl: 'https://example.com/derived.wav',
+              deleted: false,
+            },
+          ],
+        }),
+      );
+
+      const host = loadLineageItem({id: 503, mimeType: 'image/png'});
+      const stepLinks = host.querySelectorAll(
+        '[data-testid="lineage-step-link"]',
+      );
+      expect(stepLinks.length).toBe(2);
+      // Audio spine link (index 0 in descending order after Current) renders graphic_eq only
+      expect(stepLinks[0].querySelector('img')).toBeNull();
+      expect(stepLinks[0].textContent).toContain('graphic_eq');
+      // Video spine link without thumbnail renders videocam icon and zero <img>
+      expect(stepLinks[1].querySelector('img')).toBeNull();
+      expect(stepLinks[1].textContent).toContain('videocam');
+
+      const derivedTiles = host.querySelectorAll(
+        '[data-testid="derived-item-tile"]',
+      );
+      expect(derivedTiles.length).toBe(4);
+      // Video derivative without thumbnail -> videocam icon, no <img>
+      expect(derivedTiles[0].querySelector('img')).toBeNull();
+      expect(derivedTiles[0].textContent).toContain('videocam');
+      expect(derivedTiles[0].textContent).toContain('Start Frame');
+      // Null-mimeType derivative without thumbnail -> image icon, no <img>
+      expect(derivedTiles[1].querySelector('img')).toBeNull();
+      expect(derivedTiles[1].textContent).toContain('image');
+      // Image derivative with previewUrl fallback -> renders <img>
+      const imgEl = derivedTiles[2].querySelector('img') as HTMLImageElement;
+      expect(imgEl).not.toBeNull();
+      expect(imgEl.getAttribute('src')).toBe(
+        'https://example.com/upscaled.png',
+      );
+      // Audio derivative with thumbnailUrl -> graphic_eq icon only, no <img>
+      expect(derivedTiles[3].querySelector('img')).toBeNull();
+      expect(derivedTiles[3].textContent).toContain('graphic_eq');
+    });
   });
 });

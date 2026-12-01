@@ -182,8 +182,8 @@ class LineageService:
         item_type: LineageItemTypeEnum,
         item_id: int,
         current_user: UserModel,
-    ) -> tuple[int, MediaItem | SourceAsset]:
-        """Authorizes target access and returns ``(workspace_id, row)``."""
+    ) -> tuple[int, MediaItem | SourceAsset, bool]:
+        """Authorizes target access and returns ``(workspace_id, row, ws_readable)``."""
         is_admin = UserRoleEnum.ADMIN in (current_user.roles or [])
 
         if item_type == LineageItemTypeEnum.MEDIA_ITEM:
@@ -206,7 +206,7 @@ class LineageService:
                 workspace_id=target.workspace_id,
                 user=current_user,
             )
-            return target.workspace_id, target
+            return target.workspace_id, target, True
 
         asset_map = await self._load_source_assets_by_ids({item_id})
         target_asset = asset_map.get(item_id)
@@ -230,7 +230,35 @@ class LineageService:
                 workspace_id=target_asset.workspace_id,
                 user=current_user,
             )
-        return target_asset.workspace_id, target_asset
+            return target_asset.workspace_id, target_asset, True
+
+        target_workspace_readable = False
+        if (
+            target_asset.workspace_id is not None
+            and target_asset.workspace_id > 0
+        ):
+            try:
+                await self.workspace_auth.authorize(
+                    workspace_id=target_asset.workspace_id,
+                    user=current_user,
+                )
+                target_workspace_readable = True
+            except HTTPException:
+                target_workspace_readable = False
+
+        if (
+            target_asset.deleted_at is not None
+            and not target_workspace_readable
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Source asset not found.",
+            )
+        return (
+            target_asset.workspace_id,
+            target_asset,
+            target_workspace_readable,
+        )
 
     async def _resolve_readable_ancestor_workspaces(
         self,
@@ -240,9 +268,12 @@ class LineageService:
         ancestor_edges: Sequence[AncestorChainRow],
         media_map: dict[int, MediaItem],
         asset_map: dict[int, SourceAsset],
+        target_workspace_readable: bool = True,
     ) -> set[int]:
         """Authorizes foreign ancestor workspaces for readable parents."""
-        readable_workspace_ids: set[int] = {workspace_id}
+        readable_workspace_ids: set[int] = (
+            {workspace_id} if target_workspace_readable else set()
+        )
         foreign_workspace_ids: set[int] = set()
 
         for edge in ancestor_edges:
@@ -254,11 +285,6 @@ class LineageService:
                     row: MediaItem | SourceAsset | None = media_map.get(node_id)
                 elif node_type == LineageItemTypeEnum.SOURCE_ASSET.value:
                     row = asset_map.get(node_id)
-                    if (
-                        row is not None
-                        and _enum_str(row.scope) == AssetScopeEnum.SYSTEM.value
-                    ):
-                        continue
                 else:
                     continue
 
@@ -378,29 +404,29 @@ class LineageService:
             )
 
         # SourceAsset branch
-        in_workspace = (
-            row.workspace_id in readable_workspace_ids
-            or _enum_str(row.scope) == AssetScopeEnum.SYSTEM.value
+        ws_readable = row.workspace_id in readable_workspace_ids
+        is_system = _enum_str(row.scope) == AssetScopeEnum.SYSTEM.value
+        is_deleted = row.deleted_at is not None or (
+            not ws_readable and not is_system
         )
-        is_deleted = row.deleted_at is not None or not in_workspace
-        if is_deleted and not (is_admin and in_workspace):
+        if is_deleted and not (is_admin and ws_readable):
             redacted_prompt = (
                 (
                     edge_summary
                     or ("Uploaded source removed" if is_root else None)
                 )
-                if in_workspace
+                if ws_readable
                 else ("Uploaded source removed" if is_root else None)
             )
             return (
                 {
                     "mime_type": (
-                        _enum_str(row.mime_type) if in_workspace else None
+                        _enum_str(row.mime_type) if ws_readable else None
                     ),
                     "deleted": True,
                     "prompt": redacted_prompt,
-                    "role": edge_role if in_workspace else None,
-                    "created_at": row.created_at if in_workspace else None,
+                    "role": edge_role if ws_readable else None,
+                    "created_at": row.created_at if ws_readable else None,
                 },
                 None,
                 None,
@@ -415,10 +441,12 @@ class LineageService:
         root_label = (
             f"Uploaded: {asset_title}" if asset_title else "Uploaded asset"
         )
+        effective_summary = edge_summary if ws_readable else None
+        effective_role = edge_role if ws_readable else None
         step_prompt = (
             root_label
             if is_root
-            else _first_non_empty(edge_summary, root_label)
+            else _first_non_empty(effective_summary, root_label)
         )
 
         is_youtube = _enum_str(
@@ -439,7 +467,7 @@ class LineageService:
                     "mime_type": _enum_str(row.mime_type) or "video/mp4",
                     "title": asset_title,
                     "prompt": step_prompt,
-                    "role": edge_role,
+                    "role": effective_role,
                     "status": JobStatusEnum.COMPLETED.value,
                     "thumbnail_url": yt_thumb,
                     "preview_url": row.external_url,
@@ -462,7 +490,7 @@ class LineageService:
                 "mime_type": mime_val or None,
                 "title": asset_title,
                 "prompt": step_prompt,
-                "role": edge_role,
+                "role": effective_role,
                 "status": JobStatusEnum.COMPLETED.value,
                 "deleted": bool(row.deleted_at is not None),
                 "created_at": row.created_at,
@@ -496,10 +524,12 @@ class LineageService:
     ) -> ItemLineageResponseDto:
         """Returns the primary ancestor spine and active direct derivatives."""
         is_admin = UserRoleEnum.ADMIN in (current_user.roles or [])
-        workspace_id, target_row = await self._authorize_and_resolve_target(
-            item_type=item_type,
-            item_id=item_id,
-            current_user=current_user,
+        workspace_id, target_row, target_workspace_readable = (
+            await self._authorize_and_resolve_target(
+                item_type=item_type,
+                item_id=item_id,
+                current_user=current_user,
+            )
         )
 
         ancestor_edges: list[AncestorChainRow] = (
@@ -516,6 +546,8 @@ class LineageService:
                 parent_type=item_type,
                 parent_id=item_id,
             )
+            if target_workspace_readable
+            else []
         )
 
         media_ids_to_load: set[int] = set()
@@ -562,6 +594,7 @@ class LineageService:
                 ancestor_edges=ancestor_edges,
                 media_map=media_map,
                 asset_map=asset_map,
+                target_workspace_readable=target_workspace_readable,
             )
         )
 

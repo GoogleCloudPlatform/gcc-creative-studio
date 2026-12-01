@@ -643,3 +643,332 @@ async def test_postgres_soft_delete_events_admin_and_tombstones(
             )
     finally:
         await engine.dispose()
+
+
+async def _run_system_asset_workspace_auth_scenario() -> None:
+    engine, session_factory = make_nullpool_session_factory(THROWAWAY_DB)
+    try:
+        async with session_factory() as session:
+            owner = make_user(email="sys-owner@example.com")
+            viewer = make_user(email="sys-viewer@example.com")
+            outsider = make_user(email="sys-outsider@example.com")
+            admin = make_user(
+                email="sys-admin@example.com",
+                roles=[UserRoleEnum.USER.value, UserRoleEnum.ADMIN.value],
+            )
+            session.add_all([owner, viewer, outsider, admin])
+            await session.flush()
+
+            private_ws = make_workspace(
+                owner_id=owner.id,
+                name="Private Team WS",
+                scope=WorkspaceScopeEnum.PRIVATE,
+            )
+            personal_ws = make_workspace(
+                owner_id=owner.id,
+                name="Owner Personal WS",
+                scope=WorkspaceScopeEnum.PERSONAL,
+            )
+            public_ws = make_workspace(
+                owner_id=owner.id,
+                name="Public Shared WS",
+                scope=WorkspaceScopeEnum.PUBLIC,
+            )
+            session.add_all([private_ws, personal_ws, public_ws])
+            await session.flush()
+
+            session.add_all(
+                [
+                    make_workspace_member(
+                        workspace_id=private_ws.id,
+                        user_id=owner.id,
+                        role=WorkspaceRoleEnum.OWNER,
+                    ),
+                    make_workspace_member(
+                        workspace_id=private_ws.id,
+                        user_id=viewer.id,
+                        role=WorkspaceRoleEnum.VIEWER,
+                    ),
+                    make_workspace_member(
+                        workspace_id=personal_ws.id,
+                        user_id=owner.id,
+                        role=WorkspaceRoleEnum.OWNER,
+                    ),
+                ]
+            )
+            await session.flush()
+
+            # 1. SYSTEM asset placed inside PRIVATE workspace
+            priv_root = make_media_item(
+                workspace_id=private_ws.id,
+                user_id=owner.id,
+                user_email=owner.email,
+                mime_type=MimeTypeEnum.IMAGE_PNG,
+                model=GenerationModelEnum.GEMINI_2_5_FLASH_IMAGE,
+                prompt="Confidential team root",
+            )
+            priv_root.gcs_uris = ["gs://bucket/priv_root.png"]
+            priv_sys = make_source_asset(
+                workspace_id=private_ws.id,
+                user_id=owner.id,
+                gcs_uri="gs://bucket/priv_sys_garment.png",
+                original_filename="priv_sys_garment.png",
+                mime_type=MimeTypeEnum.IMAGE_PNG,
+                scope=AssetScopeEnum.SYSTEM,
+            )
+            priv_deriv = make_media_item(
+                workspace_id=private_ws.id,
+                user_id=owner.id,
+                user_email=owner.email,
+                mime_type=MimeTypeEnum.IMAGE_PNG,
+                model=GenerationModelEnum.GEMINI_2_5_FLASH_IMAGE,
+                prompt="Confidential team VTO output",
+            )
+            priv_deriv.gcs_uris = ["gs://bucket/priv_deriv.png"]
+
+            # 2. SYSTEM assets (active + soft-deleted) inside owner's PERSONAL workspace
+            deleted_ts = datetime.datetime.now(datetime.UTC)
+            pers_deleted_sys = make_source_asset(
+                workspace_id=personal_ws.id,
+                user_id=owner.id,
+                gcs_uri="gs://bucket/pers_deleted_sys.png",
+                original_filename="pers_deleted_sys.png",
+                mime_type=MimeTypeEnum.IMAGE_PNG,
+                scope=AssetScopeEnum.SYSTEM,
+            )
+            pers_deleted_sys.deleted_at = deleted_ts
+            pers_active_sys = make_source_asset(
+                workspace_id=personal_ws.id,
+                user_id=owner.id,
+                gcs_uri="gs://bucket/pers_active_sys.png",
+                original_filename="pers_active_sys.png",
+                mime_type=MimeTypeEnum.IMAGE_PNG,
+                scope=AssetScopeEnum.SYSTEM,
+            )
+            pers_deriv = make_media_item(
+                workspace_id=personal_ws.id,
+                user_id=owner.id,
+                user_email=owner.email,
+                mime_type=MimeTypeEnum.IMAGE_PNG,
+                model=GenerationModelEnum.GEMINI_2_5_FLASH_IMAGE,
+                prompt="Owner personal secret derivative",
+            )
+            pers_deriv.gcs_uris = ["gs://bucket/pers_deriv.png"]
+
+            # 3. SYSTEM asset inside PUBLIC workspace
+            pub_root = make_media_item(
+                workspace_id=public_ws.id,
+                user_id=owner.id,
+                user_email=owner.email,
+                mime_type=MimeTypeEnum.IMAGE_PNG,
+                model=GenerationModelEnum.GEMINI_2_5_FLASH_IMAGE,
+                prompt="Public template origin",
+            )
+            pub_root.gcs_uris = ["gs://bucket/pub_root.png"]
+            pub_sys = make_source_asset(
+                workspace_id=public_ws.id,
+                user_id=owner.id,
+                gcs_uri="gs://bucket/pub_sys.png",
+                original_filename="pub_sys.png",
+                mime_type=MimeTypeEnum.IMAGE_PNG,
+                scope=AssetScopeEnum.SYSTEM,
+            )
+            pub_deriv = make_media_item(
+                workspace_id=public_ws.id,
+                user_id=owner.id,
+                user_email=owner.email,
+                mime_type=MimeTypeEnum.IMAGE_PNG,
+                model=GenerationModelEnum.GEMINI_2_5_FLASH_IMAGE,
+                prompt="Public template derivative",
+            )
+            pub_deriv.gcs_uris = ["gs://bucket/pub_deriv.png"]
+            session.add_all(
+                [
+                    priv_root,
+                    priv_sys,
+                    priv_deriv,
+                    pers_deleted_sys,
+                    pers_active_sys,
+                    pers_deriv,
+                    pub_root,
+                    pub_sys,
+                    pub_deriv,
+                ]
+            )
+            await session.flush()
+
+            repo = LineageRepository(session)
+            await repo.replace_child_edges(
+                workspace_id=private_ws.id,
+                child_type=LineageItemTypeEnum.SOURCE_ASSET,
+                child_id=priv_sys.id,
+                edges=[
+                    LineageEdgeSpec(
+                        parent_type=LineageItemTypeEnum.MEDIA_ITEM,
+                        parent_id=priv_root.id,
+                        parent_index=0,
+                        role=LineageRoleEnum.CROP_SOURCE.value,
+                        is_primary_parent=True,
+                        action_summary="Private team crop",
+                    )
+                ],
+            )
+            await repo.replace_child_edges(
+                workspace_id=private_ws.id,
+                child_type=LineageItemTypeEnum.MEDIA_ITEM,
+                child_id=priv_deriv.id,
+                edges=[
+                    LineageEdgeSpec(
+                        parent_type=LineageItemTypeEnum.SOURCE_ASSET,
+                        parent_id=priv_sys.id,
+                        parent_index=0,
+                        role=LineageRoleEnum.VTO_TOP.value,
+                        is_primary_parent=False,
+                        action_summary="Private VTO",
+                    )
+                ],
+            )
+            await repo.replace_child_edges(
+                workspace_id=personal_ws.id,
+                child_type=LineageItemTypeEnum.SOURCE_ASSET,
+                child_id=pers_active_sys.id,
+                edges=[
+                    LineageEdgeSpec(
+                        parent_type=LineageItemTypeEnum.SOURCE_ASSET,
+                        parent_id=pers_deleted_sys.id,
+                        parent_index=0,
+                        role=LineageRoleEnum.CROP_SOURCE.value,
+                        is_primary_parent=True,
+                        action_summary="Personal crop summary",
+                    )
+                ],
+            )
+            await repo.replace_child_edges(
+                workspace_id=personal_ws.id,
+                child_type=LineageItemTypeEnum.MEDIA_ITEM,
+                child_id=pers_deriv.id,
+                edges=[
+                    LineageEdgeSpec(
+                        parent_type=LineageItemTypeEnum.SOURCE_ASSET,
+                        parent_id=pers_active_sys.id,
+                        parent_index=0,
+                        role=LineageRoleEnum.VTO_TOP.value,
+                        is_primary_parent=False,
+                        action_summary="Personal VTO",
+                    )
+                ],
+            )
+            await repo.replace_child_edges(
+                workspace_id=public_ws.id,
+                child_type=LineageItemTypeEnum.SOURCE_ASSET,
+                child_id=pub_sys.id,
+                edges=[
+                    LineageEdgeSpec(
+                        parent_type=LineageItemTypeEnum.MEDIA_ITEM,
+                        parent_id=pub_root.id,
+                        parent_index=0,
+                        role=LineageRoleEnum.CROP_SOURCE.value,
+                        is_primary_parent=True,
+                        action_summary="Public crop",
+                    )
+                ],
+            )
+            await repo.replace_child_edges(
+                workspace_id=public_ws.id,
+                child_type=LineageItemTypeEnum.MEDIA_ITEM,
+                child_id=pub_deriv.id,
+                edges=[
+                    LineageEdgeSpec(
+                        parent_type=LineageItemTypeEnum.SOURCE_ASSET,
+                        parent_id=pub_sys.id,
+                        parent_index=0,
+                        role=LineageRoleEnum.VTO_TOP.value,
+                        is_primary_parent=False,
+                        action_summary="Public VTO",
+                    )
+                ],
+            )
+
+            svc = _make_lineage_service(session)
+
+            # A. Outsider reading SYSTEM asset in PRIVATE ws: target readable,
+            # private ancestor redacted, private leaf summary stripped, derivatives empty.
+            outsider_resp = await svc.get_item_lineage(
+                item_type=LineageItemTypeEnum.SOURCE_ASSET,
+                item_id=priv_sys.id,
+                current_user=_to_user_model(outsider),
+            )
+            assert len(outsider_resp.spine) == 2
+            assert outsider_resp.spine[0].deleted is True
+            assert outsider_resp.spine[0].prompt == "Original source removed"
+            assert outsider_resp.spine[0].thumbnail_url is None
+            assert outsider_resp.spine[1].deleted is False
+            assert (
+                outsider_resp.spine[1].prompt
+                == f"Uploaded: {priv_sys.titles[0]}"
+            )
+            assert outsider_resp.spine[1].role is None
+            assert outsider_resp.derivatives == []
+
+            # B. PRIVATE VIEWER and global ADMIN keep full read access on PRIVATE ws.
+            for authorized_user in (viewer, admin):
+                auth_resp = await svc.get_item_lineage(
+                    item_type=LineageItemTypeEnum.SOURCE_ASSET,
+                    item_id=priv_sys.id,
+                    current_user=_to_user_model(authorized_user),
+                )
+                assert auth_resp.spine[0].deleted is False
+                assert auth_resp.spine[0].prompt == "Confidential team root"
+                assert len(auth_resp.derivatives) == 1
+                assert auth_resp.derivatives[0].id == priv_deriv.id
+
+            # C. Global ADMIN reading active SYSTEM asset in owner's PERSONAL ws:
+            # soft-deleted SYSTEM ancestor redacts (no signed URLs) and derivatives stay empty.
+            admin_pers_resp = await svc.get_item_lineage(
+                item_type=LineageItemTypeEnum.SOURCE_ASSET,
+                item_id=pers_active_sys.id,
+                current_user=_to_user_model(admin),
+            )
+            assert len(admin_pers_resp.spine) == 2
+            assert admin_pers_resp.spine[0].deleted is True
+            assert admin_pers_resp.spine[0].prompt == "Uploaded source removed"
+            assert admin_pers_resp.spine[0].thumbnail_url is None
+            assert admin_pers_resp.spine[0].preview_url is None
+            assert admin_pers_resp.spine[0].mime_type is None
+            assert admin_pers_resp.spine[1].deleted is False
+            assert (
+                admin_pers_resp.spine[1].prompt
+                == f"Uploaded: {pers_active_sys.titles[0]}"
+            )
+            assert admin_pers_resp.spine[1].role is None
+            assert admin_pers_resp.derivatives == []
+
+            # D. Global ADMIN reading soft-deleted SYSTEM target in owner's PERSONAL ws -> 404.
+            with pytest.raises(HTTPException) as exc_info:
+                await svc.get_item_lineage(
+                    item_type=LineageItemTypeEnum.SOURCE_ASSET,
+                    item_id=pers_deleted_sys.id,
+                    current_user=_to_user_model(admin),
+                )
+            assert exc_info.value.status_code == 404
+
+            # E. Regular user reading SYSTEM asset in PUBLIC ws sees ancestors + derivatives.
+            pub_resp = await svc.get_item_lineage(
+                item_type=LineageItemTypeEnum.SOURCE_ASSET,
+                item_id=pub_sys.id,
+                current_user=_to_user_model(outsider),
+            )
+            assert pub_resp.spine[0].deleted is False
+            assert pub_resp.spine[0].prompt == "Public template origin"
+            assert pub_resp.spine[1].role == LineageRoleEnum.CROP_SOURCE.value
+            assert len(pub_resp.derivatives) == 1
+            assert pub_resp.derivatives[0].id == pub_deriv.id
+    finally:
+        await engine.dispose()
+
+
+def test_system_source_asset_workspace_authorization_and_redaction(
+    pg_db,
+):
+    del pg_db
+    in_worker_thread(asyncio.run, _run_system_asset_workspace_auth_scenario())

@@ -401,7 +401,8 @@ async def test_get_item_lineage_tombstones_youtube_and_system_asset_auth():
     iam_signer.generate_presigned_url.side_effect = _fake_sign_gcs_uri
     db = AsyncMock()
 
-    # Target is a SYSTEM SourceAsset -> skips workspace_repo and workspace_auth
+    # Target is a SYSTEM SourceAsset -> target stays readable while workspace_auth
+    # checks whether workspace 1's ancestors/derivatives are also readable.
     sys_target = SourceAsset(
         id=99,
         workspace_id=1,
@@ -462,12 +463,13 @@ async def test_get_item_lineage_tombstones_youtube_and_system_asset_auth():
         iam_signer_credentials=iam_signer,
         db=db,
     )
+    user = _make_user(is_admin=False)
     resp = await svc.get_item_lineage(
         item_type=LineageItemTypeEnum.SOURCE_ASSET,
         item_id=99,
-        current_user=_make_user(is_admin=False),
+        current_user=user,
     )
-    workspace_auth.authorize.assert_not_called()
+    workspace_auth.authorize.assert_awaited_once_with(workspace_id=1, user=user)
 
     # Step 0: soft-deleted root -> tombstone without presigned URLs
     assert resp.spine[0].deleted is True
@@ -715,8 +717,11 @@ async def test_get_item_lineage_resolves_shared_ancestors_and_redacts_foreign():
     assert resp.spine[2].prompt is None
     assert resp.spine[2].role is None
 
-    # SYSTEM SourceAsset in ws 88 resolves without authorizing ws 88
+    # SYSTEM SourceAsset in unauthorized ws 88 stays visible, but incoming private
+    # edge summary/role from ws 88 is redacted to its own asset label
     assert resp.spine[3].deleted is False
+    assert resp.spine[3].prompt == "Uploaded: system_ref.png"
+    assert resp.spine[3].role is None
     assert (
         resp.spine[3].thumbnail_url == "https://signed.example/b/system_ref.png"
     )
@@ -728,12 +733,12 @@ async def test_get_item_lineage_resolves_shared_ancestors_and_redacts_foreign():
     # Derivatives remain strictly scoped to the target workspace
     assert resp.derivatives == []
 
-    # Distinct foreign workspaces authorized once each; ws 88 (SYSTEM) skipped
+    # Every distinct foreign workspace is authorized once each (including ws 88)
     authorized_ws_calls = [
         call.kwargs["workspace_id"]
         for call in workspace_auth.authorize.await_args_list
     ]
-    assert authorized_ws_calls == [11, 22, 99]
+    assert authorized_ws_calls == [11, 22, 88, 99]
 
 
 @pytest.mark.anyio
@@ -811,3 +816,229 @@ async def test_get_item_lineage_admin_cannot_see_unauthorized_personal_root():
     assert resp.spine[0].prompt == "Original source removed"
     assert resp.spine[0].thumbnail_url is None
     assert resp.spine[0].mime_type is None
+
+
+@pytest.mark.anyio
+async def test_get_item_lineage_system_asset_in_unauthorized_workspace_redacts():
+    lineage_repo = AsyncMock()
+    workspace_repo = AsyncMock()
+    workspace_auth = AsyncMock()
+    workspace_auth.authorize.side_effect = HTTPException(
+        status_code=403, detail="Workspace access denied"
+    )
+    iam_signer = MagicMock()
+    iam_signer.generate_presigned_url.side_effect = _fake_sign_gcs_uri
+    db = AsyncMock()
+
+    sys_target = SourceAsset(
+        id=99,
+        workspace_id=77,
+        scope=AssetScopeEnum.SYSTEM,
+        asset_type=AssetTypeEnum.GENERIC_IMAGE,
+        mime_type=MimeTypeEnum.IMAGE_PNG,
+        original_filename="public_garment.png",
+        gcs_uri="gs://b/system_garment.png",
+    )
+    private_ancestor = MediaItem(
+        id=11,
+        workspace_id=77,
+        mime_type=MimeTypeEnum.IMAGE_PNG,
+        model="gemini-2.5-flash-image",
+        original_prompt="Confidential personal root prompt",
+        gcs_uris=["gs://b/private_root.png"],
+        status=JobStatusEnum.COMPLETED,
+    )
+    private_derivative = MediaItem(
+        id=55,
+        workspace_id=77,
+        mime_type=MimeTypeEnum.IMAGE_PNG,
+        model="gemini-2.5-flash-image",
+        original_prompt="Confidential personal VTO output",
+        gcs_uris=["gs://b/private_vto.png"],
+        status=JobStatusEnum.COMPLETED,
+    )
+
+    lineage_repo.get_primary_ancestor_chain.return_value = [
+        AncestorChainRow(
+            id=1,
+            child_type="source_asset",
+            child_id=99,
+            child_index=0,
+            parent_type="media_item",
+            parent_id=11,
+            parent_index=0,
+            role="crop_source",
+            action_summary="Private crop note",
+            depth=1,
+        )
+    ]
+    lineage_repo.get_direct_derivative_edges.return_value = [
+        ItemLineage(
+            id=2,
+            workspace_id=77,
+            child_type="media_item",
+            child_id=55,
+            child_index=0,
+            parent_type="source_asset",
+            parent_id=99,
+            parent_index=0,
+            role="vto_top",
+            is_primary_parent=False,
+            action_summary="Confidential personal VTO output",
+        )
+    ]
+
+    db.execute.side_effect = [
+        _scalars_result([sys_target]),
+        _scalars_result([private_ancestor, private_derivative]),
+        _scalars_result([sys_target]),
+    ]
+
+    svc = LineageService(
+        lineage_repo=lineage_repo,
+        workspace_repo=workspace_repo,
+        workspace_auth=workspace_auth,
+        iam_signer_credentials=iam_signer,
+        db=db,
+    )
+    resp = await svc.get_item_lineage(
+        item_type=LineageItemTypeEnum.SOURCE_ASSET,
+        item_id=99,
+        current_user=_make_user(is_admin=False),
+    )
+
+    assert len(resp.spine) == 2
+    # Private ancestor in ws 77 must fail closed as a redacted tombstone
+    assert resp.spine[0].deleted is True
+    assert resp.spine[0].prompt == "Original source removed"
+    assert resp.spine[0].mime_type is None
+    assert resp.spine[0].model is None
+    assert resp.spine[0].thumbnail_url is None
+    assert resp.spine[0].preview_url is None
+    # Active SYSTEM target itself stays visible, but private incoming edge metadata is stripped
+    assert resp.spine[1].id == 99
+    assert resp.spine[1].deleted is False
+    assert resp.spine[1].prompt == "Uploaded: public_garment.png"
+    assert resp.spine[1].role is None
+    assert (
+        resp.spine[1].thumbnail_url
+        == "https://signed.example/b/system_garment.png"
+    )
+    # Derivatives in unauthorized ws 77 must be omitted entirely
+    assert resp.derivatives == []
+    workspace_auth.authorize.assert_awaited_once()
+    lineage_repo.get_direct_derivative_edges.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_get_item_lineage_system_asset_missing_workspace_404_redacts():
+    lineage_repo = AsyncMock()
+    workspace_repo = AsyncMock()
+    workspace_auth = AsyncMock()
+    workspace_auth.authorize.side_effect = HTTPException(
+        status_code=404, detail="Workspace not found"
+    )
+    iam_signer = MagicMock()
+    iam_signer.generate_presigned_url.side_effect = _fake_sign_gcs_uri
+    db = AsyncMock()
+
+    sys_target = SourceAsset(
+        id=101,
+        workspace_id=808,
+        scope=AssetScopeEnum.SYSTEM,
+        asset_type=AssetTypeEnum.GENERIC_IMAGE,
+        mime_type=MimeTypeEnum.IMAGE_PNG,
+        original_filename="orphan_system.png",
+        gcs_uri="gs://b/orphan_system.png",
+    )
+    orphan_ancestor = MediaItem(
+        id=100,
+        workspace_id=808,
+        mime_type=MimeTypeEnum.IMAGE_PNG,
+        original_prompt="Orphaned workspace prompt",
+        gcs_uris=["gs://b/orphan_parent.png"],
+        status=JobStatusEnum.COMPLETED,
+    )
+    lineage_repo.get_primary_ancestor_chain.return_value = [
+        AncestorChainRow(
+            id=1,
+            child_type="source_asset",
+            child_id=101,
+            child_index=0,
+            parent_type="media_item",
+            parent_id=100,
+            parent_index=0,
+            role="crop_source",
+            action_summary="Orphan crop",
+            depth=1,
+        )
+    ]
+    db.execute.side_effect = [
+        _scalars_result([sys_target]),
+        _scalars_result([orphan_ancestor]),
+        _scalars_result([sys_target]),
+    ]
+
+    svc = LineageService(
+        lineage_repo=lineage_repo,
+        workspace_repo=workspace_repo,
+        workspace_auth=workspace_auth,
+        iam_signer_credentials=iam_signer,
+        db=db,
+    )
+    resp = await svc.get_item_lineage(
+        item_type=LineageItemTypeEnum.SOURCE_ASSET,
+        item_id=101,
+        current_user=_make_user(is_admin=False),
+    )
+
+    assert resp.spine[0].deleted is True
+    assert resp.spine[0].prompt == "Original source removed"
+    assert resp.spine[0].thumbnail_url is None
+    assert resp.spine[1].id == 101
+    assert resp.spine[1].deleted is False
+    assert resp.spine[1].prompt == "Uploaded: orphan_system.png"
+    assert resp.spine[1].role is None
+    assert resp.derivatives == []
+    lineage_repo.get_direct_derivative_edges.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_get_item_lineage_deleted_system_asset_unreadable_ws_404_admin():
+    lineage_repo = AsyncMock()
+    workspace_repo = AsyncMock()
+    workspace_auth = AsyncMock()
+    workspace_auth.authorize.side_effect = HTTPException(
+        status_code=403, detail="Personal workspace denied"
+    )
+    iam_signer = MagicMock()
+    db = AsyncMock()
+
+    deleted_sys_target = SourceAsset(
+        id=102,
+        workspace_id=909,
+        scope=AssetScopeEnum.SYSTEM,
+        asset_type=AssetTypeEnum.GENERIC_IMAGE,
+        mime_type=MimeTypeEnum.IMAGE_PNG,
+        original_filename="deleted_personal_sys.png",
+        gcs_uri="gs://b/deleted_personal_sys.png",
+        deleted_at=datetime.datetime.now(datetime.UTC),
+    )
+    db.execute.return_value = _scalars_result([deleted_sys_target])
+
+    svc = LineageService(
+        lineage_repo=lineage_repo,
+        workspace_repo=workspace_repo,
+        workspace_auth=workspace_auth,
+        iam_signer_credentials=iam_signer,
+        db=db,
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        await svc.get_item_lineage(
+            item_type=LineageItemTypeEnum.SOURCE_ASSET,
+            item_id=102,
+            current_user=_make_user(is_admin=True),
+        )
+    assert exc_info.value.status_code == 404
+    lineage_repo.get_primary_ancestor_chain.assert_not_awaited()
+    lineage_repo.get_direct_derivative_edges.assert_not_awaited()
