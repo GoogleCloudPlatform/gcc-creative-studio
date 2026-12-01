@@ -14,6 +14,8 @@
 
 
 import asyncio
+import base64
+import binascii
 import io
 import logging
 import os
@@ -50,7 +52,7 @@ from src.common.schema.media_item_model import (
     SourceAssetLink,
     SourceMediaItemLink,
 )
-from src.common.storage_service import GcsService
+from src.common.storage_service import GcsService, parse_gcs_uri_for_bucket
 from src.config.config_service import config_service
 from src.database import WorkerDatabase
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
@@ -2216,31 +2218,39 @@ class ImagenService:
                 else request_dto.mime_type
             )
 
-            if request_dto.user_image.startswith(
-                "gs://"
-            ) or request_dto.user_image.startswith("http"):
+            user_image = request_dto.user_image.strip()
+            if user_image.lower().startswith("gs://"):
+                if (
+                    parse_gcs_uri_for_bucket(
+                        user_image, self.gcs_service.bucket_name
+                    )
+                    is None
+                ):
+                    raise ValueError("Invalid or disallowed GCS URI.")
                 image_for_api = types.Image(
-                    gcs_uri=request_dto.user_image,
+                    gcs_uri=user_image,
                     mime_type=mime_type_str,
                 )
-                if request_dto.user_image.startswith("gs://"):
-                    orig_bytes = self.gcs_service.download_bytes_from_gcs(
-                        request_dto.user_image,
-                    )
+                orig_bytes = self.gcs_service.download_bytes_from_gcs(
+                    user_image,
+                )
+            elif user_image.lower().startswith(("http://", "https://")):
+                image_for_api = types.Image(
+                    gcs_uri=user_image,
+                    mime_type=mime_type_str,
+                )
             else:
-                import base64
-
                 try:
-                    orig_bytes = base64.b64decode(request_dto.user_image)
-                    image_for_api = types.Image(
-                        image_bytes=orig_bytes,
-                        mime_type=mime_type_str,
-                    )
-                except Exception:
-                    image_for_api = types.Image(
-                        gcs_uri=request_dto.user_image,
-                        mime_type=mime_type_str,
-                    )
+                    orig_bytes = base64.b64decode(user_image, validate=True)
+                except (binascii.Error, ValueError) as decode_err:
+                    raise ValueError(
+                        "Invalid user_image: expected a valid GCS URI or "
+                        "base64-encoded image."
+                    ) from decode_err
+                image_for_api = types.Image(
+                    image_bytes=orig_bytes,
+                    mime_type=mime_type_str,
+                )
 
             # Determine original dimensions
             orig_w, orig_h = None, None
