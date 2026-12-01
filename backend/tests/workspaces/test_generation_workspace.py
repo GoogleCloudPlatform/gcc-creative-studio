@@ -13,6 +13,7 @@
 # limitations under the License.
 """Tests for private-first generation workspace and input-reference guards."""
 
+import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,8 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.source_assets.schema.source_asset_model import AssetScopeEnum
 from src.users.user_model import UserModel, UserRoleEnum
 from src.workspaces.generation_workspace import (
+    WorkerReferenceAuthorizer,
+    belongs_to_workspace,
     ensure_can_reference_inputs,
     ensure_folder_in_workspace,
+    get_active_media_item,
+    is_asset_deleted,
     resolve_generation_context,
 )
 from src.workspaces.schema.workspace_model import (
@@ -257,3 +262,121 @@ async def test_ensure_can_reference_inputs_enforces_workspace_and_system_rules()
         with pytest.raises(HTTPException) as exc:
             await ensure_can_reference_inputs(db, user, media_item_ids=[9])
         assert exc.value.status_code == 403
+
+        # Unattached non-SYSTEM row with workspace_id=None fails closed with 403.
+        null_ws_res = MagicMock()
+        null_ws_res.all.return_value = [(None, AssetScopeEnum.PRIVATE.value)]
+        db.execute = AsyncMock(return_value=null_ws_res)
+        with pytest.raises(HTTPException) as exc_null:
+            await ensure_can_reference_inputs(db, user, source_asset_ids=[11])
+        assert exc_null.value.status_code == 403
+
+
+def test_is_asset_deleted_and_belongs_to_workspace():
+    deleted = SimpleNamespace(
+        deleted_at=datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc)
+    )
+    assert is_asset_deleted(deleted) is True
+    assert is_asset_deleted(SimpleNamespace(deleted_at=None)) is False
+    assert is_asset_deleted(SimpleNamespace()) is False
+
+    assert belongs_to_workspace(SimpleNamespace(workspace_id=True), 1) is False
+    assert belongs_to_workspace(SimpleNamespace(workspace_id=10), 10) is True
+    assert (
+        belongs_to_workspace(
+            SimpleNamespace(workspace_id=99, scope=AssetScopeEnum.SYSTEM),
+            10,
+            allow_system_scope=True,
+        )
+        is True
+    )
+    assert (
+        belongs_to_workspace(
+            SimpleNamespace(workspace_id=99, scope=AssetScopeEnum.SYSTEM),
+            10,
+            allow_system_scope=False,
+        )
+        is False
+    )
+
+
+@pytest.mark.anyio
+async def test_get_active_media_item_filters_soft_deleted():
+    active = SimpleNamespace(id=1, deleted_at=None)
+    deleted = SimpleNamespace(
+        id=2,
+        deleted_at=datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc),
+    )
+    repo = AsyncMock()
+    repo.get_by_id = AsyncMock(side_effect=[active, deleted, None])
+
+    assert await get_active_media_item(repo, 1) is active
+    assert await get_active_media_item(repo, 2) is None
+    assert await get_active_media_item(repo, 3) is None
+
+
+@pytest.mark.anyio
+async def test_worker_reference_authorizer_caches_user_and_workspace_checks():
+    db = AsyncMock(spec=AsyncSession)
+    user = _user(7)
+    ws_auth_cls = MagicMock()
+    ws_auth_cls.return_value.authorize = AsyncMock(return_value=None)
+    user_repo_cls = MagicMock()
+    user_repo_cls.return_value.get_by_email = AsyncMock(return_value=user)
+
+    authorizer = WorkerReferenceAuthorizer(
+        db,
+        10,
+        context_workspace_id=20,
+        user_email=user.email,
+        workspace_auth_cls=ws_auth_cls,
+        workspace_repo_cls=MagicMock(),
+        user_repo_cls=user_repo_cls,
+    )
+
+    # Output workspace, context workspace, and SYSTEM scope skip auth RPCs.
+    assert await authorizer.is_allowed(SimpleNamespace(workspace_id=10)) is True
+    assert await authorizer.is_allowed(SimpleNamespace(workspace_id=20)) is True
+    assert (
+        await authorizer.is_allowed(
+            SimpleNamespace(workspace_id=99, scope=AssetScopeEnum.SYSTEM),
+            allow_system_scope=True,
+        )
+        is True
+    )
+    ws_auth_cls.return_value.authorize.assert_not_awaited()
+
+    # Third shared workspace resolves user once and caches authorized ws ID.
+    assert await authorizer.is_allowed(SimpleNamespace(workspace_id=30)) is True
+    assert await authorizer.is_allowed(SimpleNamespace(workspace_id=30)) is True
+    user_repo_cls.return_value.get_by_email.assert_awaited_once_with(user.email)
+    ws_auth_cls.return_value.authorize.assert_awaited_once_with(30, user)
+
+    # Non-int / bool workspace_id fails closed.
+    assert (
+        await authorizer.is_allowed(SimpleNamespace(workspace_id=True)) is False
+    )
+    assert (
+        await authorizer.is_allowed(SimpleNamespace(workspace_id=None)) is False
+    )
+
+    # Unauthorized workspace returns False and missing user fails closed.
+    ws_auth_cls.return_value.authorize = AsyncMock(
+        side_effect=HTTPException(403, detail="Denied")
+    )
+    assert (
+        await authorizer.is_allowed(SimpleNamespace(workspace_id=40)) is False
+    )
+
+    anon_authorizer = WorkerReferenceAuthorizer(
+        db,
+        10,
+        user_email=None,
+        workspace_auth_cls=ws_auth_cls,
+        workspace_repo_cls=MagicMock(),
+        user_repo_cls=user_repo_cls,
+    )
+    assert (
+        await anon_authorizer.is_allowed(SimpleNamespace(workspace_id=50))
+        is False
+    )

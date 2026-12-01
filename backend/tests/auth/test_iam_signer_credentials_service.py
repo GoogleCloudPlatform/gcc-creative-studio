@@ -28,6 +28,7 @@ from src.auth.iam_signer_credentials_service import (
     clear_signer_cache,
     shutdown_signing_executor,
 )
+from src.config.config_service import config_service
 
 
 @pytest.fixture(autouse=True)
@@ -36,11 +37,13 @@ def _reset_signer_state(monkeypatch):
     monkeypatch.setenv(
         "SIGNING_SA_EMAIL", "signer@example.iam.gserviceaccount.com"
     )
+    monkeypatch.setattr(config_service, "GENMEDIA_BUCKET", "bucket")
     yield
     clear_signer_cache()
 
 
-def test_lazy_client_init_and_singleton_reuse():
+def test_lazy_client_init_and_singleton_reuse(monkeypatch):
+    monkeypatch.setattr(config_service, "GENMEDIA_BUCKET", "my-bucket")
     with (
         patch.object(
             signer_mod.iam_credentials_v1, "IAMCredentialsClient"
@@ -184,7 +187,8 @@ def test_lru_cache_eviction(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_generate_presigned_url_async_dedup_and_fast_path():
+async def test_generate_presigned_url_async_dedup_and_fast_path(monkeypatch):
+    monkeypatch.setattr(config_service, "GENMEDIA_BUCKET", "b")
     signer = IamSignerCredentials()
     call_count = 0
     call_lock = threading.Lock()
@@ -230,7 +234,8 @@ async def test_generate_presigned_url_async_dedup_and_fast_path():
 
 
 @pytest.mark.anyio
-async def test_generate_presigned_url_async_cancellation_isolated():
+async def test_generate_presigned_url_async_cancellation_isolated(monkeypatch):
+    monkeypatch.setattr(config_service, "GENMEDIA_BUCKET", "b")
     signer = IamSignerCredentials()
     started = threading.Event()
     release = threading.Event()
@@ -319,7 +324,8 @@ def test_generate_v4_upload_signed_url_uses_shared_storage_client():
 
 
 @pytest.mark.anyio
-async def test_signing_executor_lazy_init_and_shutdown():
+async def test_signing_executor_lazy_init_and_shutdown(monkeypatch):
+    monkeypatch.setattr(config_service, "GENMEDIA_BUCKET", "b")
     shutdown_signing_executor()
     assert signer_mod._signing_executor is None
 
@@ -337,3 +343,90 @@ async def test_signing_executor_lazy_init_and_shutdown():
         assert signer_mod._signing_executor is not None
     shutdown_signing_executor()
     assert signer_mod._signing_executor is None
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "gs://other-bucket/secret.png",
+        "gs://bucket-evil/secret.png",
+        "gs://bucket/",
+        "gs://bucket",
+        "gs:///secret.png",
+    ],
+)
+def test_generate_presigned_url_rejects_disallowed_or_malformed_bucket(uri):
+    signer = IamSignerCredentials()
+    with patch.object(signer_mod.storage, "Client") as storage_cls:
+        url = signer.generate_presigned_url(uri)
+
+    assert url == ""
+    storage_cls.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "gs://other-bucket/secret.png",
+        "gs://bucket-evil/secret.png",
+        "gs://bucket/",
+        "gs://bucket",
+        "gs:///secret.png",
+    ],
+)
+async def test_generate_presigned_url_async_rejects_disallowed_bucket(uri):
+    signer = IamSignerCredentials()
+    with patch.object(signer_mod.storage, "Client") as storage_cls:
+        url = await signer.generate_presigned_url_async(uri)
+
+    assert url == ""
+    storage_cls.assert_not_called()
+
+
+def test_generate_presigned_url_ignores_poisoned_cache_for_foreign_bucket():
+    foreign_uri = "gs://other-bucket/secret.png"
+    IamSignerCredentials._url_cache[
+        (foreign_uri, DEFAULT_PRESIGNED_EXPIRATION_HOURS, "GET")
+    ] = (
+        "https://signed.example/cached-leak",
+        datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=1),
+    )
+
+    signer = IamSignerCredentials()
+    with patch.object(signer_mod.storage, "Client") as storage_cls:
+        url = signer.generate_presigned_url(foreign_uri)
+
+    assert url == ""
+    storage_cls.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_generate_presigned_url_async_ignores_poisoned_cache():
+    foreign_uri = "gs://other-bucket/secret.png"
+    IamSignerCredentials._url_cache[
+        (foreign_uri, DEFAULT_PRESIGNED_EXPIRATION_HOURS, "GET")
+    ] = (
+        "https://signed.example/cached-leak",
+        datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=1),
+    )
+
+    signer = IamSignerCredentials()
+    with patch.object(signer_mod.storage, "Client") as storage_cls:
+        url = await signer.generate_presigned_url_async(foreign_uri)
+
+    assert url == ""
+    storage_cls.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_rejects_foreign_bucket_when_signing_email_unset(monkeypatch):
+    monkeypatch.setenv("SIGNING_SA_EMAIL", "")
+    signer = IamSignerCredentials()
+    with patch.object(signer_mod.storage, "Client") as storage_cls:
+        assert signer.generate_presigned_url("gs://other-bucket/a.png") == ""
+        assert (
+            await signer.generate_presigned_url_async("gs://other-bucket/a.png")
+            == ""
+        )
+    storage_cls.assert_not_called()

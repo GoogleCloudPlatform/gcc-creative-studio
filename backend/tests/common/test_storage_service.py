@@ -19,7 +19,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from google.api_core import exceptions
 
-from src.common.storage_service import GcsService
+from src.common.storage_service import GcsService, parse_gcs_uri_for_bucket
 
 
 @pytest.fixture(name="gcs_service")
@@ -65,15 +65,37 @@ def test_download_bytes_from_gcs_success(gcs_service):
     mock_bucket.blob.return_value = mock_blob
     gcs_service.client.bucket.return_value = mock_bucket
 
-    res = gcs_service.download_bytes_from_gcs("gs://another-bucket/file.txt")
+    res = gcs_service.download_bytes_from_gcs("gs://test-bucket/file.txt")
 
     assert res == b"somebytes"
+    gcs_service.client.bucket.assert_called_with("test-bucket")
     mock_bucket.blob.assert_called_once_with("file.txt")
 
 
 def test_download_bytes_from_gcs_invalid_uri(gcs_service):
     res = gcs_service.download_bytes_from_gcs("http://example.com")
     assert res is None
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "gs://another-bucket/file.txt",
+        "gs://test-bucket-other/file.txt",
+        "gs://test-bucket/",
+        "gs://test-bucket",
+        "gs:///file.txt",
+    ],
+)
+def test_download_bytes_from_gcs_rejects_disallowed_or_malformed_uri(
+    gcs_service, uri
+):
+    gcs_service.client.bucket.reset_mock()
+
+    res = gcs_service.download_bytes_from_gcs(uri)
+
+    assert res is None
+    gcs_service.client.bucket.assert_not_called()
 
 
 def test_download_bytes_from_gcs_not_found(gcs_service):
@@ -84,8 +106,56 @@ def test_download_bytes_from_gcs_not_found(gcs_service):
     mock_bucket.blob.return_value = mock_blob
     gcs_service.client.bucket.return_value = mock_bucket
 
-    res = gcs_service.download_bytes_from_gcs("gs://bucket/file.txt")
+    res = gcs_service.download_bytes_from_gcs("gs://test-bucket/file.txt")
     assert res is None
+
+
+def test_download_stream_from_gcs_success(gcs_service):
+    mock_file = MagicMock()
+    mock_file.read.side_effect = [b"chunk1", b"chunk2", b""]
+    mock_blob = MagicMock()
+    mock_blob.open.return_value.__enter__.return_value = mock_file
+
+    mock_bucket = MagicMock()
+    mock_bucket.blob.return_value = mock_blob
+    gcs_service.client.bucket.return_value = mock_bucket
+
+    chunks = list(
+        gcs_service.download_stream_from_gcs("gs://test-bucket/video.mp4")
+    )
+
+    assert chunks == [b"chunk1", b"chunk2"]
+    gcs_service.client.bucket.assert_called_with("test-bucket")
+    mock_bucket.blob.assert_called_once_with("video.mp4")
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "http://example.com/video.mp4",
+        "gs://another-bucket/video.mp4",
+        "gs://test-bucket-other/video.mp4",
+        "gs://test-bucket/",
+        "gs://test-bucket",
+        "gs:///video.mp4",
+    ],
+)
+def test_download_stream_from_gcs_rejects_disallowed_or_malformed_uri(
+    gcs_service, uri
+):
+    gcs_service.client.bucket.reset_mock()
+    mock_file = MagicMock()
+    mock_file.read.side_effect = [b"leaked", b""]
+    mock_blob = MagicMock()
+    mock_blob.open.return_value.__enter__.return_value = mock_file
+    mock_bucket = MagicMock()
+    mock_bucket.blob.return_value = mock_blob
+    gcs_service.client.bucket.return_value = mock_bucket
+
+    chunks = list(gcs_service.download_stream_from_gcs(uri))
+
+    assert not chunks
+    gcs_service.client.bucket.assert_not_called()
 
 
 def test_upload_file_to_gcs_success(gcs_service):
@@ -149,9 +219,32 @@ def test_delete_blob_from_uri_success(gcs_service):
     mock_blob.delete.assert_called_once()
 
 
-def test_delete_blob_from_uri_invalid_bucket(gcs_service):
-    res = gcs_service.delete_blob_from_uri("gs://other-bucket/file.txt")
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "gs://other-bucket/file.txt",
+        "gs://test-bucket-other/file.txt",
+        "gs://test-bucket/",
+        "gs://test-bucket",
+        "gs:///file.txt",
+        "http://example.com/file.txt",
+    ],
+)
+def test_delete_blob_from_uri_invalid_bucket(gcs_service, uri):
+    gcs_service.bucket.blob.reset_mock()
+    res = gcs_service.delete_blob_from_uri(uri)
     assert res is False
+    gcs_service.bucket.blob.assert_not_called()
+
+
+def test_parse_gcs_uri_for_bucket_edge_cases():
+    assert parse_gcs_uri_for_bucket("gs://test-bucket/file.txt", "") is None
+    assert (
+        parse_gcs_uri_for_bucket(
+            "gs://test-bucket/gs://other-bucket/file.txt", "test-bucket"
+        )
+        == "gs://other-bucket/file.txt"
+    )
 
 
 def test_upload_file_to_gcs_no_bucket(gcs_service):
