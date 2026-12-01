@@ -90,8 +90,12 @@ class ConfigService(BaseSettings):
 
     # --- Audio Stems (ONNX CPU / Cloud Run Job) ---
     AUDIO_STEM_MODEL_URL: str = (
-        "https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/main/"
+        "https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/"
+        "49df9b6989cf2150840ea65b0bef77a2e471b678/"
         "htdemucs_6s_fp16weights.onnx"
+    )
+    AUDIO_STEM_MODEL_SHA256: str = (
+        "7ce55792e2231c93fbf92de95f5fd5b3a5e6c89f7db690dfd693e8f1dce56869"
     )
     AUDIO_STEM_MODEL_CACHE_DIR: str = "/tmp/creative_studio_models"
     AUDIO_STEM_ORT_THREADS: int = Field(default=2, ge=1)

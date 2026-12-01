@@ -76,6 +76,14 @@ N_CHANNELS = 2
 MAX_STEM_DURATION_SECONDS = 300.0
 
 DEFAULT_MODEL_FILENAME = "htdemucs_6s_fp16weights.onnx"
+DEFAULT_MODEL_COMMIT_SHA = "49df9b6989cf2150840ea65b0bef77a2e471b678"
+DEFAULT_MODEL_URL = (
+    "https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/"
+    f"{DEFAULT_MODEL_COMMIT_SHA}/{DEFAULT_MODEL_FILENAME}"
+)
+DEFAULT_MODEL_SHA256 = (
+    "7ce55792e2231c93fbf92de95f5fd5b3a5e6c89f7db690dfd693e8f1dce56869"
+)
 GCS_MODEL_BLOB_PATH = f"_models/{DEFAULT_MODEL_FILENAME}"
 STEM_CACHE_SCHEMA_VERSION = "htdemucs_6s_v1"
 
@@ -282,27 +290,79 @@ def mix_stem_arrays(stem_arrays: Sequence[np.ndarray]) -> np.ndarray:
     return mixed
 
 
+def _compute_file_sha256(file_path: Path) -> str:
+    """Computes the lowercase hex SHA-256 digest of ``file_path``."""
+    hasher = hashlib.sha256()
+    with open(file_path, "rb") as handle:
+        while True:
+            chunk = handle.read(_DOWNLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _normalize_sha256(expected_sha256: str | None) -> str | None:
+    if expected_sha256 is None:
+        return None
+    cleaned = expected_sha256.strip().lower()
+    if not cleaned:
+        return None
+    if len(cleaned) != 64 or any(c not in "0123456789abcdef" for c in cleaned):
+        raise ValueError(
+            "expected_sha256 must be a 64-character lowercase hex SHA-256 digest."
+        )
+    return cleaned
+
+
+def _verify_model_file(
+    file_path: Path,
+    expected_sha256: str | None,
+) -> tuple[bool, str | None]:
+    """Returns ``(is_valid, actual_sha256)`` checking minimum size and SHA-256."""
+    if not file_path.is_file():
+        return (False, None)
+    if file_path.stat().st_size < _MIN_VALID_MODEL_BYTES:
+        return (False, None)
+    if expected_sha256 is None:
+        return (True, None)
+    actual = _compute_file_sha256(file_path)
+    return (actual == expected_sha256, actual)
+
+
 def ensure_model_file(
     cache_dir: str | Path,
     model_url: str,
     *,
+    expected_sha256: str | None = DEFAULT_MODEL_SHA256,
     gcs_download_fn: Callable[[Path], bool] | None = None,
     gcs_upload_fn: Callable[[Path], None] | None = None,
 ) -> Path:
-    """Ensures the HT-Demucs 6-stem ONNX file is cached locally on disk.
+    """Ensures the HT-Demucs 6-stem ONNX file is cached locally and verified.
 
     Checks ``AUDIO_STEM_MODEL_PATH`` first, then ``<cache_dir>/htdemucs_6s_fp16weights.onnx``
     under a cross-process file lock, then GCS (if ``gcs_download_fn`` is provided),
     and finally downloads over HTTPS from ``model_url`` (mirroring into GCS best-effort).
+    When ``expected_sha256`` is set (defaults to the pinned ``DEFAULT_MODEL_SHA256``),
+    every candidate path is verified against that SHA-256 digest.
     """
+    normalized_sha256 = _normalize_sha256(expected_sha256)
+
     override_path = (os.getenv("AUDIO_STEM_MODEL_PATH") or "").strip()
     if override_path:
         explicit = Path(override_path)
-        if (
-            explicit.is_file()
-            and explicit.stat().st_size >= _MIN_VALID_MODEL_BYTES
-        ):
+        if not explicit.is_file():
+            raise FileNotFoundError(
+                f"AUDIO_STEM_MODEL_PATH does not point to a valid ONNX model: {override_path}"
+            )
+        is_valid, actual_sha = _verify_model_file(explicit, normalized_sha256)
+        if is_valid:
             return explicit
+        if normalized_sha256 is not None and actual_sha is not None:
+            raise RuntimeError(
+                f"AUDIO_STEM_MODEL_PATH checksum mismatch for {override_path}: "
+                f"expected {normalized_sha256}, got {actual_sha}."
+            )
         raise FileNotFoundError(
             f"AUDIO_STEM_MODEL_PATH does not point to a valid ONNX model: {override_path}"
         )
@@ -310,35 +370,38 @@ def ensure_model_file(
     cache_root = Path(cache_dir)
     cache_root.mkdir(parents=True, exist_ok=True)
     target_path = cache_root / DEFAULT_MODEL_FILENAME
-    if (
-        target_path.is_file()
-        and target_path.stat().st_size >= _MIN_VALID_MODEL_BYTES
-    ):
+    cached_ok, _ = _verify_model_file(target_path, normalized_sha256)
+    if cached_ok:
         return target_path
 
     lock_path = cache_root / f"{DEFAULT_MODEL_FILENAME}.lock"
     with _exclusive_file_lock(lock_path):
-        if (
-            target_path.is_file()
-            and target_path.stat().st_size >= _MIN_VALID_MODEL_BYTES
-        ):
+        cached_ok, _ = _verify_model_file(target_path, normalized_sha256)
+        if cached_ok:
             return target_path
 
         temp_path = cache_root / f"{DEFAULT_MODEL_FILENAME}.part.{os.getpid()}"
         try:
             if gcs_download_fn is not None:
                 try:
-                    if (
-                        gcs_download_fn(temp_path)
-                        and temp_path.is_file()
-                        and temp_path.stat().st_size >= _MIN_VALID_MODEL_BYTES
-                    ):
-                        os.replace(temp_path, target_path)
-                        logger.info(
-                            "Loaded ONNX stem model from GCS cache into %s",
-                            target_path,
+                    if gcs_download_fn(temp_path):
+                        gcs_ok, gcs_sha = _verify_model_file(
+                            temp_path, normalized_sha256
                         )
-                        return target_path
+                        if gcs_ok:
+                            os.replace(temp_path, target_path)
+                            logger.info(
+                                "Loaded verified ONNX stem model from GCS cache into %s",
+                                target_path,
+                            )
+                            return target_path
+                        logger.warning(
+                            "GCS cached ONNX stem model failed integrity check "
+                            "(expected sha256=%s, got=%s); falling back to HTTPS.",
+                            normalized_sha256,
+                            gcs_sha,
+                        )
+                        temp_path.unlink(missing_ok=True)
                 except Exception as gcs_err:
                     logger.warning(
                         "GCS cache lookup for ONNX stem model failed, falling back to HTTPS: %s",
@@ -356,6 +419,7 @@ def ensure_model_file(
                 clean_url,
                 headers={"User-Agent": "google-cloud-creative-studio/1.0"},
             )
+            hasher = hashlib.sha256()
             with (
                 urllib.request.urlopen(
                     req, timeout=_MODEL_DOWNLOAD_TIMEOUT_SECONDS
@@ -366,6 +430,7 @@ def ensure_model_file(
                     chunk = response.read(_DOWNLOAD_CHUNK_BYTES)
                     if not chunk:
                         break
+                    hasher.update(chunk)
                     out_file.write(chunk)
 
             if (
@@ -375,10 +440,19 @@ def ensure_model_file(
                 raise RuntimeError(
                     "Downloaded ONNX stem model file is incomplete or invalid."
                 )
+            actual_digest = hasher.hexdigest()
+            if (
+                normalized_sha256 is not None
+                and actual_digest != normalized_sha256
+            ):
+                raise RuntimeError(
+                    "Downloaded ONNX stem model checksum mismatch: "
+                    f"expected {normalized_sha256}, got {actual_digest}."
+                )
 
             os.replace(temp_path, target_path)
             logger.info(
-                "Cached ONNX stem model at %s (%d bytes).",
+                "Cached verified ONNX stem model at %s (%d bytes).",
                 target_path,
                 target_path.stat().st_size,
             )
@@ -494,6 +568,7 @@ def separate_audio_bytes(
     *,
     cache_dir: str | Path,
     model_url: str,
+    expected_sha256: str | None = DEFAULT_MODEL_SHA256,
     intra_op_threads: int = 2,
     gcs_download_fn: Callable[[Path], bool] | None = None,
     gcs_upload_fn: Callable[[Path], None] | None = None,
@@ -503,6 +578,7 @@ def separate_audio_bytes(
     model_path = ensure_model_file(
         cache_dir=cache_dir,
         model_url=model_url,
+        expected_sha256=expected_sha256,
         gcs_download_fn=gcs_download_fn,
         gcs_upload_fn=gcs_upload_fn,
     )
@@ -571,6 +647,7 @@ def separate_and_encode_stems_mp3(
     *,
     cache_dir: str | Path,
     model_url: str,
+    expected_sha256: str | None = DEFAULT_MODEL_SHA256,
     intra_op_threads: int = 2,
     bitrate: str = "192k",
     gcs_download_fn: Callable[[Path], bool] | None = None,
@@ -589,6 +666,7 @@ def separate_and_encode_stems_mp3(
     model_path = ensure_model_file(
         cache_dir=cache_dir,
         model_url=model_url,
+        expected_sha256=expected_sha256,
         gcs_download_fn=gcs_download_fn,
         gcs_upload_fn=gcs_upload_fn,
     )

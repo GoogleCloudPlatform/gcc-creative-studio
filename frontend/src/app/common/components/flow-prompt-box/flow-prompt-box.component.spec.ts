@@ -757,14 +757,15 @@ describe('FlowPromptBoxComponent', () => {
         .find(el => el.nativeElement.textContent.trim() === 'Audio Ref');
       expect(audioLabel).toBeTruthy();
 
-      const audioSlot = audioLabel!.parent!;
-      audioSlot.triggerEventHandler('click', {});
+      const audioAttachBtn = audioLabel!.parent!;
+      audioAttachBtn.triggerEventHandler('click', {});
       expect(component.openAudioSelectorForReference.emit).toHaveBeenCalled();
 
+      const audioSlotContainer = audioAttachBtn.parent!;
       const dropEvt = {
         preventDefault: jasmine.createSpy('preventDefault'),
       } as unknown as DragEvent;
-      audioSlot.triggerEventHandler('drop', dropEvt);
+      audioSlotContainer.triggerEventHandler('drop', dropEvt);
       expect(dropEvt.preventDefault).toHaveBeenCalled();
       expect(component.onReferenceAudioDrop.emit).toHaveBeenCalledWith(dropEvt);
 
@@ -837,6 +838,78 @@ describe('FlowPromptBoxComponent', () => {
 
       expect(emitSpy).not.toHaveBeenCalled();
       expect(windowKeydown).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Audio Reference Slot accessibility', () => {
+    const lyria3 = MODEL_CONFIGS.find(m => m.value === 'lyria-3-clip-preview')!;
+
+    beforeEach(() => {
+      component.generationModels = MODEL_CONFIGS;
+      component.mode = 'Music';
+      component.selectedGenerationModel = lyria3.viewValue;
+      component.allowReferenceAudio = true;
+    });
+
+    it('renders a native attach button when empty and emits openAudioSelectorForReference', () => {
+      component.referenceAudio = null;
+      fixture.detectChanges();
+
+      const attachBtn = fixture.debugElement.query(
+        By.css('button[aria-label="Attach reference audio"]'),
+      );
+      expect(attachBtn).toBeTruthy();
+      expect(attachBtn.nativeElement.getAttribute('type')).toBe('button');
+      expect(attachBtn.nativeElement.closest('[role="button"]')).toBeNull();
+
+      const openSpy = spyOn(component.openAudioSelectorForReference, 'emit');
+      attachBtn.nativeElement.click();
+      expect(openSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('renders sibling native buttons without nesting when referenceAudio is attached', () => {
+      component.canStemReferenceAudio = true;
+      component.referenceAudio = {
+        id: 42,
+        type: 'media_item',
+        name: 'Synth Loop',
+      };
+      fixture.detectChanges();
+
+      const stemTileBtn = fixture.debugElement.query(
+        By.css('button[aria-label="Isolate instrument stems for Synth Loop"]'),
+      );
+      const stemBadgeBtn = fixture.debugElement.query(
+        By.css('button.stem-ref-audio-btn'),
+      );
+      const removeBtn = fixture.debugElement.query(
+        By.css('button[aria-label="Remove reference audio"]'),
+      );
+
+      expect(stemTileBtn).toBeTruthy();
+      expect(stemBadgeBtn).toBeTruthy();
+      expect(removeBtn).toBeTruthy();
+
+      // Verify zero nested interactive button elements
+      expect(stemTileBtn.nativeElement.querySelector('button')).toBeNull();
+      expect(stemBadgeBtn.nativeElement.closest('[role="button"]')).toBeNull();
+      expect(removeBtn.nativeElement.closest('[role="button"]')).toBeNull();
+      expect(
+        stemTileBtn.nativeElement.contains(stemBadgeBtn.nativeElement),
+      ).toBeFalse();
+      expect(
+        stemTileBtn.nativeElement.contains(removeBtn.nativeElement),
+      ).toBeFalse();
+
+      const stemSpy = spyOn(component.stemReferenceAudio, 'emit');
+      const clearSpy = spyOn(component.clearReferenceAudio, 'emit');
+
+      stemTileBtn.nativeElement.click();
+      expect(stemSpy).toHaveBeenCalledTimes(1);
+
+      removeBtn.nativeElement.click();
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+      expect(stemSpy).toHaveBeenCalledTimes(1);
     });
   });
 });

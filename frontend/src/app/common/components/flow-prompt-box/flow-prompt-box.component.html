@@ -396,54 +396,69 @@
         <!-- Audio Reference Slot (for iterative Lyria music generation when allowReferenceAudio is enabled) -->
         <div
           *ngIf="canShowReferenceAudio()"
-          role="button"
-          tabindex="0"
-          aria-label="Attach reference audio"
-          class="relative h-20 w-20 cursor-pointer rounded-xl border-2 border-dashed border-neutral-700 bg-neutral-800 transition-colors hover:border-neutral-500 hover:bg-neutral-700 flex flex-col items-center justify-center"
-          (click)="
-            !referenceAudio
-              ? openAudioSelectorForReference.emit()
-              : canStemReferenceAudio && stemReferenceAudio.emit($event)
-          "
-          (keydown.enter)="
-            !referenceAudio && openAudioSelectorForReference.emit()
-          "
-          (keydown.space)="
-            $event.preventDefault();
-            !referenceAudio && openAudioSelectorForReference.emit()
-          "
+          class="relative h-20 w-20 rounded-xl border-2 border-dashed border-neutral-700 bg-neutral-800 transition-colors hover:border-neutral-500 hover:bg-neutral-700 flex flex-col items-center justify-center"
           (dragover)="$event.preventDefault()"
           (drop)="$event.preventDefault(); onReferenceAudioDrop.emit($event)"
-          [matTooltip]="referenceAudio?.name || ''"
         >
           <span
             *ngIf="isUploadingReferenceAudio"
             aria-label="Uploading reference audio"
             class="ref-upload-spinner h-6 w-6 rounded-full border-2 border-neutral-500 border-t-blue-400 animate-spin"
           ></span>
-          <ng-container *ngIf="!isUploadingReferenceAudio && !referenceAudio">
+          <button
+            *ngIf="!isUploadingReferenceAudio && !referenceAudio"
+            type="button"
+            aria-label="Attach reference audio"
+            class="flex h-full w-full cursor-pointer flex-col items-center justify-center rounded-xl bg-transparent border-0 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+            (click)="openAudioSelectorForReference.emit()"
+          >
             <mat-icon class="text-neutral-500">audiotrack</mat-icon>
             <span class="absolute bottom-1 text-[8px] text-neutral-500"
               >Audio Ref</span
             >
-          </ng-container>
+          </button>
           <ng-container *ngIf="!isUploadingReferenceAudio && referenceAudio">
-            <mat-icon
-              class="text-blue-400 !text-3xl !h-8 !w-8 flex items-center justify-center"
-              >music_note</mat-icon
+            <button
+              *ngIf="canStemReferenceAudio; else attachedReferenceAudioPreview"
+              type="button"
+              [attr.aria-label]="
+                'Isolate instrument stems for ' +
+                (referenceAudio.name || 'reference audio')
+              "
+              [matTooltip]="referenceAudio.name || ''"
+              class="flex h-full w-full cursor-pointer flex-col items-center justify-center rounded-xl bg-transparent border-0 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+              (click)="stemReferenceAudio.emit($event)"
             >
-            <span
-              class="absolute bottom-1 text-[8px] text-neutral-300 max-w-[64px] truncate"
-              >{{ referenceAudio.name || 'Audio' }}</span
-            >
+              <mat-icon
+                class="text-blue-400 !text-3xl !h-8 !w-8 flex items-center justify-center"
+                >music_note</mat-icon
+              >
+              <span
+                class="absolute bottom-1 text-[8px] text-neutral-300 max-w-[64px] truncate"
+                >{{ referenceAudio.name || 'Audio' }}</span
+              >
+            </button>
+            <ng-template #attachedReferenceAudioPreview>
+              <div
+                [matTooltip]="referenceAudio.name || ''"
+                class="flex h-full w-full flex-col items-center justify-center"
+              >
+                <mat-icon
+                  class="text-blue-400 !text-3xl !h-8 !w-8 flex items-center justify-center"
+                  >music_note</mat-icon
+                >
+                <span
+                  class="absolute bottom-1 text-[8px] text-neutral-300 max-w-[64px] truncate"
+                  >{{ referenceAudio.name || 'Audio' }}</span
+                >
+              </div>
+            </ng-template>
             <button
               *ngIf="canStemReferenceAudio"
               type="button"
               aria-label="Isolate instrument stems"
               matTooltip="Isolate instrument stems"
-              (click)="
-                $event.stopPropagation(); stemReferenceAudio.emit($event)
-              "
+              (click)="stemReferenceAudio.emit($event)"
               class="stem-ref-audio-btn absolute -left-2 -top-2 rounded-full bg-blue-600/90 p-0.5 text-white shadow hover:bg-blue-500"
             >
               <mat-icon class="!h-4 !w-4 text-sm">graphic_eq</mat-icon>
@@ -451,9 +466,7 @@
             <button
               type="button"
               aria-label="Remove reference audio"
-              (click)="
-                $event.stopPropagation(); clearReferenceAudio.emit($event)
-              "
+              (click)="clearReferenceAudio.emit($event)"
               class="absolute -right-2 -top-2 rounded-full bg-neutral-900 p-0.5 text-neutral-400 hover:text-white"
             >
               <mat-icon class="!h-4 !w-4 text-sm">close</mat-icon>
