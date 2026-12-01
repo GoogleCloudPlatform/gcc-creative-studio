@@ -2124,4 +2124,8 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
     const lastClip = clips[clips.length - 1];
     return lastClip.startTime + lastClip.duration;
   }
+
+  trackByIndex(index: number): number {
+    return index;
+  }
 }

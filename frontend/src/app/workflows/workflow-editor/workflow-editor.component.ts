@@ -16,6 +16,7 @@
 
 import {CdkDragDrop} from '@angular/cdk/drag-drop';
 import {
+  ChangeDetectorRef,
   Component,
   DestroyRef,
   OnDestroy,
@@ -146,6 +147,7 @@ export type Edge = {
 })
 export class WorkflowEditorComponent implements OnInit, OnDestroy {
   private platformId = inject(PLATFORM_ID);
+  private cdr = inject(ChangeDetectorRef);
   // --- Component Mode & State ---
   EditorMode = EditorMode;
   mode: EditorMode = EditorMode.Create;
@@ -214,6 +216,7 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
   readonly highlightedNodeIds = signal<Set<string>>(new Set<string>());
   readonly highlightedDefinitionIds = signal<Set<string>>(new Set<string>());
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  private addOutputFitTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly highlightedNodeMap = computed<Record<string, boolean>>(() => {
     const map: Record<string, boolean> = {};
@@ -660,6 +663,10 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     if (this.highlightTimer !== null) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = null;
+    }
+    if (this.addOutputFitTimer !== null) {
+      clearTimeout(this.addOutputFitTimer);
+      this.addOutputFitTimer = null;
     }
     this.mainSubscription?.unsubscribe();
   }
@@ -1470,6 +1477,63 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
 
   addOutput(name = '', type = 'text', id?: string): void {
     this.formService.addOutputDefinition(name, type, id);
+    if (!isPlatformBrowser(this.platformId)) {
+      return;
+    }
+    if (this.addOutputFitTimer !== null) {
+      clearTimeout(this.addOutputFitTimer);
+    }
+    this.addOutputFitTimer = setTimeout(() => {
+      this.addOutputFitTimer = null;
+      this.cdr.detectChanges();
+      this.ensureUserInputClearsBottomToolbar();
+    }, 50);
+  }
+
+  private ensureUserInputClearsBottomToolbar(): void {
+    if (!this.canvasContainer?.nativeElement || !this.zoomBehavior) {
+      return;
+    }
+    const containerEl = this.canvasContainer.nativeElement as HTMLElement;
+    const nodeEl = containerEl.querySelector(
+      '.user-input-node',
+    ) as HTMLElement | null;
+    if (!nodeEl) {
+      return;
+    }
+    const nodeRect = nodeEl.getBoundingClientRect();
+    const toolbarEl = containerEl.querySelector(
+      '.add-btn-wrapper',
+    ) as HTMLElement | null;
+    const toolbarRect = toolbarEl?.getBoundingClientRect();
+    const containerBottom =
+      containerEl.getBoundingClientRect().bottom ||
+      containerEl.clientHeight ||
+      window.innerHeight ||
+      800;
+    const safeBottom =
+      toolbarRect && toolbarRect.height > 0 && toolbarRect.top > 0
+        ? toolbarRect.top - 16
+        : containerBottom - 180;
+    const overlap = nodeRect.bottom - safeBottom;
+    if (overlap <= 0) {
+      return;
+    }
+    if (this.stepsArray.length === 0) {
+      this.fitView(200);
+      return;
+    }
+    const targetTransform = d3.zoomIdentity
+      .translate(this.currentTransform.x, this.currentTransform.y - overlap)
+      .scale(this.currentTransform.k);
+    const transformFn = this.zoomBehavior.transform as unknown as (
+      transitionOrSelection: unknown,
+      transform: d3.ZoomTransform,
+    ) => void;
+    transformFn(
+      d3.select(containerEl).transition().duration(200),
+      targetTransform,
+    );
   }
 
   removeOutput(index: number): void {
@@ -1947,7 +2011,10 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
       this.selectedNodeId = null;
       this.loadNodePositions();
       this.saveHistoryState();
-      setTimeout(() => this.updateEdges(), 100);
+      setTimeout(() => {
+        this.updateEdges();
+        this.fitView(0);
+      }, 100);
       return;
     }
 
@@ -2109,8 +2176,8 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     const vh = containerEl.clientHeight || window.innerHeight || 800;
 
     const PADDING_X = 100;
-    const PADDING_TOP = 120;
-    const PADDING_BOTTOM = 120;
+    const PADDING_TOP = 152;
+    const PADDING_BOTTOM = 180;
 
     const availableWidth = Math.max(vw - 2 * PADDING_X, 200);
     const availableHeight = Math.max(vh - PADDING_TOP - PADDING_BOTTOM, 200);
@@ -2184,6 +2251,12 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
         );
     }
     if (el) {
+      if (el.offsetWidth > 0 && el.offsetHeight > 0) {
+        return {
+          width: el.offsetWidth,
+          height: el.offsetHeight,
+        };
+      }
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         return {

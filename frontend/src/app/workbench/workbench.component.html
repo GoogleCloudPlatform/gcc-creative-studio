@@ -805,7 +805,11 @@
               </div>
               <!-- Audio Control (Dynamic) -->
               <div
-                *ngFor="let track of timelineState.audioTracks(); let i = index"
+                *ngFor="
+                  let track of timelineState.audioTracks();
+                  let i = index;
+                  trackBy: trackByIndex
+                "
                 class="h-14 flex items-center px-3 gap-6 mt-2"
               >
                 <mat-icon
@@ -942,7 +946,8 @@
                   <div
                     *ngFor="
                       let track of timelineState.audioTracks();
-                      let i = index
+                      let i = index;
+                      trackBy: trackByIndex
                     "
                     class="h-14 mt-2 relative w-full"
                   >

@@ -2120,4 +2120,39 @@ describe('WorkbenchComponent', () => {
     expect(component.lastSavedText()).toBe('Workspace required');
     expect(createSpy).not.toHaveBeenCalled();
   });
+
+  it('reuses audio track DOM rows when timelineClips updates so sound-sensing-icon is not torn down mid-XHR', () => {
+    const stateService = TestBed.inject(TimelineStateService);
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const iconBefore = host.querySelector(
+      'mat-icon[svgIcon="sound-sensing-icon"], mat-icon[ng-reflect-svg-icon="sound-sensing-icon"]',
+    );
+    const laneBefore = host.querySelector('.h-14.mt-2.relative.w-full');
+    expect(iconBefore).not.toBeNull();
+    expect(laneBefore).not.toBeNull();
+
+    // Updating video clips triggers audioTracks() computed recomputation returning a fresh [[]] reference.
+    stateService.timelineClips.set([
+      {
+        id: 'v1',
+        assetId: 'a1',
+        startTime: 0,
+        duration: 5,
+        offset: 0,
+        trackIndex: 0,
+        color: 'blue',
+        mediaItemId: 101,
+      },
+    ]);
+    fixture.detectChanges();
+
+    const iconAfter = host.querySelector(
+      'mat-icon[svgIcon="sound-sensing-icon"], mat-icon[ng-reflect-svg-icon="sound-sensing-icon"]',
+    );
+    const laneAfter = host.querySelector('.h-14.mt-2.relative.w-full');
+    expect(iconAfter).toBe(iconBefore);
+    expect(laneAfter).toBe(laneBefore);
+  });
 });

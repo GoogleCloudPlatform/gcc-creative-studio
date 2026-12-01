@@ -51,7 +51,7 @@
           </button>
         } @else {
           <p class="line-clamp-3">
-            {{ data.guideline.toneOfVoiceSummary }}
+            {{ toneOfVoicePreview }}
           </p>
           <button
             (click)="toggleToneOfVoiceExpansion()"
@@ -79,7 +79,7 @@
           </button>
         } @else {
           <p class="line-clamp-3">
-            {{ data.guideline.visualStyleSummary }}
+            {{ visualStylePreview }}
           </p>
           <button
             (click)="toggleVisualStyleExpansion()"

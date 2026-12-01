@@ -2540,4 +2540,180 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       );
     });
   });
+
+  describe('fitView bottom clearance and addOutput framing', () => {
+    interface EditorTestInternals {
+      canvasContainer: {nativeElement: HTMLElement};
+      currentTransform: {x: number; y: number; k: number};
+      zoomBehavior: {
+        transform: (sel: unknown, t: {x: number; y: number; k: number}) => void;
+      };
+      getNodeDimensions: (id: string) => {width: number; height: number};
+    }
+
+    it('reserves at least 180px bottom clearance in fitView so nodes stay above the floating Add Node bar', () => {
+      const container = document.createElement('div');
+      Object.defineProperty(container, 'clientWidth', {value: 1280});
+      Object.defineProperty(container, 'clientHeight', {value: 720});
+      let appliedTransform: {x: number; y: number; k: number} | null = null;
+      const internals = component as unknown as EditorTestInternals;
+      internals.canvasContainer = {nativeElement: container};
+      internals.zoomBehavior = {
+        transform: (_sel: unknown, t: {x: number; y: number; k: number}) => {
+          appliedTransform = t;
+        },
+      };
+      spyOn(component, 'getNodePosition').and.returnValue({x: 0, y: 0});
+      spyOn(internals, 'getNodeDimensions').and.returnValue({
+        width: 400,
+        height: 460,
+      });
+
+      component.fitView(0);
+
+      expect(appliedTransform).not.toBeNull();
+      const topEdge = appliedTransform!.y;
+      const bottomEdge = appliedTransform!.y + 460 * appliedTransform!.k;
+      // Floating top header bar occupies ~136px; keep >= 152px top clearance.
+      expect(topEdge).toBeGreaterThanOrEqual(151);
+      // Floating Add Node + Fit View controls occupy ~124-140px at bottom; keep >= 180px clearance.
+      expect(720 - bottomEdge).toBeGreaterThanOrEqual(179);
+    });
+
+    it('prefers unscaled offsetWidth/offsetHeight in getNodeDimensions so in-flight zoom transitions do not skew fitView', () => {
+      const content = document.createElement('div');
+      const userInputNode = document.createElement('div');
+      userInputNode.className = 'user-input-node';
+      Object.defineProperty(userInputNode, 'offsetWidth', {value: 400});
+      Object.defineProperty(userInputNode, 'offsetHeight', {value: 580});
+      spyOn(userInputNode, 'getBoundingClientRect').and.returnValue({
+        width: 300,
+        height: 435,
+      } as DOMRect);
+      content.appendChild(userInputNode);
+
+      const internals = component as unknown as EditorTestInternals & {
+        canvasContent: {nativeElement: HTMLElement};
+      };
+      internals.canvasContent = {nativeElement: content};
+      internals.currentTransform = {x: 0, y: 0, k: 0.92};
+
+      expect(internals.getNodeDimensions(NodeTypes.USER_INPUT)).toEqual({
+        width: 400,
+        height: 580,
+      });
+    });
+
+    it('calls fitView when addOutput pushes User Input into the bottom toolbar clearance on a blank workflow and clears pending timer on destroy', fakeAsync(() => {
+      const container = document.createElement('div');
+      Object.defineProperty(container, 'clientHeight', {value: 720});
+      const userInputNode = document.createElement('div');
+      userInputNode.className = 'user-input-node';
+      spyOn(userInputNode, 'getBoundingClientRect').and.returnValue({
+        bottom: 620,
+      } as DOMRect);
+      container.appendChild(userInputNode);
+
+      const internals = component as unknown as EditorTestInternals;
+      internals.canvasContainer = {nativeElement: container};
+      internals.zoomBehavior = {transform: jasmine.createSpy()};
+      const fitSpy = spyOn(component, 'fitView');
+
+      component.addOutput('Extra Param', 'text');
+      tick(50);
+
+      expect(fitSpy).toHaveBeenCalledOnceWith(200);
+
+      // Scheduling another addOutput and destroying before tick clears timer cleanly without throwing.
+      fitSpy.calls.reset();
+      component.addOutput('Another Param', 'text');
+      component.ngOnDestroy();
+      tick(60);
+      expect(fitSpy).not.toHaveBeenCalled();
+      discardPeriodicTasks();
+    }));
+
+    it('pans upward by only the overlap delta preserving zoom when steps already exist', fakeAsync(() => {
+      const container = document.createElement('div');
+      Object.defineProperty(container, 'clientHeight', {value: 720});
+      const userInputNode = document.createElement('div');
+      userInputNode.className = 'user-input-node';
+      // safeBottom fallback is 720 - 180 = 540, so bottom 600 => overlap 60.
+      spyOn(userInputNode, 'getBoundingClientRect').and.returnValue({
+        bottom: 600,
+      } as DOMRect);
+      container.appendChild(userInputNode);
+
+      let appliedTransform: {x: number; y: number; k: number} | null = null;
+      const internals = component as unknown as EditorTestInternals;
+      internals.canvasContainer = {nativeElement: container};
+      internals.currentTransform = {x: 100, y: 80, k: 0.85};
+      internals.zoomBehavior = {
+        transform: (_sel: unknown, t: {x: number; y: number; k: number}) => {
+          appliedTransform = t;
+        },
+      };
+      component.stepsArray.push(
+        TestBed.inject(FormBuilder).group({stepId: 'step_1'}),
+      );
+      const fitSpy = spyOn(component, 'fitView');
+
+      component.addOutput('Extra Param', 'text');
+      tick(50);
+
+      expect(fitSpy).not.toHaveBeenCalled();
+      expect(appliedTransform).not.toBeNull();
+      expect(appliedTransform!.x).toBe(100);
+      expect(appliedTransform!.y).toBe(20);
+      expect(appliedTransform!.k).toBe(0.85);
+      discardPeriodicTasks();
+    }));
+
+    it('uses scoped .add-btn-wrapper top when laid out and ignores zero-height hidden toolbar rects', fakeAsync(() => {
+      const container = document.createElement('div');
+      Object.defineProperty(container, 'clientHeight', {value: 720});
+      spyOn(container, 'getBoundingClientRect').and.returnValue({
+        bottom: 720,
+      } as DOMRect);
+      const userInputNode = document.createElement('div');
+      userInputNode.className = 'user-input-node';
+      spyOn(userInputNode, 'getBoundingClientRect').and.returnValue({
+        bottom: 610,
+      } as DOMRect);
+      const toolbar = document.createElement('div');
+      toolbar.className = 'add-btn-wrapper';
+      const toolbarRectSpy = spyOn(
+        toolbar,
+        'getBoundingClientRect',
+      ).and.returnValue({top: 590, height: 106} as DOMRect);
+      container.appendChild(userInputNode);
+      container.appendChild(toolbar);
+
+      let appliedTransform: {x: number; y: number; k: number} | null = null;
+      const internals = component as unknown as EditorTestInternals;
+      internals.canvasContainer = {nativeElement: container};
+      internals.currentTransform = {x: 50, y: 100, k: 1};
+      internals.zoomBehavior = {
+        transform: (_sel: unknown, t: {x: number; y: number; k: number}) => {
+          appliedTransform = t;
+        },
+      };
+      component.stepsArray.push(
+        TestBed.inject(FormBuilder).group({stepId: 'step_1'}),
+      );
+
+      // safeBottom = 590 - 16 = 574; bottom 610 => overlap = 36 => y = 100 - 36 = 64.
+      component.addOutput('Extra Param', 'text');
+      tick(50);
+      expect(appliedTransform!.y).toBe(64);
+
+      // Zero-height hidden toolbar falls back to containerBottom - 180 = 540 => overlap = 70 => y = 30.
+      appliedTransform = null;
+      toolbarRectSpy.and.returnValue({top: 0, height: 0} as DOMRect);
+      component.addOutput('Second Param', 'text');
+      tick(50);
+      expect(appliedTransform!.y).toBe(30);
+      discardPeriodicTasks();
+    }));
+  });
 });
