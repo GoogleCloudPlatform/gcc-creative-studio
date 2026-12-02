@@ -1022,6 +1022,10 @@ class AgentService:
 
                 # Owner-only chats: Agent Engine reads sessions by id alone.
                 self._ensure_session_owner(session, user_id)
+                if row is None:
+                    self._ensure_chat_workspace(
+                        _session_workspace_id(session), workspace_id
+                    )
 
                 events_list = []
                 try:
@@ -1042,8 +1046,11 @@ class AgentService:
                 )
                 await self._attach_session_registry(current_user, session_dto)
             except Exception as e:
-                # Refusing another user's chat is not a best-effort failure.
-                if isinstance(e, ForeignSessionError):
+                # Authorization and workspace mismatches are not best-effort
+                # failures.
+                if isinstance(e, ForeignSessionError) or (
+                    isinstance(e, HTTPException) and e.status_code < 500
+                ):
                     raise
                 logger.error(
                     f"Unexpected error fetching session {resolved_session_id} details: {e}",
