@@ -1356,6 +1356,54 @@ class TestSessionDetailRecovery:
         self._assert_nothing_recreated(service, registry)
 
     @pytest.mark.anyio
+    @pytest.mark.parametrize("session_workspace", [10, "10", "invalid"])
+    async def test_an_unregistered_live_session_of_another_workspace_is_refused(
+        self, service, registry, session_workspace
+    ):
+        # Even without an agent_sessions row, a live session belonging to
+        # another workspace must be refused with 400 and never expose events.
+        registry.get.return_value = None
+        service.project_service.list_storyboards.return_value = []
+        service._sessions_get = AsyncMock(
+            return_value=_session(workspace_id=session_workspace)
+        )
+        service._events_list = AsyncMock(return_value=[])
+        service._sessions_create = AsyncMock()
+
+        with pytest.raises(HTTPException) as exc:
+            await service.get_session_detail(
+                USER, 11, _request(), session_id="s1"
+            )
+
+        assert (exc.value.status_code, exc.value.detail) == (
+            400,
+            module.CHAT_IN_OTHER_WORKSPACE_DETAIL,
+        )
+        service._events_list.assert_not_called()
+        self._assert_nothing_recreated(service, registry)
+
+    @pytest.mark.anyio
+    async def test_an_unregistered_live_session_in_same_workspace_loads(
+        self, service, registry
+    ):
+        registry.get.return_value = None
+        service.project_service.list_storyboards.return_value = []
+        service._sessions_get = AsyncMock(
+            return_value=_session(workspace_id=10)
+        )
+        service._events_list = AsyncMock(return_value=[])
+        service._sessions_create = AsyncMock()
+
+        res = await service.get_session_detail(
+            USER, 10, _request(), session_id="s1"
+        )
+
+        assert res.session is not None
+        assert res.session.id == "s1"
+        service._events_list.assert_awaited_once()
+        self._assert_nothing_recreated(service, registry)
+
+    @pytest.mark.anyio
     async def test_the_chat_is_read_and_recreated_in_its_own_agent(
         self, service, registry
     ):
