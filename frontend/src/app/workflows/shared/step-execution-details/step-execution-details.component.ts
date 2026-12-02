@@ -78,6 +78,8 @@ export class StepExecutionDetailsComponent implements OnInit {
   @Input() showInputs = true;
   /** Whether the Outputs block is rendered. */
   @Input() showOutputs = true;
+  /** Whether the "inputs"/"outputs" labels are rendered (sidebar hides them). */
+  @Input() showLabels = true;
 
   private readonly stepTypeState = signal<string>('');
   private readonly inputsState = signal<DynamicStepRecord>({});

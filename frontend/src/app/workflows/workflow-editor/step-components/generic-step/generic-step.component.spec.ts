@@ -2291,6 +2291,105 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
     });
   });
 
+  describe('Results height cap toggle', () => {
+    const entry = {
+      step_id: 'image_step_1',
+      state: 'COMPLETED',
+      attempts: 1,
+      history: [
+        {step_inputs: {prompt: 'a'}, step_outputs: {generated_image: [1]}},
+      ],
+    };
+    const toggleButton = (): HTMLButtonElement | null =>
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '#step-results-toggle-image_step_1',
+      );
+    const resultsClip = (): HTMLElement | null =>
+      (fixture.nativeElement as HTMLElement).querySelector('.results-clip');
+
+    beforeEach(() => {
+      component.stepExecution = entry;
+    });
+
+    it('labels the toggle from the expanded state', () => {
+      expect(component.resultsToggleLabel()).toBe('Show more');
+      component.resultsExpanded.set(true);
+      expect(component.resultsToggleLabel()).toBe('Show less');
+    });
+
+    it('flips the expanded state and stops the click from propagating', () => {
+      const event = new MouseEvent('click');
+      const stopSpy = spyOn(event, 'stopPropagation');
+
+      component.toggleResults(event);
+      expect(component.resultsExpanded()).toBeTrue();
+      expect(stopSpy).toHaveBeenCalled();
+
+      component.toggleResults(event);
+      expect(component.resultsExpanded()).toBeFalse();
+    });
+
+    it('hides the toggle while the results do not overflow', () => {
+      fixture.detectChanges();
+      component.resultsOverflowing.set(false);
+      fixture.detectChanges();
+
+      expect(resultsClip()).not.toBeNull();
+      expect(toggleButton()).toBeNull();
+    });
+
+    it('shows the toggle when results overflow and expands on click', () => {
+      fixture.detectChanges();
+      component.resultsOverflowing.set(true);
+      fixture.detectChanges();
+
+      const button = toggleButton();
+      expect(button?.textContent?.trim()).toBe('Show more');
+      expect(button?.getAttribute('aria-expanded')).toBe('false');
+
+      button?.click();
+      fixture.detectChanges();
+
+      const clip = resultsClip();
+      const expandedButton = toggleButton();
+      expect(clip?.classList).toContain('expanded');
+      expect(expandedButton?.textContent?.trim()).toBe('Show less');
+      expect(expandedButton?.getAttribute('aria-expanded')).toBe('true');
+    });
+
+    it('keeps mousedown and pointerdown on the toggle from reaching the canvas', () => {
+      fixture.detectChanges();
+      component.resultsOverflowing.set(true);
+      fixture.detectChanges();
+
+      const host = fixture.nativeElement as HTMLElement;
+      const reachedHost: string[] = [];
+      host.addEventListener('mousedown', () => reachedHost.push('mousedown'));
+      host.addEventListener('pointerdown', () =>
+        reachedHost.push('pointerdown'),
+      );
+      const button = toggleButton();
+      button?.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
+      button?.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+
+      expect(button).not.toBeNull();
+      expect(reachedHost).toEqual([]);
+    });
+
+    it('disconnects the overflow observer on destroy', () => {
+      const disconnectSpy = spyOn(
+        ResizeObserver.prototype,
+        'disconnect',
+      ).and.callThrough();
+      fixture.detectChanges();
+      expect(resultsClip()).not.toBeNull();
+
+      fixture.destroy();
+
+      expect(disconnectSpy).toHaveBeenCalled();
+    });
+  });
+
   describe('Loop Ending output port', () => {
     const loopEndingPortSelector =
       '[data-port-type="output"][data-port-name="loop_ending"]';

@@ -420,6 +420,11 @@
     <!-- Execution Results embedded inside the Node -->
     <div class="section execution-results" *ngIf="showExecutionResults()">
       <h3>Results</h3>
+      <div
+        #resultsClip
+        class="results-clip"
+        [class.expanded]="resultsExpanded()"
+      >
       <app-step-execution-details
         [stepId]="stepForm.value.stepId"
         [stepType]="stepForm.value.type"
@@ -435,6 +440,20 @@
         "
       >
       </app-step-execution-details>
+      </div>
+      @if (resultsOverflowing() || resultsExpanded()) {
+        <button
+          type="button"
+          class="results-toggle"
+          [id]="'step-results-toggle-' + stepForm.value.stepId"
+          [attr.aria-expanded]="resultsExpanded()"
+          (click)="toggleResults($event)"
+          (mousedown)="$event.stopPropagation()"
+          (pointerdown)="$event.stopPropagation()"
+        >
+          {{ resultsToggleLabel() }}
+        </button>
+      }
     </div>
   </div>
 

@@ -31,7 +31,7 @@
 
 <label
   class="block text-sm font-medium text-neutral-300 mb-2"
-  *ngIf="showInputs && inputCount > 0"
+  *ngIf="showLabels && showInputs && inputCount > 0"
   >inputs</label
 >
 <div class="bg-neutral-700 p-3 rounded-lg mb-4" *ngIf="showInputs && inputCount > 0">
@@ -222,7 +222,7 @@
 
 <label
   class="block text-sm font-medium text-neutral-300 mb-2"
-  *ngIf="showOutputs && outputCount > 0"
+  *ngIf="showLabels && showOutputs && outputCount > 0"
   >outputs</label
 >
 <div class="bg-neutral-700 p-3 rounded-lg" *ngIf="showOutputs && outputCount > 0">

@@ -748,4 +748,39 @@ describe('StepExecutionDetailsComponent', () => {
       ]);
     });
   });
+
+  describe('Section labels', () => {
+    const labelTexts = (): string[] =>
+      Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('label'),
+      ).map(label => (label.textContent ?? '').trim());
+    const contentBlockCount = (): number =>
+      (fixture.nativeElement as HTMLElement).querySelectorAll(
+        '.bg-neutral-700.p-3.rounded-lg',
+      ).length;
+
+    beforeEach(() => {
+      component.stepType = NodeTypes.IMAGE;
+      component.mode = 'generate_image';
+      component.inputs = {prompt: 'A futuristic city'};
+      component.outputs = {generated_image: 101};
+    });
+
+    it('shows the inputs and outputs labels by default', () => {
+      fixture.detectChanges();
+
+      expect(component.showLabels).toBeTrue();
+      const labels = labelTexts();
+      expect(labels).toContain('inputs');
+      expect(labels).toContain('outputs');
+    });
+
+    it('hides both labels but keeps the content when showLabels is false', () => {
+      component.showLabels = false;
+      fixture.detectChanges();
+
+      expect(labelTexts()).toEqual([]);
+      expect(contentBlockCount()).toBe(2);
+    });
+  });
 });

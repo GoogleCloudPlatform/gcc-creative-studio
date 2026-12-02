@@ -654,3 +654,68 @@
     cursor: grabbing;
   }
 }
+
+/* Caps the embedded Results height; the toggle button lifts the cap. */
+.results-clip {
+  --results-clip-max-height: 500px;
+
+  position: relative;
+  max-height: var(--results-clip-max-height);
+  overflow: hidden;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 0;
+    height: 64px;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      var(--card-bg, #1e1e1e)
+    );
+    opacity: 0;
+    transition: opacity 0.2s ease;
+  }
+
+  /* The toggle only renders when content overflows or is expanded. */
+  &:not(.expanded):has(+ .results-toggle)::after {
+    opacity: 1;
+  }
+
+  &.expanded {
+    max-height: none;
+  }
+}
+
+.results-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: #bee3f8;
+  background: rgba(99, 179, 237, 0.12);
+  border: 1px solid rgba(99, 179, 237, 0.3);
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+
+  &:hover {
+    background: rgba(99, 179, 237, 0.2);
+    border-color: #63b3ed;
+    box-shadow: 0 0 10px rgba(99, 179, 237, 0.25);
+  }
+
+  &:focus-visible {
+    outline: 2px solid #63b3ed;
+    outline-offset: 2px;
+  }
+}
