@@ -14,7 +14,13 @@
  * limitations under the License.
  */
 
-import {Component, Input, NO_ERRORS_SCHEMA, PLATFORM_ID} from '@angular/core';
+import {
+  Component,
+  Input,
+  NgZone,
+  NO_ERRORS_SCHEMA,
+  PLATFORM_ID,
+} from '@angular/core';
 import {
   ComponentFixture,
   TestBed,
@@ -2715,5 +2721,340 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       expect(appliedTransform!.y).toBe(30);
       discardPeriodicTasks();
     }));
+  });
+
+  describe('Node dragging performance on large graphs', () => {
+    function buildLargeChain(nodeCount: number): void {
+      component.nodePositions['user_input'] = {x: 50, y: 100};
+      for (let i = 0; i < nodeCount; i++) {
+        const stepId = `perf_step_${i}`;
+        const prevStepId = i === 0 ? null : `perf_step_${i - 1}`;
+        formService.addStep(NodeTypes.GENERATE_TEXT, {
+          stepId,
+          type: NodeTypes.GENERATE_TEXT,
+          status: StepStatusEnum.IDLE,
+          position: {x: 100 + i * 120, y: 100},
+          inputs: prevStepId
+            ? {prompt: {step: prevStepId, output: 'generated_text'}}
+            : {prompt: 'start'},
+          outputs: {},
+          settings: {mode: 'generate_text'},
+        });
+        component.nodePositions[stepId] = {x: 100 + i * 120, y: 100};
+      }
+      fixture.detectChanges();
+      (component as any).updateEdges();
+      fixture.detectChanges();
+    }
+
+    it('avoids per-mousemove edge rebuilds, layout thrashing, and NgZone entry on >20 nodes', async () => {
+      buildLargeChain(25);
+      // Drain the initial MutationObserver microtask from building the 25 nodes
+      await Promise.resolve();
+      expect(component.edges.length).toBe(24);
+
+      const ngZone = TestBed.inject(NgZone);
+      const mouseMoveInZoneFlags: boolean[] = [];
+      const origOnMouseMove = component.onMouseMove.bind(component);
+      spyOn(component, 'onMouseMove').and.callFake((e: MouseEvent) => {
+        mouseMoveInZoneFlags.push(NgZone.isInAngularZone());
+        origOnMouseMove(e);
+      });
+      const flushInZoneFlags: boolean[] = [];
+      const origFlush = (component as any).flushNodeDragFrame.bind(component);
+      spyOn<any>(component, 'flushNodeDragFrame').and.callFake(() => {
+        flushInZoneFlags.push(NgZone.isInAngularZone());
+        origFlush();
+      });
+      const scheduledRafCallbacks: FrameRequestCallback[] = [];
+      const rafScheduledInZoneFlags: boolean[] = [];
+      const rafSpy = spyOn(window, 'requestAnimationFrame').and.callFake(
+        (cb: FrameRequestCallback) => {
+          rafScheduledInZoneFlags.push(NgZone.isInAngularZone());
+          scheduledRafCallbacks.push(cb);
+          return scheduledRafCallbacks.length;
+        },
+      );
+
+      const canvasEl = (component as any).canvasContent
+        .nativeElement as HTMLElement;
+      const nodesContainer = canvasEl.querySelector(
+        '.nodes-container',
+      ) as HTMLElement;
+      const svgPathsBefore = Array.from(
+        canvasEl.querySelectorAll('.transform-layer > svg > path'),
+      ) as SVGPathElement[];
+      expect(svgPathsBefore.length).toBe(24);
+      const stationaryPath = svgPathsBefore[0];
+      const stationaryPathDBefore = stationaryPath.getAttribute('d');
+      const incomingPath = svgPathsBefore[9];
+      const outgoingPath = svgPathsBefore[10];
+      const incomingPathDBefore = incomingPath.getAttribute('d');
+      const outgoingPathDBefore = outgoingPath.getAttribute('d');
+
+      const draggedEl = canvasEl.querySelector(
+        'app-generic-step[data-node-id="perf_step_10"]',
+      ) as HTMLElement;
+      expect(draggedEl).toBeTruthy();
+
+      const updateEdgesSpy = spyOn<any>(
+        component,
+        'updateEdges',
+      ).and.callThrough();
+      const getNodePosSpy = spyOn(
+        component,
+        'getNodePosition',
+      ).and.callThrough();
+      const rectSpy = spyOn(
+        Element.prototype,
+        'getBoundingClientRect',
+      ).and.callThrough();
+
+      // Idle mousemove should run outside NgZone and not trigger template reads
+      mouseMoveInZoneFlags.length = 0;
+      window.dispatchEvent(
+        new MouseEvent('mousemove', {clientX: 300, clientY: 200}),
+      );
+      expect(mouseMoveInZoneFlags).toEqual([false]);
+      expect(getNodePosSpy).not.toHaveBeenCalled();
+
+      // Start drag on perf_step_10
+      draggedEl.dispatchEvent(
+        new MouseEvent('mousedown', {
+          bubbles: true,
+          clientX: 200,
+          clientY: 120,
+        }),
+      );
+
+      updateEdgesSpy.calls.reset();
+      getNodePosSpy.calls.reset();
+      rectSpy.calls.reset();
+      mouseMoveInZoneFlags.length = 0;
+      flushInZoneFlags.length = 0;
+
+      for (let frame = 1; frame <= 5; frame++) {
+        window.dispatchEvent(
+          new MouseEvent('mousemove', {
+            clientX: 200 + frame * 20,
+            clientY: 120 + frame * 10,
+          }),
+        );
+      }
+
+      // Five rapid mousemoves should coalesce into a single rAF scheduled outside NgZone
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+      expect(rafScheduledInZoneFlags).toEqual([false]);
+      ngZone.runOutsideAngular(() => {
+        while (scheduledRafCallbacks.length > 0) {
+          scheduledRafCallbacks.shift()!(16);
+        }
+      });
+
+      expect(mouseMoveInZoneFlags).toEqual([false, false, false, false, false]);
+      expect(flushInZoneFlags).toEqual([false]);
+      expect(updateEdgesSpy).not.toHaveBeenCalled();
+      expect(rectSpy.calls.count()).toBe(0);
+      expect(getNodePosSpy).not.toHaveBeenCalled();
+      expect(nodesContainer.classList.contains('is-dragging-node')).toBeTrue();
+      expect(draggedEl.classList.contains('is-dragging')).toBeTrue();
+      expect(draggedEl.style.transform).toContain('translate3d(');
+      expect(incomingPath.getAttribute('d')).not.toBe(incomingPathDBefore);
+      expect(outgoingPath.getAttribute('d')).not.toBe(outgoingPathDBefore);
+      expect(stationaryPath.getAttribute('d')).toBe(stationaryPathDBefore);
+
+      // End drag and verify committed state, connected wire persistence, and preserved stationary path
+      window.dispatchEvent(new MouseEvent('mouseup'));
+      fixture.detectChanges();
+
+      expect(nodesContainer.classList.contains('is-dragging-node')).toBeFalse();
+      expect(draggedEl.classList.contains('is-dragging')).toBeFalse();
+      expect(draggedEl.style.transform).toBe('');
+      expect(component.nodePositions['perf_step_10'].x).toBeGreaterThan(1300);
+      expect(component.nodePositions['perf_step_10'].y).toBeGreaterThan(100);
+
+      const svgPathsAfter = Array.from(
+        canvasEl.querySelectorAll('.transform-layer > svg > path'),
+      ) as SVGPathElement[];
+      expect(svgPathsAfter.length).toBe(24);
+      expect(svgPathsAfter[0]).toBe(stationaryPath);
+      expect(svgPathsAfter[0].getAttribute('d')).toBe(stationaryPathDBefore);
+      expect(svgPathsAfter[9].getAttribute('d')).not.toBe(incomingPathDBefore);
+      expect(svgPathsAfter[10].getAttribute('d')).not.toBe(outgoingPathDBefore);
+    });
+
+    it('keeps connected DOM-port wires at dropped coordinates on mouseup without snap-back', () => {
+      component.addOutput('Prompt', 'text');
+      component.nodePositions['user_input'] = {x: 80, y: 100};
+      formService.addStep(NodeTypes.GENERATE_TEXT, {
+        stepId: 'target_step',
+        type: NodeTypes.GENERATE_TEXT,
+        status: StepStatusEnum.IDLE,
+        position: {x: 600, y: 100},
+        inputs: {prompt: {step: 'user_input', output: 'Prompt'}},
+        outputs: {},
+        settings: {mode: 'generate_text'},
+      });
+      component.nodePositions['target_step'] = {x: 600, y: 100};
+      fixture.detectChanges();
+      (component as any).updateEdges();
+      fixture.detectChanges();
+
+      const canvasEl = (component as any).canvasContent
+        .nativeElement as HTMLElement;
+      const userInputEl = canvasEl.querySelector(
+        '.user-input-node',
+      ) as HTMLElement;
+      const portEl = canvasEl.querySelector(
+        '[data-node-id="user_input"][data-port-name="Prompt"][data-port-type="output"]',
+      ) as HTMLElement;
+      expect(userInputEl).toBeTruthy();
+      expect(portEl).toBeTruthy();
+
+      const pathBefore = canvasEl.querySelector(
+        '.transform-layer > svg > path',
+      ) as SVGPathElement;
+      const dBefore = pathBefore.getAttribute('d');
+
+      userInputEl.dispatchEvent(
+        new MouseEvent('mousedown', {
+          bubbles: true,
+          clientX: 120,
+          clientY: 120,
+        }),
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', {clientX: 260, clientY: 220}),
+      );
+      window.dispatchEvent(new MouseEvent('mouseup'));
+      fixture.detectChanges();
+
+      const pathAfter = canvasEl.querySelector(
+        '.transform-layer > svg > path',
+      ) as SVGPathElement;
+      expect(pathAfter.getAttribute('d')).not.toBe(dBefore);
+      expect(component.edges[0].sourcePos.x).toBeGreaterThan(0);
+    });
+
+    it('ignores non-primary mouse buttons and re-enters NgZone during wire dragging', () => {
+      buildLargeChain(2);
+      const canvasEl = (component as any).canvasContent
+        .nativeElement as HTMLElement;
+      const nodesContainer = canvasEl.querySelector(
+        '.nodes-container',
+      ) as HTMLElement;
+      const stepEl = canvasEl.querySelector(
+        'app-generic-step[data-node-id="perf_step_0"]',
+      ) as HTMLElement;
+
+      stepEl.dispatchEvent(
+        new MouseEvent('mousedown', {
+          bubbles: true,
+          button: 2,
+          clientX: 150,
+          clientY: 120,
+        }),
+      );
+      expect((component as any).draggingNodeId).toBeNull();
+      expect(nodesContainer.classList.contains('is-dragging-node')).toBeFalse();
+
+      // Wire drag via outside-NgZone mousemove re-enters NgZone cleanly
+      component.dragSourcePort = {
+        stepId: 'perf_step_0',
+        outputName: 'generated_text',
+        type: 'text',
+      };
+      const ngZone = TestBed.inject(NgZone);
+      let zoneEntered = false;
+      const sub = ngZone.onUnstable.subscribe(() => {
+        zoneEntered = true;
+      });
+      window.dispatchEvent(
+        new MouseEvent('mousemove', {clientX: 300, clientY: 160}),
+      );
+      sub.unsubscribe();
+      expect(zoneEntered).toBeTrue();
+      expect(component.activeDragWire).not.toBeNull();
+      window.dispatchEvent(new MouseEvent('mouseup'));
+    });
+
+    it('scales node drag deltas accurately under zoom and cleans up rAF and window listeners on destroy', () => {
+      buildLargeChain(3);
+      const containerEl = (component as any).canvasContainer
+        .nativeElement as HTMLElement;
+      spyOn(containerEl, 'getBoundingClientRect').and.returnValue({
+        left: 0,
+        top: 0,
+        width: 1200,
+        height: 800,
+        right: 1200,
+        bottom: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect);
+      (component as any).currentTransform = {x: 50, y: -20, k: 0.5};
+
+      const canvasEl = (component as any).canvasContent
+        .nativeElement as HTMLElement;
+      const nodesContainer = canvasEl.querySelector(
+        '.nodes-container',
+      ) as HTMLElement;
+      const draggedEl = canvasEl.querySelector(
+        'app-generic-step[data-node-id="perf_step_1"]',
+      ) as HTMLElement;
+      spyOn(draggedEl, 'getBoundingClientRect').and.returnValue({
+        left: 160,
+        top: 30,
+        width: 200,
+        height: 150,
+        right: 360,
+        bottom: 180,
+        x: 160,
+        y: 30,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      draggedEl.dispatchEvent(
+        new MouseEvent('mousedown', {
+          bubbles: true,
+          clientX: 180,
+          clientY: 50,
+        }),
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', {clientX: 230, clientY: 90}),
+      );
+      window.dispatchEvent(new MouseEvent('mouseup'));
+
+      // Screen delta (+50, +40) at k=0.5 => canvas delta (+100, +80) from initial (220, 100)
+      expect(component.nodePositions['perf_step_1']).toEqual({x: 320, y: 180});
+      expect(draggedEl.style.transform).toBe('');
+
+      // Start another drag with pending rAF and destroy before mouseup
+      draggedEl.dispatchEvent(
+        new MouseEvent('mousedown', {
+          bubbles: true,
+          clientX: 180,
+          clientY: 50,
+        }),
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', {clientX: 200, clientY: 70}),
+      );
+      component.ngOnDestroy();
+      expect((component as any).dragRafId).toBeNull();
+      expect(draggedEl.classList.contains('is-dragging')).toBeFalse();
+      expect(nodesContainer.classList.contains('is-dragging-node')).toBeFalse();
+
+      const onMouseMoveSpy = spyOn(component, 'onMouseMove');
+      const onMouseUpSpy = spyOn(component, 'onMouseUp');
+      window.dispatchEvent(
+        new MouseEvent('mousemove', {clientX: 240, clientY: 90}),
+      );
+      window.dispatchEvent(new MouseEvent('mouseup'));
+      expect(onMouseMoveSpy).not.toHaveBeenCalled();
+      expect(onMouseUpSpy).not.toHaveBeenCalled();
+    });
   });
 });
