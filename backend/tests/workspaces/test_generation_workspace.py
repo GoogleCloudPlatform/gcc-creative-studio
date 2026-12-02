@@ -271,6 +271,22 @@ async def test_ensure_can_reference_inputs_enforces_workspace_and_system_rules()
             await ensure_can_reference_inputs(db, user, source_asset_ids=[11])
         assert exc_null.value.status_code == 403
 
+        # Unattached MediaItem with workspace_id=None fails closed with 403.
+        null_media_res = MagicMock()
+        null_media_res.all.return_value = [(None,)]
+        db.execute = AsyncMock(return_value=null_media_res)
+        with pytest.raises(HTTPException) as exc_null_media:
+            await ensure_can_reference_inputs(db, user, media_item_ids=[15])
+        assert exc_null_media.value.status_code == 403
+
+        # SYSTEM-scoped assets remain exempt even with null workspace_id.
+        sys_null_res = MagicMock()
+        sys_null_res.all.return_value = [(None, AssetScopeEnum.SYSTEM.value)]
+        db.execute = AsyncMock(return_value=sys_null_res)
+        auth.authorize.reset_mock()
+        await ensure_can_reference_inputs(db, user, source_asset_ids=[17])
+        auth.authorize.assert_not_called()
+
 
 def test_is_asset_deleted_and_belongs_to_workspace():
     deleted = SimpleNamespace(
