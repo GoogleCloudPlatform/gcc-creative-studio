@@ -15,8 +15,11 @@
 """Keeps bearer tokens out of logs and persisted error details (spec §10)."""
 
 import logging
+import os
 import re
-from collections.abc import Callable, Mapping
+import sys
+from collections.abc import Callable, Iterable, Mapping
+from functools import lru_cache
 from typing import Any
 
 REDACTED = "[REDACTED]"
@@ -27,14 +30,46 @@ _TRUNCATION_SUFFIX = "... [truncated]"
 _BEARER_RE = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9\-._~+/]+=*")
 _GOOGLE_ACCESS_TOKEN_RE = re.compile(r"\bya29\.[A-Za-z0-9\-._~+/]+=*")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*")
-_AUTH_KEY_VALUE_RE = re.compile(
-    r"(?i)(?P<key>[\"']?"
-    r"(?:x-user-authorization|authorization|user_auth_header)"
-    r"[\"']?\s*[:=]\s*)"
-    # Already redacted values are left alone (redaction is idempotent).
-    r"(?!\[REDACTED\])"
-    r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)",
+_BASE_AUTH_KEYS = (
+    "x-user-authorization",
+    "authorization",
+    "user_auth_header",
+    "user_auth_token",
 )
+
+
+def _configured_extra_keys() -> tuple[str, ...]:
+    """Returns a custom ``AGENT_ENGINE_USER_AUTH_TOKEN_KEY`` if configured."""
+    cfg_mod = sys.modules.get("src.config.config_service")
+    cfg = getattr(cfg_mod, "config_service", None) if cfg_mod else None
+    if cfg is not None:
+        raw = str(getattr(cfg, "AGENT_ENGINE_USER_AUTH_TOKEN_KEY", "") or "")
+    else:
+        raw = os.getenv("AGENT_ENGINE_USER_AUTH_TOKEN_KEY", "")
+    key = raw.strip()
+    if key and key.lower() not in _BASE_AUTH_KEYS:
+        return (key,)
+    return ()
+
+
+@lru_cache(maxsize=16)
+def _compile_auth_key_value_re(
+    extra_keys: tuple[str, ...] = (),
+) -> re.Pattern[str]:
+    keys = [re.escape(key) for key in _BASE_AUTH_KEYS]
+    for key in extra_keys:
+        if key:
+            keys.append(re.escape(key))
+    pattern = "|".join(dict.fromkeys(keys))
+    return re.compile(
+        rf"(?i)(?P<key>[\"']?(?:{pattern})[\"']?\s*[:=]\s*)"
+        # Already redacted values are left alone (redaction is idempotent).
+        r"(?!\[REDACTED\])"
+        r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s,;}\])\"']+|\"[^\s,;}\])\"']+|'[^\s,;}\])\"']+)"
+    )
+
+
+_AUTH_KEY_VALUE_RE = _compile_auth_key_value_re()
 
 
 def _redact_key_value(match: re.Match[str]) -> str:
@@ -44,18 +79,31 @@ def _redact_key_value(match: re.Match[str]) -> str:
     return f"{key}{quote}{REDACTED}{quote}"
 
 
-def redact_secrets(value: Any) -> str:
+def redact_secrets(
+    value: Any, *, extra_keys: Iterable[str] | None = None
+) -> str:
     """Returns ``value`` as text with bearer tokens / auth headers redacted.
 
     Covers ``Bearer <token>``, Google access tokens (``ya29.``), JWTs (ID
     tokens) and ``Authorization`` / ``X-User-Authorization`` /
-    ``user_auth_header`` key-value pairs.
+    ``user_auth_header`` / ``user_auth_token`` key-value pairs (plus any
+    configured ``AGENT_ENGINE_USER_AUTH_TOKEN_KEY`` or caller-supplied
+    ``extra_keys``).
     """
     text = value if isinstance(value, str) else str(value)
     text = _BEARER_RE.sub(lambda match: f"{match.group(1)} {REDACTED}", text)
     text = _GOOGLE_ACCESS_TOKEN_RE.sub(REDACTED, text)
     text = _JWT_RE.sub(REDACTED, text)
-    return _AUTH_KEY_VALUE_RE.sub(_redact_key_value, text)
+    merged_keys = (*_configured_extra_keys(), *(extra_keys or ()))
+    normalized_extra = tuple(
+        sorted({key.strip() for key in merged_keys if key and key.strip()})
+    )
+    key_re = (
+        _compile_auth_key_value_re(normalized_extra)
+        if normalized_extra
+        else _AUTH_KEY_VALUE_RE
+    )
+    return key_re.sub(_redact_key_value, text)
 
 
 def sanitize_error_detail(

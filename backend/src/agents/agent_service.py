@@ -58,9 +58,14 @@ from src.agents.storyboard_state import (
     build_storyboard_delta,
 )
 from src.projects.dto.project_dto import StoryboardResponse
+from src.common.secret_redaction import (
+    REDACTED,
+    install_secret_redaction,
+    redact_secrets,
+)
 from src.database import async_session_local
 
-logger = logging.getLogger(__name__)
+logger = install_secret_redaction(logging.getLogger(__name__))
 
 # Initialize Vertex AI SDK
 vertexai.init(
@@ -187,36 +192,170 @@ def safe_cast(val, to_type, default=None):
 # Session-state keys holding the end user's bearer token: ``create_session``
 # and ``chat`` store it so the agent can call Creative Studio on the user's
 # behalf. It must never travel back to a browser.
-_SECRET_STATE_KEYS = frozenset(
-    {"user_auth_token", config_service.AGENT_ENGINE_USER_AUTH_TOKEN_KEY}
+_BUILTIN_SECRET_STATE_KEYS = frozenset({"user_auth_token"})
+_BUILTIN_SECRET_DICT_KEYS_LOWER = frozenset(
+    {
+        "authorization",
+        "x-user-authorization",
+        "user_auth_header",
+        "user_auth_token",
+    }
 )
+
+
+def _secret_state_keys() -> frozenset[str]:
+    configured = (config_service.AGENT_ENGINE_USER_AUTH_TOKEN_KEY or "").strip()
+    if configured:
+        return _BUILTIN_SECRET_STATE_KEYS | {configured}
+    return _BUILTIN_SECRET_STATE_KEYS
+
+
+def _extra_redaction_keys() -> tuple[str, ...]:
+    configured = (config_service.AGENT_ENGINE_USER_AUTH_TOKEN_KEY or "").strip()
+    if configured and configured.lower() not in _BUILTIN_SECRET_DICT_KEYS_LOWER:
+        return (configured,)
+    return ()
+
+
+def _secret_dict_keys_lower() -> frozenset[str]:
+    extra = _extra_redaction_keys()
+    if not extra:
+        return _BUILTIN_SECRET_DICT_KEYS_LOWER
+    return _BUILTIN_SECRET_DICT_KEYS_LOWER | {k.lower() for k in extra}
 
 
 def _without_secrets(values: dict) -> dict:
     """``values`` minus the bearer-token keys."""
-    return {k: v for k, v in values.items() if k not in _SECRET_STATE_KEYS}
+    secret_keys = _secret_state_keys()
+    return {k: v for k, v in values.items() if k not in secret_keys}
+
+
+def _redact_json_value(
+    value: Any,
+    *,
+    extra_keys: tuple[str, ...],
+    secret_keys_lower: frozenset[str],
+) -> Any:
+    """Recursively redacts secret keys and token patterns in JSON-like values."""
+    if isinstance(value, str):
+        return redact_secrets(value, extra_keys=extra_keys)
+    if isinstance(value, (list, tuple)):
+        redacted_items = [
+            _redact_json_value(
+                item,
+                extra_keys=extra_keys,
+                secret_keys_lower=secret_keys_lower,
+            )
+            for item in value
+        ]
+        return (
+            tuple(redacted_items)
+            if isinstance(value, tuple)
+            else redacted_items
+        )
+    if isinstance(value, dict):
+        return {
+            k: (
+                REDACTED
+                if isinstance(k, str) and k.lower() in secret_keys_lower
+                else _redact_json_value(
+                    v,
+                    extra_keys=extra_keys,
+                    secret_keys_lower=secret_keys_lower,
+                )
+            )
+            for k, v in value.items()
+        }
+    return value
 
 
 def _redact_event(event: Any) -> Any:
-    """Drops the bearer token from an event's ``state_delta``/``stateDelta``.
-
-    It reaches the event log through the token-propagation deltas
-    (``_append_state_delta``) and the local ADK state PATCH.
-    """
+    """Drops bearer-token state deltas and redacts nested secrets in an event."""
+    extra_keys = _extra_redaction_keys()
+    secret_keys_lower = _secret_dict_keys_lower()
     if not isinstance(event, dict):
-        return event
-    actions = event.get("actions")
-    if not isinstance(actions, dict):
-        return event
-    redacted = {
-        key: (
-            _without_secrets(value)
-            if key in ("state_delta", "stateDelta") and isinstance(value, dict)
-            else value
+        return _redact_json_value(
+            event,
+            extra_keys=extra_keys,
+            secret_keys_lower=secret_keys_lower,
         )
-        for key, value in actions.items()
-    }
-    return {**event, "actions": redacted}
+    actions = event.get("actions")
+    base_event = event
+    if isinstance(actions, dict):
+        redacted_actions = {
+            key: (
+                _without_secrets(value)
+                if key in ("state_delta", "stateDelta")
+                and isinstance(value, dict)
+                else value
+            )
+            for key, value in actions.items()
+        }
+        base_event = {**event, "actions": redacted_actions}
+    return _redact_json_value(
+        base_event,
+        extra_keys=extra_keys,
+        secret_keys_lower=secret_keys_lower,
+    )
+
+
+def _serialize_and_redact_chunk(chunk: Any, chunk_count: int) -> str:
+    """Serializes a streamed agent chunk and strips secret payloads."""
+    extra_keys = _extra_redaction_keys()
+    if isinstance(chunk, str):
+        try:
+            parsed = json.loads(chunk)
+        except (ValueError, TypeError):
+            return redact_secrets(chunk, extra_keys=extra_keys)
+        return json.dumps(_redact_event(parsed))
+    try:
+        if isinstance(chunk, dict):
+            return json.dumps(_redact_event(chunk))
+        if hasattr(  # hygiene: allow-dynamic-attr (Agent Engine SDK chunk polymorphism)
+            chunk, "model_dump"
+        ):
+            return json.dumps(_redact_event(chunk.model_dump()))
+        if hasattr(  # hygiene: allow-dynamic-attr (Agent Engine SDK chunk polymorphism)
+            chunk, "to_dict"
+        ):
+            return json.dumps(_redact_event(chunk.to_dict()))
+        return json.dumps(redact_secrets(str(chunk), extra_keys=extra_keys))
+    except Exception as parse_err:  # pylint: disable=broad-exception-caught
+        logger.warning(
+            "[Agent Stream] Failed standard JSON parse/dump for chunk #%s, "
+            "falling back: %s",
+            chunk_count,
+            redact_secrets(str(parse_err), extra_keys=extra_keys),
+        )
+        return json.dumps(redact_secrets(str(chunk), extra_keys=extra_keys))
+
+
+def _redact_raw_sse_event(raw: str) -> str:
+    """Applies ``_redact_event`` and token redaction to persisted SSE payloads."""
+    if not isinstance(raw, str):
+        return raw
+    extra_keys = _extra_redaction_keys()
+    if not raw.startswith("data: "):
+        redacted_raw = redact_secrets(raw, extra_keys=extra_keys)
+        return raw if redacted_raw == raw else redacted_raw
+    body = raw[len("data: ") :]
+    stripped = body.rstrip("\r\n")
+    if not stripped or stripped == "[DONE]":
+        return raw
+    suffix = body[len(stripped) :]
+    try:
+        parsed = json.loads(stripped)
+    except (ValueError, TypeError):
+        redacted_body = redact_secrets(stripped, extra_keys=extra_keys)
+        return (
+            raw
+            if redacted_body == stripped
+            else f"data: {redacted_body}{suffix}"
+        )
+    redacted = _redact_event(parsed)
+    if redacted == parsed:
+        return raw
+    return f"data: {json.dumps(redacted)}{suffix}"
 
 
 def _session_owner_id(session: Any) -> str | None:
@@ -2228,7 +2367,11 @@ class AgentService:
                         )
                     except Exception as upd_err:
                         logger.warning(
-                            f"[Agent Stream] Could not append state delta event: {upd_err}"
+                            "[Agent Stream] Could not append state delta event: %s",
+                            redact_secrets(
+                                str(upd_err),
+                                extra_keys=_extra_redaction_keys(),
+                            ),
                         )
 
                 msg_payload = body.get("newMessage")
@@ -2306,16 +2449,6 @@ class AgentService:
 
                         if cur_lrt_ids or detected_approval:
                             paused_signal = True
-                            gate_desc = (
-                                cur_lrt_ids
-                                if cur_lrt_ids
-                                else detected_approval
-                            )
-                            print(f"  gate emitted: {gate_desc}")
-                            if detected_approval:
-                                print(
-                                    f"  [Approval Gate] Detected '{detected_approval}'. Waiting for user response."
-                                )
                             logger.info(
                                 f"[Agent Stream Gate Emitted] Agent is waiting for user response. "
                                 f"long_running_tool_ids: {cur_lrt_ids}, approval_function: {detected_approval}, "
@@ -2324,33 +2457,17 @@ class AgentService:
 
                         seen_texts.extend(texts_of(chunk))
 
-                        print(
-                            f"[Agent Stream Event #{chunk_count}] invocation_id={invocation_id}, long_running_tool_ids={cur_lrt_ids}, approval_function={detected_approval}, response={chunk}"
+                        chunk_text = _serialize_and_redact_chunk(
+                            chunk, chunk_count
                         )
                         logger.info(
-                            f"[Agent Stream Chunk Received #{chunk_count}] invocation_id={invocation_id}, long_running_tool_ids={cur_lrt_ids}, approval_function={detected_approval}, Raw chunk: {chunk}"
-                        )
-
-                        if isinstance(chunk, str):
-                            chunk_text = chunk
-                        elif isinstance(chunk, dict):
-                            chunk_text = json.dumps(chunk)
-                        else:
-                            try:
-                                if hasattr(chunk, "model_dump"):
-                                    chunk_text = json.dumps(chunk.model_dump())
-                                elif hasattr(chunk, "to_dict"):
-                                    chunk_text = json.dumps(chunk.to_dict())
-                                else:
-                                    chunk_text = json.dumps(str(chunk))
-                            except Exception as parse_err:
-                                logger.warning(
-                                    f"[Agent Stream] Failed standard JSON parse/dump for chunk #{chunk_count}, falling back: {parse_err}"
-                                )
-                                chunk_text = json.dumps(str(chunk))
-
-                        logger.info(
-                            f"[Agent Stream Parsed JSON #{chunk_count}] {chunk_text}"
+                            "[Agent Stream Chunk Received #%s] invocation_id=%s, "
+                            "long_running_tool_ids=%s, approval_function=%s, payload=%s",
+                            chunk_count,
+                            invocation_id,
+                            cur_lrt_ids,
+                            detected_approval,
+                            chunk_text,
                         )
                         await repo.add_chat_event(
                             user_id=user_id,
@@ -2366,9 +2483,6 @@ class AgentService:
                             await handle_chunk(chunk)
 
                     if paused_signal:
-                        print(
-                            f"  [Agent Stream Paused] Waiting for user response. invocation_id: {invocation_id}"
-                        )
                         logger.info(
                             f"[Agent Stream Paused] Stream paused waiting for user response. "
                             f"invocation_id={invocation_id}, seen_texts_count={len(seen_texts)}"
@@ -2387,8 +2501,10 @@ class AgentService:
                     )
 
             except Exception as e:
+                extra_keys = _extra_redaction_keys()
                 logger.error(
-                    f"[Agent Stream Error] Error streaming from Agent Engine: {e}",
+                    "[Agent Stream Error] Error streaming from Agent Engine: %s",
+                    redact_secrets(str(e), extra_keys=extra_keys),
                     exc_info=True,
                 )
                 try:
@@ -2444,7 +2560,8 @@ class AgentService:
                     async with async_session_local() as db_session:
                         repo = AgentRepository(db_session)
                         error_msg = (
-                            f"Internal error streaming from agent: {err_str}"
+                            f"Internal error streaming from agent: "
+                            f"{redact_secrets(err_str, extra_keys=extra_keys)}"
                         )
                         error_event = json.dumps(
                             {
@@ -2468,7 +2585,8 @@ class AgentService:
                         )
                 except Exception as save_err:
                     logger.error(
-                        f"[Agent Stream] Failed to save error event: {save_err}",
+                        "[Agent Stream] Failed to save error event: %s",
+                        redact_secrets(str(save_err), extra_keys=extra_keys),
                         exc_info=True,
                     )
             finally:
@@ -2518,7 +2636,9 @@ class AgentService:
         if not events:
             return PollEventsResponseDto(events=[])
 
-        extracted_events = [evt.payload["raw"] for evt in events]
+        extracted_events = [
+            _redact_raw_sse_event(evt.payload["raw"]) for evt in events
+        ]
         event_ids = [evt.id for evt in events]
 
         await self.agent_repo.delete_events(event_ids=event_ids)
