@@ -4589,5 +4589,127 @@ describe('ChatInterfaceComponent', () => {
         expect(input.placeholder).toBe('Ask Izumi...');
       });
     });
+
+    describe('persisted timestamp parsing and DatePipe rendering', () => {
+      it('parses ISO 8601 strings, epoch seconds, epoch milliseconds, numeric strings, and falls back safely on invalid timestamps', () => {
+        const isoUtc = '2026-12-02T06:52:00Z';
+        const isoOffset = '2026-12-02T08:15:30.500+02:00';
+        const epochSeconds = 1764658320;
+        const epochMillis = 1764658325000;
+
+        const events = [
+          {
+            author: 'user',
+            timestamp: isoUtc,
+            content: {role: 'user', parts: [{text: 'ISO UTC prompt'}]},
+          },
+          {
+            author: 'model',
+            timestamp: isoOffset,
+            content: {role: 'model', parts: [{text: 'ISO offset reply'}]},
+          },
+          {
+            author: 'user',
+            timestamp: epochSeconds,
+            content: {role: 'user', parts: [{text: 'Epoch seconds prompt'}]},
+          },
+          {
+            author: 'model',
+            timestamp: epochMillis,
+            content: {role: 'model', parts: [{text: 'Epoch millis reply'}]},
+          },
+          {
+            author: 'user',
+            timestamp: String(epochSeconds),
+            content: {role: 'user', parts: [{text: 'Numeric string prompt'}]},
+          },
+          {
+            author: 'model',
+            timestamp: 'not-a-valid-timestamp',
+            content: {role: 'model', parts: [{text: 'Invalid fallback reply'}]},
+          },
+        ];
+
+        const msgs = component['mapEventsToMessages'](events);
+        expect(msgs.length).toBe(6);
+
+        expect(msgs[0].timestamp instanceof Date).toBeTrue();
+        expect(msgs[0].timestamp.getTime()).toBe(Date.parse(isoUtc));
+
+        expect(msgs[1].timestamp instanceof Date).toBeTrue();
+        expect(msgs[1].timestamp.getTime()).toBe(Date.parse(isoOffset));
+
+        expect(msgs[2].timestamp.getTime()).toBe(epochSeconds * 1000);
+        expect(msgs[3].timestamp.getTime()).toBe(epochMillis);
+        expect(msgs[4].timestamp.getTime()).toBe(epochSeconds * 1000);
+
+        expect(msgs[5].timestamp instanceof Date).toBeTrue();
+        expect(Number.isNaN(msgs[5].timestamp.getTime())).toBeFalse();
+      });
+
+      it('renders saved message timestamps via DatePipe without NG02100 on session reload', () => {
+        const consoleErrorSpy = spyOn(console, 'error');
+        agentChatService.getSessions.and.returnValue(
+          of([{id: 'session-iso', lastUpdateTime: 1764658320}]),
+        );
+        agentChatService.getSessionDetail.and.returnValue(
+          of({
+            session: {
+              id: 'session-iso',
+              lastUpdateTime: 1764658320,
+              events: [
+                {
+                  author: 'user',
+                  timestamp: '2026-12-02T06:52:00Z',
+                  content: {role: 'user', parts: [{text: 'Saved user prompt'}]},
+                },
+                {
+                  author: 'model',
+                  timestamp: '2026-12-02T06:52:15.250+00:00',
+                  content: {
+                    role: 'model',
+                    parts: [{text: 'Saved agent reply'}],
+                  },
+                },
+              ],
+            },
+            storyboard: null,
+          }),
+        );
+
+        queryParamsSubject.next({sessionId: 'session-iso'});
+        expect(() => fixture.detectChanges()).not.toThrow();
+
+        const el: HTMLElement = fixture.nativeElement;
+        const timeElements = Array.from(el.querySelectorAll('.chat-time'));
+        expect(timeElements.length).toBe(2);
+        for (const timeEl of timeElements) {
+          expect((timeEl.textContent || '').trim()).toMatch(/\d{1,2}:\d{2}/);
+        }
+        const ng02100Calls = consoleErrorSpy.calls
+          .allArgs()
+          .filter(args => args.join(' ').includes('NG02100'));
+        expect(ng02100Calls.length).toBe(0);
+      });
+
+      it('formats dropdown session dates safely for numeric, ISO string, and invalid lastUpdateTime', () => {
+        component.sessions.set([
+          {id: 's-epoch', lastUpdateTime: 1764658320},
+          {
+            id: 's-iso',
+            lastUpdateTime: '2026-12-02T06:52:00Z' as unknown as number,
+          },
+          {id: 's-bad', lastUpdateTime: 'not-a-date' as unknown as number},
+        ]);
+
+        const options = component.dropdownOptions();
+        expect(options.length).toBe(3);
+        expect(options[0].label).toContain(' - Chat');
+        expect(options[0].label).not.toContain('Invalid Date');
+        expect(options[1].label).toContain(' - Chat');
+        expect(options[1].label).not.toContain('Invalid Date');
+        expect(options[2].label).toBe('New Chat');
+      });
+    });
   });
 });
