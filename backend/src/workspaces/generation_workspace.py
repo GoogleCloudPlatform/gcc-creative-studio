@@ -15,7 +15,9 @@
 
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
+import datetime
 import logging
+from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -167,7 +169,12 @@ async def ensure_can_reference_inputs(
     ws_auth, authorized = WorkspaceAuth(WorkspaceRepository(db)), set()
 
     async def _auth(ws_id: int | None) -> None:
-        if ws_id is not None and ws_id not in authorized:
+        if ws_id is None:
+            raise HTTPException(
+                403,
+                detail="You do not have permission to access this workspace.",
+            )
+        if ws_id not in authorized:
             await ws_auth.authorize(ws_id, user)
             authorized.add(ws_id)
 
@@ -185,3 +192,108 @@ async def ensure_can_reference_inputs(
             if scope != AssetScopeEnum.SYSTEM:
                 await _auth(ws_id)
     return authorized
+
+
+def is_asset_deleted(asset: object) -> bool:
+    """Returns True when an asset or media item carries a soft-delete timestamp."""
+    return isinstance(getattr(asset, "deleted_at", None), datetime.datetime)
+
+
+def belongs_to_workspace(
+    obj: object, workspace_id: int, *, allow_system_scope: bool = False
+) -> bool:
+    """Checks direct workspace ownership or optional SYSTEM asset scope."""
+    if (
+        allow_system_scope
+        and getattr(obj, "scope", None) == AssetScopeEnum.SYSTEM
+    ):
+        return True
+    obj_ws = getattr(obj, "workspace_id", None)
+    if isinstance(obj_ws, int) and not isinstance(obj_ws, bool):
+        return obj_ws == workspace_id
+    return False
+
+
+async def get_active_media_item(media_repo: Any, item_id: int) -> Any | None:
+    """Fetches a MediaItem, treating soft-deleted items as missing."""
+    media_item = await media_repo.get_by_id(item_id)
+    if media_item is None or is_asset_deleted(media_item):
+        return None
+    return media_item
+
+
+class WorkerReferenceAuthorizer:
+    """Caches caller workspace read checks inside background workers."""
+
+    def __init__(
+        self,
+        db: AsyncSession,
+        workspace_id: int,
+        *,
+        context_workspace_id: int | None = None,
+        user: UserModel | None = None,
+        user_email: str | None = None,
+        workspace_auth_cls: type[WorkspaceAuth] = WorkspaceAuth,
+        workspace_repo_cls: type[WorkspaceRepository] = WorkspaceRepository,
+        user_repo_cls: type[Any] | None = None,
+    ) -> None:
+        self.db = db
+        self.workspace_id = workspace_id
+        self.context_workspace_id = context_workspace_id
+        self._user = user
+        self._user_loaded = user is not None
+        self._user_email = user_email
+        self._workspace_auth_cls = workspace_auth_cls
+        self._workspace_repo_cls = workspace_repo_cls
+        self._user_repo_cls = user_repo_cls
+        self._authorized_workspaces: set[int] = set()
+
+    async def _resolve_user(self) -> UserModel | None:
+        if not self._user_loaded:
+            self._user_loaded = True
+            if self._user_email:
+                repo_cls = self._user_repo_cls
+                if repo_cls is None:
+                    from src.users.repository.user_repository import (  # pylint: disable=import-outside-toplevel
+                        UserRepository,
+                    )
+
+                    repo_cls = UserRepository
+                self._user = await repo_cls(self.db).get_by_email(
+                    self._user_email
+                )
+        return self._user
+
+    async def is_allowed(
+        self,
+        obj: object,
+        *,
+        allow_system_scope: bool = False,
+    ) -> bool:
+        """Returns True iff the caller may read ``obj`` inside the worker."""
+        if belongs_to_workspace(
+            obj, self.workspace_id, allow_system_scope=allow_system_scope
+        ):
+            return True
+        if self.context_workspace_id is not None and belongs_to_workspace(
+            obj,
+            self.context_workspace_id,
+            allow_system_scope=allow_system_scope,
+        ):
+            return True
+        obj_ws = getattr(obj, "workspace_id", None)
+        if not isinstance(obj_ws, int) or isinstance(obj_ws, bool):
+            return False
+        if obj_ws in self._authorized_workspaces:
+            return True
+        worker_user = await self._resolve_user()
+        if worker_user is None:
+            return False
+        try:
+            await self._workspace_auth_cls(
+                self._workspace_repo_cls(self.db)
+            ).authorize(obj_ws, worker_user)
+            self._authorized_workspaces.add(obj_ws)
+            return True
+        except HTTPException:
+            return False

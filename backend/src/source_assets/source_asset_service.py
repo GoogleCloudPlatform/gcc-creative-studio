@@ -45,6 +45,13 @@ from src.common.media_utils import (
 from src.common.storage_service import GcsService
 from src.images.dto.upscale_imagen_dto import UpscaleImagenDto
 from src.images.imagen_service import ImagenService
+from src.images.repository.media_item_repository import MediaRepository
+from src.lineage.lineage_builder import ExplicitPrimarySpec
+from src.lineage.lineage_service import record_lineage_safely
+from src.lineage.schema.item_lineage_model import (
+    LineageItemTypeEnum,
+    LineageRoleEnum,
+)
 from src.multimodal.gemini_service import GeminiService
 from src.source_assets.dto.finalize_upload_dto import (
     FinalizeSourceAssetUploadDto,
@@ -69,12 +76,44 @@ from src.source_assets.schema.source_asset_model import (
 )
 from src.users.repository.user_repository import UserRepository
 from src.users.user_model import UserModel, UserRoleEnum
-from src.workspaces.generation_workspace import ensure_folder_in_workspace
+from src.workspaces.generation_workspace import (
+    ensure_can_reference_inputs,
+    ensure_folder_in_workspace,
+)
 from src.workspaces.repository.workspace_repository import WorkspaceRepository
 from src.workspaces.workspace_auth_guard import WorkspaceAuth
 
 logger = logging.getLogger(__name__)
 MAX_INLINE_THUMBNAIL_BYTES = 50 * 1024 * 1024
+
+
+def _sanitize_filename(filename: str | None, default: str = "asset") -> str:
+    """Returns a single-segment filename safe for temp files and GCS paths."""
+    if not filename:
+        return default
+    cleaned = "".join(ch for ch in filename if ord(ch) >= 32).replace("\\", "/")
+    base = os.path.basename(cleaned).strip()
+    if not base or base in {".", ".."}:
+        return default
+    return base
+
+
+def _resolve_safe_temp_path(
+    temp_dir: str, filename: str | None, default: str = "asset"
+) -> tuple[str, str]:
+    """Resolves a path strictly inside temp_dir and returns (path, safe_name)."""
+    safe_name = _sanitize_filename(filename, default=default)
+    resolved_temp_dir = os.path.realpath(temp_dir)
+    local_path = os.path.realpath(os.path.join(resolved_temp_dir, safe_name))
+    if (
+        os.path.commonpath([resolved_temp_dir, local_path]) != resolved_temp_dir
+        or local_path == resolved_temp_dir
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid filename.",
+        )
+    return local_path, safe_name
 
 
 class SourceAssetService:
@@ -285,6 +324,96 @@ class SourceAssetService:
             user_picture=user_picture,
         )
 
+    async def _record_crop_lineage_if_requested(
+        self,
+        *,
+        user: UserModel,
+        child_asset_id: int | None,
+        workspace_id: int,
+        parent_media_item_id: int | None,
+        parent_media_index: int | None,
+        parent_source_asset_id: int | None,
+        action_summary: str | None,
+        skip_if_exists: bool,
+    ) -> None:
+        if not child_asset_id or (
+            not parent_media_item_id and not parent_source_asset_id
+        ):
+            return
+        db = getattr(self.repo, "db", None)
+        explicit_primary: ExplicitPrimarySpec | None = None
+        try:
+            if parent_media_item_id and parent_media_item_id > 0:
+                if db is None:
+                    return
+                parent_item = await MediaRepository(db).get_by_id(
+                    parent_media_item_id
+                )
+                if parent_item is None:
+                    return
+                if parent_item.workspace_id != workspace_id:
+                    authorized_ws = await ensure_can_reference_inputs(
+                        db,
+                        user,
+                        media_item_ids=[parent_media_item_id],
+                    )
+                    if parent_item.workspace_id not in authorized_ws:
+                        return
+                explicit_primary = ExplicitPrimarySpec(
+                    parent_type=LineageItemTypeEnum.MEDIA_ITEM,
+                    parent_id=parent_media_item_id,
+                    parent_index=max(0, int(parent_media_index or 0)),
+                    role=LineageRoleEnum.CROP_SOURCE.value,
+                    action_summary=action_summary or "Cropped & edited image",
+                )
+            elif (
+                parent_source_asset_id
+                and parent_source_asset_id > 0
+                and parent_source_asset_id != child_asset_id
+            ):
+                parent_asset = await self.repo.get_by_id(parent_source_asset_id)
+                if parent_asset is None:
+                    return
+                if (
+                    parent_asset.workspace_id != workspace_id
+                    and parent_asset.scope != AssetScopeEnum.SYSTEM
+                ):
+                    if db is None:
+                        return
+                    authorized_ws = await ensure_can_reference_inputs(
+                        db,
+                        user,
+                        source_asset_ids=[parent_source_asset_id],
+                    )
+                    if parent_asset.workspace_id not in authorized_ws:
+                        return
+                explicit_primary = ExplicitPrimarySpec(
+                    parent_type=LineageItemTypeEnum.SOURCE_ASSET,
+                    parent_id=parent_source_asset_id,
+                    parent_index=0,
+                    role=LineageRoleEnum.CROP_SOURCE.value,
+                    action_summary=action_summary or "Cropped & edited image",
+                )
+        except HTTPException:
+            return
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "Could not validate crop parent for source_asset %s: %s",
+                child_asset_id,
+                exc,
+            )
+            return
+
+        if explicit_primary is not None:
+            await record_lineage_safely(
+                db,
+                workspace_id=workspace_id,
+                child_type=LineageItemTypeEnum.SOURCE_ASSET,
+                child_id=child_asset_id,
+                explicit_primary=explicit_primary,
+                skip_if_exists=skip_if_exists,
+            )
+
     async def upload_asset(
         self,
         user: UserModel,
@@ -302,6 +431,10 @@ class SourceAssetService:
         title: str | None = None,
         description: str | None = None,
         folder_id: int | None = None,
+        parent_media_item_id: int | None = None,
+        parent_media_index: int | None = None,
+        parent_source_asset_id: int | None = None,
+        action_summary: str | None = None,
     ) -> SourceAssetResponseDto:
         """Handles uploading, de-duplicating, upscaling, and saving a new user asset."""
         contents = file_bytes
@@ -340,6 +473,16 @@ class SourceAssetService:
                         detail="Failed to update asset folder.",
                     )
                 existing_asset = updated_asset
+            await self._record_crop_lineage_if_requested(
+                user=user,
+                child_asset_id=existing_asset.id,
+                workspace_id=workspace_id,
+                parent_media_item_id=parent_media_item_id,
+                parent_media_index=parent_media_index,
+                parent_source_asset_id=parent_source_asset_id,
+                action_summary=action_summary,
+                skip_if_exists=True,
+            )
             return await self._create_asset_response(existing_asset)
 
         # 2. Handle file processing based on type (image vs. video vs. audio)
@@ -357,7 +500,9 @@ class SourceAssetService:
             if is_video:
                 # --- Video Upload Logic ---
                 os.makedirs(temp_dir, exist_ok=True)
-                local_path = os.path.join(temp_dir, filename or "asset")
+                local_path, safe_video_name = _resolve_safe_temp_path(
+                    temp_dir, filename, default="asset"
+                )
                 with open(local_path, "wb") as buffer:
                     buffer.write(contents)
 
@@ -372,7 +517,9 @@ class SourceAssetService:
                 # Upload the original video
                 final_gcs_uri = self.gcs_service.upload_file_to_gcs(
                     local_path=local_path,
-                    destination_blob_name=f"source_assets/{user.id}/{file_hash}/{filename}",
+                    destination_blob_name=(
+                        f"source_assets/{user.id}/{file_hash}/{safe_video_name}"
+                    ),
                     mime_type="video/mp4",
                 )
 
@@ -391,9 +538,10 @@ class SourceAssetService:
 
                 # Determine audio mime type
                 audio_mime = mime_type or "audio/mpeg"
-                file_extension = (
-                    os.path.splitext(filename or "audio.mp3")[1] or ".mp3"
+                safe_audio_name = _sanitize_filename(
+                    filename, default="audio.mp3"
                 )
+                file_extension = os.path.splitext(safe_audio_name)[1] or ".mp3"
 
                 # Upload the audio file directly
                 final_gcs_uri = self.gcs_service.store_to_gcs(
@@ -597,7 +745,7 @@ class SourceAssetService:
             original_gcs_uri=original_gcs_uri,
             gcs_uri=final_gcs_uri,
             thumbnail_gcs_uri=thumbnail_gcs_uri,
-            original_filename=filename or "untitled",
+            original_filename=_sanitize_filename(filename, default="untitled"),
             mime_type=mime_type,
             file_hash=file_hash,
             scope=final_scope,
@@ -607,6 +755,16 @@ class SourceAssetService:
         )
         created_asset = await self.repo.create(new_asset)
         new_asset.id = created_asset.id
+        await self._record_crop_lineage_if_requested(
+            user=user,
+            child_asset_id=new_asset.id,
+            workspace_id=workspace_id,
+            parent_media_item_id=parent_media_item_id,
+            parent_media_index=parent_media_index,
+            parent_source_asset_id=parent_source_asset_id,
+            action_summary=action_summary,
+            skip_if_exists=False,
+        )
 
         return await self._create_asset_response(new_asset)
 
@@ -620,7 +778,13 @@ class SourceAssetService:
         Uses same strategy as: backend/src/brand_guidelines/brand_guideline_service.py
         """
         file_uuid = str(uuid.uuid4())
-        destination_blob_name = f"source_assets/{current_user.id}/uploads/{file_uuid}/{os.path.basename(request_dto.filename)}"
+        safe_upload_name = _sanitize_filename(
+            request_dto.filename, default="asset"
+        )
+        destination_blob_name = (
+            f"source_assets/{current_user.id}/uploads/{file_uuid}/"
+            f"{safe_upload_name}"
+        )
 
         signed_url, gcs_uri = await asyncio.to_thread(
             self.iam_signer.generate_v4_upload_signed_url,
@@ -737,7 +901,9 @@ class SourceAssetService:
             original_gcs_uri=request_dto.gcs_uri,
             gcs_uri=request_dto.gcs_uri,
             thumbnail_gcs_uri=thumbnail_gcs_uri,
-            original_filename=request_dto.filename or "untitled",
+            original_filename=_sanitize_filename(
+                request_dto.filename, default="untitled"
+            ),
             mime_type=mime_type_enum,
             file_hash=file_hash,
             scope=final_scope,
@@ -999,7 +1165,9 @@ class SourceAssetService:
             return await self._create_asset_response(existing_asset)
 
         # 4. Determine details
-        filename = gcs_uri.rsplit("/", maxsplit=1)[-1]
+        filename = _sanitize_filename(
+            gcs_uri.rsplit("/", maxsplit=1)[-1], default="asset"
+        )
         mime_type_guess, _ = mimetypes.guess_type(filename)
         is_video = mime_type_guess and "video" in mime_type_guess
 
@@ -1021,7 +1189,9 @@ class SourceAssetService:
             if is_video:
                 # --- Video Upload Logic ---
                 os.makedirs(temp_dir, exist_ok=True)
-                local_path = os.path.join(temp_dir, filename)
+                local_path, filename = _resolve_safe_temp_path(
+                    temp_dir, filename, default="asset"
+                )
                 with open(local_path, "wb") as buffer:
                     buffer.write(contents)
 

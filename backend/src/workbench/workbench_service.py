@@ -47,10 +47,12 @@ from src.common.schema.media_item_model import (
     SourceAssetLink,
     SourceMediaItemLink,
 )
-from src.common.storage_service import GcsService
+from src.common.storage_service import GcsService, parse_gcs_uri_for_bucket
 from src.folders.agent_output_folder import resolve_agent_output_folder_id
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
 from src.images.repository.media_item_repository import MediaRepository
+from src.lineage.lineage_service import record_lineage_safely
+from src.lineage.schema.item_lineage_model import LineageItemTypeEnum
 from src.projects.schema.project_model import Storyboard
 from src.source_assets.repository.source_asset_repository import (
     SourceAssetRepository,
@@ -577,6 +579,15 @@ class WorkbenchService:
             source_media_items=source_media_items,
         )
         db_item = await self.media_repo.create(new_media_item)
+        await record_lineage_safely(
+            getattr(self.media_repo, "db", None),
+            workspace_id=ctx.output_workspace_id,
+            child_type=LineageItemTypeEnum.MEDIA_ITEM,
+            child_id=db_item.id,
+            child_mime_type=MimeTypeEnum.VIDEO_MP4,
+            source_assets=source_assets,
+            source_media_items=source_media_items,
+        )
 
         executor.submit(
             _process_timeline_in_background,
@@ -726,9 +737,12 @@ class WorkbenchService:
             raise ValueError(f"Unsupported URL scheme: {url}")
 
     def _download_gcs_blob(self, gcs_uri: str, dest: str):
+        expected_bucket = self.gcs_service.bucket_name
+        blob_name = parse_gcs_uri_for_bucket(gcs_uri, expected_bucket)
+        if blob_name is None:
+            raise ValueError("Invalid or disallowed GCS URI.")
         try:
-            bucket_name, blob_name = gcs_uri.replace("gs://", "").split("/", 1)
-            bucket = self.storage_client.bucket(bucket_name)
+            bucket = self.storage_client.bucket(expected_bucket)
             blob = bucket.blob(blob_name)
             blob.download_to_filename(dest)
         except Exception as e:

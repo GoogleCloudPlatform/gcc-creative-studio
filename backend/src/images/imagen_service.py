@@ -14,6 +14,8 @@
 
 
 import asyncio
+import base64
+import binascii
 import io
 import logging
 import os
@@ -50,7 +52,7 @@ from src.common.schema.media_item_model import (
     SourceAssetLink,
     SourceMediaItemLink,
 )
-from src.common.storage_service import GcsService
+from src.common.storage_service import GcsService, parse_gcs_uri_for_bucket
 from src.config.config_service import config_service
 from src.database import WorkerDatabase
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
@@ -65,12 +67,21 @@ from src.images.dto.vto_dto import VtoDto
 from src.images.repository.media_item_repository import MediaRepository
 from src.workspaces.generation_workspace import (
     GenerationContext,
+    WorkerReferenceAuthorizer,
     ensure_can_reference_inputs,
+    get_active_media_item,
+    is_asset_deleted,
     resolve_generation_context,
 )
 from src.images.schema.imagen_result_model import (
     CustomImagenResult,
     ImageGenerationResult,
+)
+from src.lineage.lineage_builder import ExplicitPrimarySpec
+from src.lineage.lineage_service import record_lineage_safely
+from src.lineage.schema.item_lineage_model import (
+    LineageItemTypeEnum,
+    LineageRoleEnum,
 )
 from src.multimodal.gemini_service import GeminiService, PromptTargetEnum
 from src.source_assets.repository.source_asset_repository import (
@@ -203,15 +214,28 @@ def _process_vto_in_background(
                         for inp, role in active_garment_inputs:
                             inputs_to_resolve.append((inp, role))
 
+                        authorizer = WorkerReferenceAuthorizer(
+                            db,
+                            request_dto.workspace_id,
+                            context_workspace_id=request_dto.context_workspace_id,
+                            user=current_user,
+                        )
                         gcs_uris_with_roles = []
                         for inp, role in inputs_to_resolve:
                             if inp.source_asset_id:
                                 asset = await source_asset_repo.get_by_id(
                                     inp.source_asset_id,
                                 )
-                                if not asset:
+                                if (
+                                    not asset
+                                    or is_asset_deleted(asset)
+                                    or not await authorizer.is_allowed(
+                                        asset, allow_system_scope=True
+                                    )
+                                ):
                                     raise ValueError(
-                                        f"Source asset {inp.source_asset_id} not found."
+                                        f"Source asset {inp.source_asset_id} "
+                                        "not found or not accessible."
                                     )
                                 source_assets.append(
                                     SourceAssetLink(
@@ -221,11 +245,15 @@ def _process_vto_in_background(
                                 gcs_uri = asset.gcs_uri
                             elif inp.source_media_item:
                                 media_item_link = inp.source_media_item
-                                parent_item = await media_repo.get_by_id(
+                                parent_item = await get_active_media_item(
+                                    media_repo,
                                     media_item_link.media_item_id,
                                 )
                                 if (
                                     not parent_item
+                                    or not await authorizer.is_allowed(
+                                        parent_item
+                                    )
                                     or not parent_item.gcs_uris
                                     or not (
                                         0
@@ -430,6 +458,15 @@ def _process_vto_in_background(
                             ),
                         }
                         await media_repo.update(media_item_id, update_data)
+                        await record_lineage_safely(
+                            getattr(media_repo, "db", None),
+                            workspace_id=request_dto.workspace_id,
+                            child_type=LineageItemTypeEnum.MEDIA_ITEM,
+                            child_id=media_item_id,
+                            child_mime_type=mime_type,
+                            source_assets=source_assets,
+                            source_media_items=source_media_items,
+                        )
                         worker_logger.info(
                             "Successfully processed VTO job.",
                             extra={
@@ -682,7 +719,7 @@ def _process_image_in_background(
                     start_time = time.monotonic()
                     gcs_output_directory = f"gs://{cfg.GENMEDIA_BUCKET}"
 
-                    # original_prompt was unused
+                    raw_user_prompt = request_dto.prompt
                     if request_dto.enhance_prompt:
                         rewritten_prompt = (
                             await gemini_service.enhance_prompt_from_dto(
@@ -705,13 +742,29 @@ def _process_image_in_background(
                     reference_images_for_api: list[types.Image] = []
                     reference_parts_for_api: list[types.Part] = []
                     grounding_metadata = None
+                    authorizer = WorkerReferenceAuthorizer(
+                        db,
+                        request_dto.workspace_id,
+                        context_workspace_id=request_dto.context_workspace_id,
+                        user=current_user,
+                    )
 
-                    if request_dto.source_asset_ids:
-                        for asset_id in request_dto.source_asset_ids:
-                            source_asset = await source_asset_repo.get_by_id(
-                                asset_id
-                            )
-                            if source_asset:
+                    try:
+                        if request_dto.source_asset_ids:
+                            for asset_id in request_dto.source_asset_ids:
+                                source_asset = (
+                                    await source_asset_repo.get_by_id(asset_id)
+                                )
+                                if (
+                                    not source_asset
+                                    or is_asset_deleted(source_asset)
+                                    or not await authorizer.is_allowed(
+                                        source_asset, allow_system_scope=True
+                                    )
+                                ):
+                                    raise ValueError(
+                                        f"Source asset {asset_id} not found or not accessible."
+                                    )
                                 is_youtube = (
                                     source_asset.asset_type
                                     == AssetTypeEnum.YOUTUBE_VIDEO
@@ -757,25 +810,30 @@ def _process_image_in_background(
                                         "Source asset with ID %s has no GCS URI or external URL.",
                                         asset_id,
                                     )
-                            else:
-                                worker_logger.warning(
-                                    "Source asset with ID %s not found.",
-                                    asset_id,
-                                )
 
-                    if request_dto.source_media_items:
-                        for gen_input in request_dto.source_media_items:
-                            source_media_items_list.append(gen_input)
-                            parent_item = await media_repo.get_by_id(
-                                gen_input.media_item_id,
-                            )
-                            if (
-                                parent_item
-                                and parent_item.gcs_uris
-                                and 0
-                                <= gen_input.media_index
-                                < len(parent_item.gcs_uris)
-                            ):
+                        if request_dto.source_media_items:
+                            for gen_input in request_dto.source_media_items:
+                                parent_item = await get_active_media_item(
+                                    media_repo,
+                                    gen_input.media_item_id,
+                                )
+                                if (
+                                    not parent_item
+                                    or not await authorizer.is_allowed(
+                                        parent_item
+                                    )
+                                    or not parent_item.gcs_uris
+                                    or not (
+                                        0
+                                        <= gen_input.media_index
+                                        < len(parent_item.gcs_uris)
+                                    )
+                                ):
+                                    raise ValueError(
+                                        f"Source media item {gen_input.media_item_id} at index "
+                                        f"{gen_input.media_index} is missing or not accessible."
+                                    )
+                                source_media_items_list.append(gen_input)
                                 gcs_uri = parent_item.gcs_uris[
                                     gen_input.media_index
                                 ]
@@ -796,20 +854,29 @@ def _process_image_in_background(
                                             mime_type=parent_item.mime_type,
                                         ),
                                     )
-                            else:
-                                worker_logger.warning(
-                                    "Could not find or use generated_input: %s at index %s",
-                                    gen_input.media_item_id,
-                                    gen_input.media_index,
-                                )
 
-                    if request_dto.reference_video:
-                        ref = request_dto.reference_video
-                        if ref.type == "media_item":
-                            parent_item = await media_repo.get_by_id(ref.id)
-                            if parent_item and parent_item.gcs_uris:
+                        if request_dto.reference_video:
+                            ref = request_dto.reference_video
+                            if ref.type == "media_item":
+                                parent_item = await get_active_media_item(
+                                    media_repo, ref.id
+                                )
+                                if (
+                                    not parent_item
+                                    or not await authorizer.is_allowed(
+                                        parent_item
+                                    )
+                                    or not parent_item.gcs_uris
+                                ):
+                                    worker_logger.warning(
+                                        "Reference media item %s not found, not accessible, or has no uris.",
+                                        ref.id,
+                                    )
+                                    raise ValueError(
+                                        f"Reference media item {ref.id} not found or has no uris."
+                                    )
                                 index = ref.index or 0
-                                if not (0 <= index < len(parent_item.gcs_uris)):
+                                if not 0 <= index < len(parent_item.gcs_uris):
                                     worker_logger.warning(
                                         "Reference media item %s index %s out of bounds.",
                                         ref.id,
@@ -851,18 +918,23 @@ def _process_image_in_background(
                                         )
                                     )
                             else:
-                                worker_logger.warning(
-                                    "Reference media item %s not found or has no uris.",
-                                    ref.id,
+                                video_asset = await source_asset_repo.get_by_id(
+                                    ref.id
                                 )
-                                raise ValueError(
-                                    f"Reference media item {ref.id} not found or has no uris."
-                                )
-                        else:
-                            video_asset = await source_asset_repo.get_by_id(
-                                ref.id
-                            )
-                            if video_asset:
+                                if (
+                                    not video_asset
+                                    or is_asset_deleted(video_asset)
+                                    or not await authorizer.is_allowed(
+                                        video_asset, allow_system_scope=True
+                                    )
+                                ):
+                                    worker_logger.warning(
+                                        "Reference video asset %s not found or not accessible.",
+                                        ref.id,
+                                    )
+                                    raise ValueError(
+                                        f"Reference video asset {ref.id} not found."
+                                    )
                                 is_youtube = (
                                     video_asset.asset_type
                                     == AssetTypeEnum.YOUTUBE_VIDEO
@@ -911,14 +983,19 @@ def _process_image_in_background(
                                     raise ValueError(
                                         f"Reference video asset {ref.id} has no valid URI/URL."
                                     )
-                            else:
-                                worker_logger.warning(
-                                    "Reference video asset %s not found.",
-                                    ref.id,
-                                )
-                                raise ValueError(
-                                    f"Reference video asset {ref.id} not found."
-                                )
+                    except Exception as ref_err:
+                        worker_logger.error(
+                            "Image reference resolution failed: %s",
+                            ref_err,
+                        )
+                        await media_repo.update(
+                            media_item_id,
+                            {
+                                "status": JobStatusEnum.FAILED,
+                                "error_message": str(ref_err),
+                            },
+                        )
+                        return
 
                     if request_dto.external_url:
                         youtube_url = request_dto.external_url
@@ -1294,6 +1371,16 @@ def _process_image_in_background(
                                 )
 
                         await media_repo.update(media_item_id, update_data)
+                        await record_lineage_safely(
+                            getattr(media_repo, "db", None),
+                            workspace_id=request_dto.workspace_id,
+                            child_type=LineageItemTypeEnum.MEDIA_ITEM,
+                            child_id=media_item_id,
+                            child_mime_type=mime_type,
+                            user_prompt=raw_user_prompt,
+                            source_assets=source_assets,
+                            source_media_items=source_media_items_list,
+                        )
                         worker_logger.info(
                             "Successfully processed image job %s",
                             media_item_id,
@@ -1342,6 +1429,7 @@ def _process_upload_upscale_in_background(
     scope: AssetScopeEnum | None = None,
     enhance_input_image: bool | None = None,
     image_preservation_factor: float | None = None,
+    media_index: int = 0,
 ):
     """Background worker to handle image upscale, GCS upload, and DB update."""
     # time is removed
@@ -1414,15 +1502,20 @@ def _process_upload_upscale_in_background(
                         imagen_service=imagen_service,
                     )
 
+                    _ = gcs_uri  # Caller-supplied URIs must not be used directly
                     final_upscaled_uri = None
-                    final_original_uri = gcs_uri
-                    used_source_asset_id = source_asset_id
+                    final_original_uri = None
+                    used_source_asset_id = None
+                    used_media_index = max(0, int(media_index or 0))
 
                     inherited_titles = None
                     inherited_descriptions = None
 
                     try:
                         start_time = time.monotonic()
+                        authorizer = WorkerReferenceAuthorizer(
+                            db, workspace_id, user=user
+                        )
 
                         # --- Case 1: New file upload ---
                         if file_bytes:
@@ -1459,13 +1552,32 @@ def _process_upload_upscale_in_background(
                             inherited_descriptions = asset_response.descriptions
 
                         # --- Case 2: Existing SourceAsset ---
-                        elif source_asset_id:
-                            existing_asset = await source_asset_repo.get_by_id(
-                                source_asset_id,
-                            )
-                            if not existing_asset:
+                        elif (
+                            source_asset_id is not None
+                            and source_asset_id != ""
+                        ):
+                            try:
+                                parsed_asset_id = int(source_asset_id)
+                            except (ValueError, TypeError) as exc:
                                 raise ValueError(
-                                    f"Source asset {source_asset_id} not found",
+                                    f"Invalid source asset id: {source_asset_id}"
+                                ) from exc
+                            existing_asset = (
+                                await source_asset_repo.get_by_id(
+                                    parsed_asset_id,
+                                )
+                                if parsed_asset_id > 0
+                                else None
+                            )
+                            if (
+                                not existing_asset
+                                or is_asset_deleted(existing_asset)
+                                or not await authorizer.is_allowed(
+                                    existing_asset, allow_system_scope=True
+                                )
+                            ):
+                                raise ValueError(
+                                    f"Source asset {source_asset_id} not found or not accessible",
                                 )
                             final_original_uri = existing_asset.gcs_uri
                             used_source_asset_id = existing_asset.id
@@ -1481,23 +1593,47 @@ def _process_upload_upscale_in_background(
 
                         # --- Case 3: Existing MediaItem ---
                         elif media_item_id_existing:
-                            existing_media = await media_repo.get_by_id(
+                            existing_media = await get_active_media_item(
+                                media_repo,
                                 media_item_id_existing,
                             )
-                            if not existing_media:
+                            if (
+                                not existing_media
+                                or not await authorizer.is_allowed(
+                                    existing_media
+                                )
+                            ):
                                 raise ValueError(
                                     f"Media item {media_item_id_existing} "
-                                    f"not found",
+                                    f"not found or not accessible",
                                 )
 
-                            # Use the first original URI if available, else the
-                            # first generation URI
                             if existing_media.original_gcs_uris:
-                                final_original_uri = (
-                                    existing_media.original_gcs_uris[0]
+                                safe_orig_idx = (
+                                    used_media_index
+                                    if 0
+                                    <= used_media_index
+                                    < len(existing_media.original_gcs_uris)
+                                    else 0
                                 )
+                                final_original_uri = (
+                                    existing_media.original_gcs_uris[
+                                        safe_orig_idx
+                                    ]
+                                )
+                                used_media_index = safe_orig_idx
                             elif existing_media.gcs_uris:
-                                final_original_uri = existing_media.gcs_uris[0]
+                                safe_gen_idx = (
+                                    used_media_index
+                                    if 0
+                                    <= used_media_index
+                                    < len(existing_media.gcs_uris)
+                                    else 0
+                                )
+                                final_original_uri = existing_media.gcs_uris[
+                                    safe_gen_idx
+                                ]
+                                used_media_index = safe_gen_idx
                             else:
                                 raise ValueError(
                                     f"Media item {media_item_id_existing} "
@@ -1505,6 +1641,12 @@ def _process_upload_upscale_in_background(
                                 )
                             inherited_titles = existing_media.titles
                             inherited_descriptions = existing_media.descriptions
+
+                        else:
+                            raise ValueError(
+                                "Either file_bytes, source_asset_id, or "
+                                "media_item_id_existing is required."
+                            )
 
                         # --- Perform Upscaling ---
                         if not final_original_uri and not final_upscaled_uri:
@@ -1557,10 +1699,19 @@ def _process_upload_upscale_in_background(
 
                         # --- Finalize ---
                         source_assets_list = []
+                        source_media_items_list = []
                         if used_source_asset_id:
                             source_assets_list.append(
                                 SourceAssetLink(
                                     asset_id=int(used_source_asset_id),
+                                    role=AssetRoleEnum.INPUT,
+                                ).model_dump(),
+                            )
+                        elif media_item_id_existing:
+                            source_media_items_list.append(
+                                SourceMediaItemLink(
+                                    media_item_id=int(media_item_id_existing),
+                                    media_index=used_media_index,
                                     role=AssetRoleEnum.INPUT,
                                 ).model_dump(),
                             )
@@ -1633,7 +1784,44 @@ def _process_upload_upscale_in_background(
                                 else None
                             ),
                         }
+                        if source_media_items_list:
+                            update_data["source_media_items"] = (
+                                source_media_items_list
+                            )
                         await media_repo.update(media_item_id, update_data)
+
+                        upscale_summary = (
+                            f"Upscaled ({upscale_factor})"
+                            if upscale_factor
+                            else "Upscaled image"
+                        )
+                        upscale_primary: ExplicitPrimarySpec | None = None
+                        if media_item_id_existing:
+                            upscale_primary = ExplicitPrimarySpec(
+                                parent_type=LineageItemTypeEnum.MEDIA_ITEM,
+                                parent_id=int(media_item_id_existing),
+                                parent_index=used_media_index,
+                                role=LineageRoleEnum.UPSCALE_SOURCE.value,
+                                action_summary=upscale_summary,
+                            )
+                        elif used_source_asset_id:
+                            upscale_primary = ExplicitPrimarySpec(
+                                parent_type=LineageItemTypeEnum.SOURCE_ASSET,
+                                parent_id=int(used_source_asset_id),
+                                parent_index=0,
+                                role=LineageRoleEnum.UPSCALE_SOURCE.value,
+                                action_summary=upscale_summary,
+                            )
+                        await record_lineage_safely(
+                            getattr(media_repo, "db", None),
+                            workspace_id=workspace_id,
+                            child_type=LineageItemTypeEnum.MEDIA_ITEM,
+                            child_id=media_item_id,
+                            child_mime_type=MimeTypeEnum.IMAGE_PNG,
+                            source_assets=source_assets_list,
+                            source_media_items=source_media_items_list,
+                            explicit_primary=upscale_primary,
+                        )
                         worker_logger.info(
                             "Upscale job %s completed successfully.",
                             media_item_id,
@@ -1785,13 +1973,12 @@ class ImagenService:
         user: UserModel,
         executor: ThreadPoolExecutor,
         workspace_id: int,
-        gcs_uri: str,
         mime_type: str,
         # original_filename is removed
         scope: AssetScopeEnum | None = None,
         file_bytes: bytes | None = None,
         filename: str | None = None,
-        source_asset_id: str | None = None,
+        source_asset_id: int | None = None,
         media_item_id_existing: int | None = None,
         upscale_factor: str | None = None,
         aspect_ratio: AspectRatioEnum | None = None,
@@ -1800,6 +1987,7 @@ class ImagenService:
         image_preservation_factor: float | None = None,
         folder_id: int | None = None,
         parent_media_item_id: int | None = None,
+        media_index: int = 0,
     ) -> MediaItemResponse:
         """Starts a background job to upload and/or upscale an image.
 
@@ -1807,7 +1995,6 @@ class ImagenService:
             user: The current user.
             executor: ThreadPoolExecutor for background tasks.
             workspace_id: The ID of the workspace.
-            gcs_uri: The GCS URI of the image if it's already in GCS.
             mime_type: The MIME type of the image.
             # original_filename is removed
             scope: The scope of the asset (e.g., WORKSPACE, USER).
@@ -1823,19 +2010,37 @@ class ImagenService:
             folder_id: Optional gallery folder of the workspace to save the
                 result into; the root folder when omitted.
             parent_media_item_id: Optional parent MediaItem ID for revision lineage.
+            media_index: Index of the image within ``media_item_id_existing``.
 
         Returns:
             A MediaItemResponse representing the placeholder item.
         """
 
         parsed_asset_id: int | None = None
-        if not file_bytes and source_asset_id:
-            try:
-                parsed_asset_id = int(source_asset_id)
-            except (ValueError, TypeError) as exc:
-                raise ValueError(
-                    f"Invalid source asset id: {source_asset_id}"
-                ) from exc
+        if not file_bytes:
+            if source_asset_id is not None:
+                if source_asset_id <= 0:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Invalid source asset id: {source_asset_id}",
+                    )
+                parsed_asset_id = source_asset_id
+            elif (
+                media_item_id_existing is not None
+                and media_item_id_existing <= 0
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid media item id: {media_item_id_existing}",
+                )
+            elif not media_item_id_existing:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "Either a file upload, source_asset_id, or "
+                        "media_item_id_existing is required."
+                    ),
+                )
 
         ctx = await self._authorize_generation_target(
             user=user,
@@ -1856,23 +2061,31 @@ class ImagenService:
         if not file_bytes:
             if parsed_asset_id is not None:
                 asset = await self.source_asset_repo.get_by_id(parsed_asset_id)
-                if not asset:
-                    raise ValueError(
-                        f"Invalid source asset id: {source_asset_id}"
+                if not asset or is_asset_deleted(asset):
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Source asset {parsed_asset_id} not found",
                     )
                 target_gcs_uri = asset.gcs_uri
 
             elif media_item_id_existing:
                 # It's an existing MediaItem
-                media = await self.media_repo.get_by_id(media_item_id_existing)
+                media = await get_active_media_item(
+                    self.media_repo, media_item_id_existing
+                )
                 if not media:
-                    raise ValueError(
-                        f"Media item {media_item_id_existing} not found"
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Media item {media_item_id_existing} not found",
                     )
-                # We don't strictly need the URI here as the worker
-                # will fetch it,
-                # but good to validate existence.
-                target_gcs_uri = media.gcs_uris[0] if media.gcs_uris else None
+                safe_idx = (
+                    media_index
+                    if media.gcs_uris and 0 <= media_index < len(media.gcs_uris)
+                    else 0
+                )
+                target_gcs_uri = (
+                    media.gcs_uris[safe_idx] if media.gcs_uris else None
+                )
 
         if target_gcs_uri and not file_bytes:
             # Download bytes for validation to ensure error feedback
@@ -1957,19 +2170,20 @@ class ImagenService:
             media_item_id=media_item_id,
             workspace_id=ctx.output_workspace_id,
             user=user,
-            gcs_uri=gcs_uri,
+            gcs_uri=None,
             file_bytes=file_bytes,
             filename=filename,
             upscale_factor=upscale_factor,
             # original_filename=original_filename,
             aspect_ratio=aspect_ratio,
             asset_type=asset_type,
-            source_asset_id=source_asset_id,
+            source_asset_id=parsed_asset_id,
             media_item_id_existing=media_item_id_existing,
             mime_type=mime_type,
             scope=scope,
             enhance_input_image=enhance_input_image,
             image_preservation_factor=image_preservation_factor,
+            **({"media_index": media_index} if media_index else {}),
         )
 
         logger.info(
@@ -2216,31 +2430,39 @@ class ImagenService:
                 else request_dto.mime_type
             )
 
-            if request_dto.user_image.startswith(
-                "gs://"
-            ) or request_dto.user_image.startswith("http"):
+            user_image = request_dto.user_image.strip()
+            if user_image.lower().startswith("gs://"):
+                if (
+                    parse_gcs_uri_for_bucket(
+                        user_image, self.gcs_service.bucket_name
+                    )
+                    is None
+                ):
+                    raise ValueError("Invalid or disallowed GCS URI.")
                 image_for_api = types.Image(
-                    gcs_uri=request_dto.user_image,
+                    gcs_uri=user_image,
                     mime_type=mime_type_str,
                 )
-                if request_dto.user_image.startswith("gs://"):
-                    orig_bytes = self.gcs_service.download_bytes_from_gcs(
-                        request_dto.user_image,
-                    )
+                orig_bytes = self.gcs_service.download_bytes_from_gcs(
+                    user_image,
+                )
+            elif user_image.lower().startswith(("http://", "https://")):
+                image_for_api = types.Image(
+                    gcs_uri=user_image,
+                    mime_type=mime_type_str,
+                )
             else:
-                import base64
-
                 try:
-                    orig_bytes = base64.b64decode(request_dto.user_image)
-                    image_for_api = types.Image(
-                        image_bytes=orig_bytes,
-                        mime_type=mime_type_str,
-                    )
-                except Exception:
-                    image_for_api = types.Image(
-                        gcs_uri=request_dto.user_image,
-                        mime_type=mime_type_str,
-                    )
+                    orig_bytes = base64.b64decode(user_image, validate=True)
+                except (binascii.Error, ValueError) as decode_err:
+                    raise ValueError(
+                        "Invalid user_image: expected a valid GCS URI or "
+                        "base64-encoded image."
+                    ) from decode_err
+                image_for_api = types.Image(
+                    image_bytes=orig_bytes,
+                    mime_type=mime_type_str,
+                )
 
             # Determine original dimensions
             orig_w, orig_h = None, None

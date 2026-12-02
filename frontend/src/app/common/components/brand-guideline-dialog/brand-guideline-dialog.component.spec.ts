@@ -164,4 +164,54 @@ describe('BrandGuidelineDialogComponent', () => {
     expect(component.isEditing).toBeFalse();
     expect(fixture.nativeElement.querySelector('form')).not.toBeNull();
   });
+
+  it('strips Markdown syntax in collapsed summaries while preserving snake_case and expanded markdown', async () => {
+    await setup({
+      workspaceId: 4,
+      canEdit: false,
+      guideline: {
+        ...sampleGuideline,
+        toneOfVoiceSummary:
+          '### Brand Tone\nAdopt **confident**, ***bold italic***, **bold *nested* copy**, and _modern_ tone for `brand_voice_v2` and __snake_case__.\n* **Clarity:** Use [guides](https://example.com) and ![icon](https://example.com/i.png).\n1. Stay concise.',
+        visualStyleSummary:
+          '#### 1. Core Aesthetic\n> Clean **Bauhaus** lines.\n---\n| Key | Val |\n| --- | --- |\n| Accent | Orange |',
+      },
+    });
+
+    const el = fixture.nativeElement as HTMLElement;
+    const previews = Array.from(el.querySelectorAll('p.line-clamp-3')).map(
+      p => p.textContent?.trim() ?? '',
+    );
+    expect(previews.length).toBe(2);
+    expect(previews[0]).not.toContain('###');
+    expect(previews[0]).not.toContain('*');
+    expect(previews[0]).not.toContain('__');
+    expect(previews[0]).not.toContain('https://example.com');
+    expect(previews[0]).toContain('Brand Tone');
+    expect(previews[0]).toContain('confident');
+    expect(previews[0]).toContain('bold italic');
+    expect(previews[0]).toContain('bold nested copy');
+    expect(previews[0]).toContain('brand_voice_v2');
+    expect(previews[0]).toContain('snake_case');
+    expect(previews[0]).toContain('guides');
+    expect(previews[1]).not.toContain('####');
+    expect(previews[1]).not.toContain('*');
+    expect(previews[1]).not.toContain('---');
+    expect(previews[1]).toContain('Core Aesthetic');
+    expect(previews[1]).toContain('Bauhaus');
+
+    component.toggleToneOfVoiceExpansion();
+    fixture.detectChanges();
+    expect(el.querySelector('markdown.markdown-content')).not.toBeNull();
+  });
+
+  it('keeps spaced asterisks in collapsed previews while stripping emphasis', async () => {
+    await setup({workspaceId: 4, canEdit: false, guideline: sampleGuideline});
+
+    expect(component.getCollapsedPreview('a * b * c')).toBe('a * b * c');
+    expect(component.getCollapsedPreview('***x***')).toBe('x');
+    expect(component.getCollapsedPreview('**bold** and *it*')).toBe(
+      'bold and it',
+    );
+  });
 });

@@ -18,12 +18,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Path, Query
 
-from src.auth.auth_guard import get_current_user
+from src.auth.auth_guard import RoleChecker, get_current_user
 from src.folders.repository.folder_repository import FolderRepository
 from src.galleries.repository.unified_gallery_repository import (
     UnifiedGalleryRepository,
 )
-from src.users.user_model import UserModel
+from src.users.user_model import UserModel, UserRoleEnum
 from src.workflows.dto.workflow_run_dto import (
     KEY_MAX_LENGTH,
     OPTIONAL_KEY_PATTERN,
@@ -59,27 +59,68 @@ router = APIRouter(
     tags=["Workflows Executor"],
     responses={404: {"description": "Not found"}},
     route_class=StructuredErrorRoute,
+    dependencies=[
+        Depends(
+            RoleChecker(
+                allowed_roles=[
+                    UserRoleEnum.USER,
+                    UserRoleEnum.ADMIN,
+                ]
+            )
+        )
+    ],
 )
+
+
+def _resolve_downstream_auth(
+    authorization: str | None,
+    x_user_authorization: str | None,
+) -> str | None:
+    """Matches ``get_current_user`` header precedence for downstream calls."""
+    if x_user_authorization and x_user_authorization.strip():
+        token = (
+            x_user_authorization.replace("Bearer ", "")
+            .replace("bearer ", "")
+            .strip()
+        )
+        return f"Bearer {token}" if token else None
+    return authorization
 
 
 @router.post("/generate_text")
 async def generate_text(
     request: GenerateTextRequest,
     authorization: Annotated[str | None, Header()] = None,
+    x_user_authorization: Annotated[
+        str | None, Header(alias="X-User-Authorization")
+    ] = None,
     current_user: UserModel = Depends(get_current_user),
     run_repository: WorkflowRunRepository = Depends(),
+    workspace_auth: WorkspaceAuth = Depends(),
     service: WorkflowsExecutorService = Depends(),
 ):
+    if request.workspace_id is not None:
+        await workspace_auth.authorize(
+            workspace_id=request.workspace_id,
+            user=current_user,
+        )
     guard = StepIdempotencyGuard.from_request(
         request, current_user.id, run_repository
     )
-    return await service.generate_text(request, authorization, guard=guard)
+    return await service.generate_text(
+        request,
+        _resolve_downstream_auth(authorization, x_user_authorization),
+        guard=guard,
+    )
 
 
 @router.post("/image")
 async def execute_image(
     request: ImageStepRequest,
     authorization: Annotated[str | None, Header()] = None,
+    x_user_authorization: Annotated[
+        str | None, Header(alias="X-User-Authorization")
+    ] = None,
     current_user: UserModel = Depends(get_current_user),
     run_repository: WorkflowRunRepository = Depends(),
     service: WorkflowsExecutorService = Depends(),
@@ -87,13 +128,20 @@ async def execute_image(
     guard = StepIdempotencyGuard.from_request(
         request, current_user.id, run_repository
     )
-    return await service.execute_image(request, authorization, guard=guard)
+    return await service.execute_image(
+        request,
+        _resolve_downstream_auth(authorization, x_user_authorization),
+        guard=guard,
+    )
 
 
 @router.post("/generate_video")
 async def generate_video(
     request: GenerateVideoRequest,
     authorization: Annotated[str | None, Header()] = None,
+    x_user_authorization: Annotated[
+        str | None, Header(alias="X-User-Authorization")
+    ] = None,
     current_user: UserModel = Depends(get_current_user),
     run_repository: WorkflowRunRepository = Depends(),
     service: WorkflowsExecutorService = Depends(),
@@ -101,13 +149,20 @@ async def generate_video(
     guard = StepIdempotencyGuard.from_request(
         request, current_user.id, run_repository
     )
-    return await service.generate_video(request, authorization, guard=guard)
+    return await service.generate_video(
+        request,
+        _resolve_downstream_auth(authorization, x_user_authorization),
+        guard=guard,
+    )
 
 
 @router.post("/generate_audio")
 async def generate_audio(
     request: GenerateAudioRequest,
     authorization: Annotated[str | None, Header()] = None,
+    x_user_authorization: Annotated[
+        str | None, Header(alias="X-User-Authorization")
+    ] = None,
     current_user: UserModel = Depends(get_current_user),
     run_repository: WorkflowRunRepository = Depends(),
     service: WorkflowsExecutorService = Depends(),
@@ -115,7 +170,11 @@ async def generate_audio(
     guard = StepIdempotencyGuard.from_request(
         request, current_user.id, run_repository
     )
-    return await service.generate_audio(request, authorization, guard=guard)
+    return await service.generate_audio(
+        request,
+        _resolve_downstream_auth(authorization, x_user_authorization),
+        guard=guard,
+    )
 
 
 @router.post("/resolve-loop-items")

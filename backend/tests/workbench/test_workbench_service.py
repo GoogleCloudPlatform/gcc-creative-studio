@@ -54,6 +54,7 @@ def fixture_service():
         "src.workbench.workbench_service.storage.Client"
     ) as mock_storage_client:
         mock_gcs_service = AsyncMock()
+        mock_gcs_service.bucket_name = "test-bucket"
         mock_timeline_repo = AsyncMock()
         mock_media_repo = AsyncMock()
         mock_source_asset_repo = AsyncMock()
@@ -621,3 +622,39 @@ async def test_create_and_update_timeline_reject_foreign_storyboard_403(
         await service.update_timeline(1, payload, current_user=user)
     assert exc_update.value.status_code == 403
     service.mock_timeline_repo.update_timeline.assert_not_awaited()
+
+
+def test_download_gcs_blob_allows_configured_bucket(service, tmp_path):
+    dest = str(tmp_path / "clip.mp4")
+    mock_blob = MagicMock()
+    mock_bucket = MagicMock()
+    mock_bucket.blob.return_value = mock_blob
+    service.storage_client.bucket.return_value = mock_bucket
+
+    service._download_gcs_blob("gs://test-bucket/videos/clip.mp4", dest)
+
+    service.storage_client.bucket.assert_called_once_with("test-bucket")
+    mock_bucket.blob.assert_called_once_with("videos/clip.mp4")
+    mock_blob.download_to_filename.assert_called_once_with(dest)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "gs://other-bucket/clip.mp4",
+        "gs://test-bucket-evil/clip.mp4",
+        "gs://test-bucket/",
+        "gs://test-bucket",
+        "gs:///clip.mp4",
+        "http://example.com/clip.mp4",
+    ],
+)
+def test_download_gcs_blob_rejects_disallowed_or_malformed_uri(
+    service, tmp_path, uri
+):
+    service.storage_client.bucket.reset_mock()
+
+    with pytest.raises(ValueError, match="Invalid or disallowed GCS URI"):
+        service._download_gcs_blob(uri, str(tmp_path / "clip.mp4"))
+
+    service.storage_client.bucket.assert_not_called()

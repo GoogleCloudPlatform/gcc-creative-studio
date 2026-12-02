@@ -89,6 +89,9 @@ describe('MediaDetailComponent', () => {
       getAsset: jasmine
         .createSpy('getAsset')
         .and.returnValue(of({} as GalleryItem)),
+      getItemLineage: jasmine
+        .createSpy('getItemLineage')
+        .and.returnValue(of({spine: [], derivatives: []})),
       createTemplateFromMediaItem: jasmine
         .createSpy('createTemplateFromMediaItem')
         .and.returnValue(of({id: 'new-template-id'})),
@@ -622,10 +625,10 @@ describe('MediaDetailComponent', () => {
       expect(historySection).not.toBeNull();
       const items = historySection?.querySelectorAll('li') ?? [];
       expect(items.length).toBe(2);
-      expect(items[0].textContent).toContain('Warm acoustic folk intro');
-      expect(items[1].textContent).toContain(
+      expect(items[0].textContent).toContain(
         'Add upright bass and brushed snare in chorus',
       );
+      expect(items[1].textContent).toContain('Warm acoustic folk intro');
     });
 
     it('separates originalPrompt, synthesizedPrompt, and negativePrompt for non-JSON audio items', () => {
@@ -693,9 +696,9 @@ describe('MediaDetailComponent', () => {
         host.querySelector('[data-testid="audio-iteration-history-section"]'),
       ).not.toBeNull();
 
-      expect(component.getSourceAssetRouteId({assetId: 88})).toBe(88);
+      expect(component.getSourceAssetRouteId({assetId: 88} as any)).toBe(88);
       expect(
-        component.getSourceAssetRouteId({sourceAssetId: 'legacy-99'}),
+        component.getSourceAssetRouteId({sourceAssetId: 'legacy-99'} as any),
       ).toBe('legacy-99');
     });
 
@@ -1053,6 +1056,347 @@ describe('MediaDetailComponent', () => {
       component.openPromoteDialog();
       expect(mockDialog.open).toHaveBeenCalled();
       expect(mockGalleryService.getMedia).toHaveBeenCalledWith(201);
+    });
+  });
+
+  describe('cross-modal item lineage', () => {
+    const loadLineageItem = (overrides: Partial<GalleryItem>): HTMLElement => {
+      mockGalleryService.getMedia.and.returnValue(
+        of({
+          id: 40,
+          workspaceId: 1,
+          createdAt: '2026-07-08T22:20:10Z',
+          itemType: 'media_item',
+          status: 'COMPLETED',
+          mimeType: 'image/png',
+          gcsUris: [],
+          presignedUrls: ['https://example.com/item.png'],
+          presignedThumbnailUrls: ['https://example.com/thumb.png'],
+          metadata: {},
+          ...overrides,
+        } as GalleryItem),
+      );
+      component.fetchMediaDetails(overrides.id ?? 40, false);
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    };
+
+    it('renders descending Iteration History spine, deleted tombstones, and Derived Items', () => {
+      mockGalleryService.getItemLineage.and.returnValue(
+        of({
+          spine: [
+            {
+              itemType: 'source_asset',
+              id: 10,
+              mediaIndex: 0,
+              mimeType: 'image/jpeg',
+              prompt: 'Uploaded: bottle.jpg',
+              thumbnailUrl: 'https://example.com/a10.jpg',
+              deleted: false,
+            },
+            {
+              itemType: 'media_item',
+              id: 20,
+              mediaIndex: 2,
+              mimeType: 'image/png',
+              role: 'image_edit_source',
+              prompt: 'Place bottle on wet slate rock',
+              thumbnailUrl: 'https://example.com/m20_2.jpg',
+              deleted: false,
+            },
+            {
+              itemType: 'media_item',
+              id: 30,
+              mediaIndex: 0,
+              mimeType: 'video/mp4',
+              role: 'start_frame',
+              prompt: 'Removed intermediate video',
+              deleted: true,
+            },
+            {
+              itemType: 'media_item',
+              id: 40,
+              mediaIndex: 0,
+              mimeType: 'video/mp4',
+              role: 'omni_edit_source',
+              prompt: 'Add golden hour light rays',
+              thumbnailUrl: 'https://example.com/m40.jpg',
+              deleted: false,
+            },
+          ],
+          derivatives: [
+            {
+              itemType: 'media_item',
+              id: 55,
+              mediaIndex: 0,
+              mimeType: 'video/mp4',
+              role: 'omni_edit_source',
+              prompt: 'Add rain reflections',
+              thumbnailUrl: 'https://example.com/m55.jpg',
+              deleted: false,
+            },
+          ],
+        }),
+      );
+
+      const host = loadLineageItem({
+        id: 40,
+        mimeType: 'video/mp4',
+        originalPrompt: 'Add golden hour light rays',
+      });
+
+      expect(mockGalleryService.getItemLineage).toHaveBeenCalledWith(
+        'media_item',
+        40,
+      );
+
+      const steps = host.querySelectorAll('[data-testid="lineage-spine-step"]');
+      expect(steps.length).toBe(4);
+
+      // Step 4 (top): Current version has no self-link and displays "Current"
+      expect(steps[0].textContent).toContain('4');
+      expect(steps[0].textContent).toContain('Omni Edit');
+      expect(steps[0].textContent).toContain('Current');
+      expect(
+        steps[0].querySelector('[data-testid="lineage-step-link"]'),
+      ).toBeNull();
+
+      // Step 3: Soft-deleted step renders tombstone instead of link
+      expect(steps[1].textContent).toContain('3');
+      expect(
+        steps[1].querySelector('[data-testid="lineage-step-deleted"]'),
+      ).not.toBeNull();
+      expect(
+        steps[1].querySelector('[data-testid="lineage-step-link"]'),
+      ).toBeNull();
+      expect(steps[1].textContent).toContain('Removed intermediate video');
+
+      // Step 2: Intermediate variation with clickable link & img_index query param
+      expect(steps[2].textContent).toContain('2');
+      expect(steps[2].textContent).toContain('Edited');
+      expect(steps[2].textContent).toContain('Image #20 · Var 3');
+      expect(
+        component.getLineageNodeQueryParams(
+          component.lineageSpineDescending()[2],
+        ),
+      ).toEqual({img_index: 2});
+
+      // Step 1 (bottom): Uploaded root asset
+      expect(steps[3].textContent).toContain('1');
+      expect(steps[3].textContent).toContain('Uploaded');
+      expect(steps[3].textContent).toContain('Asset #10');
+      expect(steps[3].textContent).toContain('Uploaded: bottle.jpg');
+
+      // Derived Items section renders active downstream child
+      const derivedSection = host.querySelector(
+        '[data-testid="derived-items-section"]',
+      );
+      expect(derivedSection).not.toBeNull();
+      const derivedTiles = host.querySelectorAll(
+        '[data-testid="derived-item-tile"]',
+      );
+      expect(derivedTiles.length).toBe(1);
+      expect(derivedTiles[0].textContent).toContain('Omni Edit');
+    });
+
+    it('deduplicates immediate primary parent from Referenced Assets while keeping secondary ingredients', () => {
+      mockGalleryService.getItemLineage.and.returnValue(
+        of({
+          spine: [
+            {
+              itemType: 'media_item',
+              id: 200,
+              mediaIndex: 1,
+              mimeType: 'video/mp4',
+              prompt: 'Original hero shot',
+              deleted: false,
+            },
+            {
+              itemType: 'media_item',
+              id: 300,
+              mediaIndex: 0,
+              mimeType: 'video/mp4',
+              role: 'omni_edit_source',
+              prompt: 'Add logo overlay',
+              deleted: false,
+            },
+          ],
+          derivatives: [],
+        }),
+      );
+
+      const host = loadLineageItem({
+        id: 300,
+        mimeType: 'video/mp4',
+        enrichedSourceAssets: [
+          {
+            assetId: 91,
+            gcsUri: 'gs://b/logo.png',
+            presignedUrl: 'https://example.com/logo.png',
+            presignedThumbnailUrl: 'https://example.com/logo.png',
+            role: 'image_reference_asset',
+            mimeType: 'image/png',
+          },
+        ],
+        enrichedSourceMediaItems: [
+          {
+            mediaItemId: 200,
+            mediaIndex: 1,
+            gcsUri: 'gs://b/200_1.mp4',
+            presignedUrl: 'https://example.com/200_1.mp4',
+            presignedThumbnailUrl: 'https://example.com/200_1.jpg',
+            role: 'video_reference',
+            mimeType: 'video/mp4',
+          },
+        ],
+      });
+
+      expect(component.compositionSourceMediaItems().length).toBe(0);
+      expect(component.compositionSourceAssets().length).toBe(1);
+      const refSection = host.querySelector(
+        '[data-testid="referenced-assets-section"]',
+      );
+      expect(refSection).not.toBeNull();
+      expect(refSection?.textContent).toContain('Image Ref');
+      expect(refSection?.textContent).not.toContain('Video Ref');
+    });
+
+    it('falls back cleanly to legacy audioIterationSteps when getItemLineage errors', () => {
+      spyOn(console, 'warn');
+      mockGalleryService.getItemLineage.and.returnValue(
+        throwError(() => new Error('Network error')),
+      );
+
+      const host = loadLineageItem({
+        id: 800,
+        originalPrompt: 'Add cello solo',
+        audioAnalysis: {
+          iteration_steps: ['Acoustic guitar intro', 'Add cello solo'],
+          tracks: [null],
+        },
+      });
+
+      const historySection = host.querySelector(
+        '[data-testid="audio-iteration-history-section"]',
+      );
+      expect(historySection).not.toBeNull();
+      expect(historySection?.getAttribute('data-lineage-mode')).toBe('legacy');
+      expect(historySection?.textContent).toContain('Acoustic guitar intro');
+      expect(historySection?.textContent).toContain('Add cello solo');
+    });
+
+    it('renders safe icon fallbacks instead of broken <img> tags for missing thumbnails', () => {
+      mockGalleryService.getItemLineage.and.returnValue(
+        of({
+          spine: [
+            {
+              itemType: 'media_item',
+              id: 501,
+              mediaIndex: 0,
+              mimeType: 'video/mp4',
+              prompt: 'Uploaded video without thumbnail',
+              thumbnailUrl: null,
+              previewUrl: 'https://example.com/clip.mp4',
+              deleted: false,
+            },
+            {
+              itemType: 'media_item',
+              id: 502,
+              mediaIndex: 0,
+              mimeType: 'audio/mpeg',
+              role: 'audio_iteration_source',
+              prompt: 'Audio with stray thumb',
+              thumbnailUrl: 'https://example.com/should-not-render.png',
+              previewUrl: 'https://example.com/track.mp3',
+              deleted: false,
+            },
+            {
+              itemType: 'media_item',
+              id: 503,
+              mediaIndex: 0,
+              mimeType: 'image/png',
+              role: 'image_edit_source',
+              prompt: 'Current image',
+              deleted: false,
+            },
+          ],
+          derivatives: [
+            {
+              itemType: 'media_item',
+              id: 601,
+              mediaIndex: 0,
+              mimeType: 'video/mp4',
+              role: 'start_frame',
+              thumbnailUrl: null,
+              previewUrl: 'https://example.com/derived.mp4',
+              deleted: false,
+            },
+            {
+              itemType: 'source_asset',
+              id: 602,
+              mediaIndex: 0,
+              mimeType: null,
+              role: 'crop_source',
+              thumbnailUrl: null,
+              previewUrl: 'https://example.com/unknown-blob',
+              deleted: false,
+            },
+            {
+              itemType: 'media_item',
+              id: 603,
+              mediaIndex: 0,
+              mimeType: 'image/png',
+              role: 'upscale_source',
+              thumbnailUrl: null,
+              previewUrl: 'https://example.com/upscaled.png',
+              deleted: false,
+            },
+            {
+              itemType: 'media_item',
+              id: 604,
+              mediaIndex: 0,
+              mimeType: 'audio/wav',
+              role: 'audio_iteration_source',
+              thumbnailUrl: 'https://example.com/ignore-audio-thumb.png',
+              previewUrl: 'https://example.com/derived.wav',
+              deleted: false,
+            },
+          ],
+        }),
+      );
+
+      const host = loadLineageItem({id: 503, mimeType: 'image/png'});
+      const stepLinks = host.querySelectorAll(
+        '[data-testid="lineage-step-link"]',
+      );
+      expect(stepLinks.length).toBe(2);
+      // Audio spine link (index 0 in descending order after Current) renders graphic_eq only
+      expect(stepLinks[0].querySelector('img')).toBeNull();
+      expect(stepLinks[0].textContent).toContain('graphic_eq');
+      // Video spine link without thumbnail renders videocam icon and zero <img>
+      expect(stepLinks[1].querySelector('img')).toBeNull();
+      expect(stepLinks[1].textContent).toContain('videocam');
+
+      const derivedTiles = host.querySelectorAll(
+        '[data-testid="derived-item-tile"]',
+      );
+      expect(derivedTiles.length).toBe(4);
+      // Video derivative without thumbnail -> videocam icon, no <img>
+      expect(derivedTiles[0].querySelector('img')).toBeNull();
+      expect(derivedTiles[0].textContent).toContain('videocam');
+      expect(derivedTiles[0].textContent).toContain('Start Frame');
+      // Null-mimeType derivative without thumbnail -> image icon, no <img>
+      expect(derivedTiles[1].querySelector('img')).toBeNull();
+      expect(derivedTiles[1].textContent).toContain('image');
+      // Image derivative with previewUrl fallback -> renders <img>
+      const imgEl = derivedTiles[2].querySelector('img') as HTMLImageElement;
+      expect(imgEl).not.toBeNull();
+      expect(imgEl.getAttribute('src')).toBe(
+        'https://example.com/upscaled.png',
+      );
+      // Audio derivative with thumbnailUrl -> graphic_eq icon only, no <img>
+      expect(derivedTiles[3].querySelector('img')).toBeNull();
+      expect(derivedTiles[3].textContent).toContain('graphic_eq');
     });
   });
 });
