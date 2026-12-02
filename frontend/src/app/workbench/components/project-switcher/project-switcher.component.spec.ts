@@ -53,6 +53,7 @@ describe('ProjectSwitcherComponent', () => {
   const activeProjectId = signal<number | null>(1);
   const loading = signal(false);
   const viewOnly = signal(false);
+  const readOnly = signal(false);
   const state = {
     projects,
     activeProjectId,
@@ -61,6 +62,7 @@ describe('ProjectSwitcherComponent', () => {
     ),
     loading,
     viewOnly,
+    readOnly,
     selectProject: jasmine.createSpy('selectProject'),
     createProject: jasmine.createSpy('createProject'),
     renameProject: jasmine.createSpy('renameProject'),
@@ -112,6 +114,7 @@ describe('ProjectSwitcherComponent', () => {
     activeProjectId.set(1);
     loading.set(false);
     viewOnly.set(false);
+    readOnly.set(false);
     for (const spy of [
       state.selectProject,
       state.createProject,
@@ -663,7 +666,9 @@ describe('ProjectSwitcherComponent', () => {
     beforeEach(() => {
       projects.set([]);
       activeProjectId.set(null);
+      // The service's `readOnly` includes `viewOnly`.
       viewOnly.set(true);
+      readOnly.set(true);
       fixture.detectChanges();
     });
 
@@ -684,7 +689,7 @@ describe('ProjectSwitcherComponent', () => {
 
       expect(inMenu('#project-new-button')).toBeNull();
       expect(inMenu('#project-view-only-note')?.textContent).toContain(
-        "you can't create projects in this workspace",
+        "you can't create or change projects in this",
       );
       // The menu has no item: Material would leave the focus on the trigger.
       expect(document.activeElement?.id).toBe('project-view-only-note');
@@ -707,6 +712,7 @@ describe('ProjectSwitcherComponent', () => {
 
     it('offers New project again once the workspace is not view-only', () => {
       viewOnly.set(false);
+      readOnly.set(false);
       projects.set([project(1, 'Default project', true)]);
       activeProjectId.set(1);
       fixture.detectChanges();
@@ -716,6 +722,52 @@ describe('ProjectSwitcherComponent', () => {
       expect(trigger().textContent).toContain('Default project');
       expect(inMenu('#project-new-button')).not.toBeNull();
       expect(inMenu('#project-view-only-note')).toBeNull();
+    });
+  });
+
+  // A private workspace's viewer who has projects there
+  // (`ProjectStateService.readOnly`): they switch between them, but change
+  // none.
+  describe('in a read-only workspace', () => {
+    beforeEach(() => {
+      readOnly.set(true);
+      fixture.detectChanges();
+    });
+
+    it('names the active project on the trigger, as usual', () => {
+      expect(trigger().getAttribute('aria-label')).toBe(
+        'Default project, switch project',
+      );
+    });
+
+    it('lists and switches projects, with no Rename, Delete or New project', () => {
+      openMenu();
+      render();
+
+      // The menu has items: Material focuses the first one, not the note.
+      expect(document.activeElement?.id).toBe('project-option-1');
+      for (const item of [
+        '#project-edit-1',
+        '#project-edit-2',
+        '#project-delete-2',
+        '#project-new-button',
+      ]) {
+        expect(inMenu(item)).withContext(item).toBeNull();
+      }
+      expect(inMenu('#project-view-only-note')).not.toBeNull();
+
+      inMenu<HTMLElement>('#project-option-2')!.click();
+      expect(state.selectProject).toHaveBeenCalledOnceWith(2);
+    });
+
+    it('starts no rename, create or delete', () => {
+      component.startRename(new Event('click'), projects()[1]);
+      component.startCreate(new Event('click'));
+      component.confirmDelete(new Event('click'), projects()[1]);
+
+      expect(component.editingId()).toBeNull();
+      expect(component.isCreating()).toBeFalse();
+      expect(dialog.open).not.toHaveBeenCalled();
     });
   });
 });

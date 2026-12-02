@@ -28,6 +28,7 @@ import {
   throwError,
 } from 'rxjs';
 import {Project} from '../../common/models/project.model';
+import {WorkspaceRole} from '../../common/models/workspace-member.model';
 import {Workspace, WorkspaceScope} from '../../common/models/workspace.model';
 import {WorkspaceStateService} from '../../services/workspace/workspace-state.service';
 import {AgentChatService} from './agent-chat.service';
@@ -64,6 +65,23 @@ const FAR_DEFAULT = project(30, {
   name: 'Default project',
   is_default: true,
 });
+
+/** A workspace as the list reports it, with the caller's effective role. */
+function workspace(
+  id: number,
+  scope: WorkspaceScope,
+  currentUserRole?: WorkspaceRole,
+): Workspace {
+  return {
+    id,
+    name: `Workspace ${id}`,
+    ownerId: '1',
+    scope,
+    members: [],
+    memberIds: [],
+    currentUserRole,
+  };
+}
 
 describe('ProjectStateService', () => {
   let service: ProjectStateService;
@@ -596,15 +614,6 @@ describe('ProjectStateService', () => {
       },
     });
 
-    const workspace = (id: number, scope: WorkspaceScope): Workspace => ({
-      id,
-      name: `Workspace ${id}`,
-      ownerId: '1',
-      scope,
-      members: [],
-      memberIds: [],
-    });
-
     beforeEach(() => {
       projectService.list.and.callFake(workspaceId =>
         of(
@@ -777,8 +786,8 @@ describe('ProjectStateService', () => {
 
     it('opens the personal workspace as the way out', () => {
       workspaceState.setWorkspaces([
-        workspace(10, WorkspaceScope.PERSONAL),
-        workspace(VIEW_ONLY, WorkspaceScope.PRIVATE),
+        workspace(10, WorkspaceScope.PERSONAL, WorkspaceRole.OWNER),
+        workspace(VIEW_ONLY, WorkspaceScope.PRIVATE, WorkspaceRole.VIEWER),
       ]);
       start({}, VIEW_ONLY);
       expect(service.canOpenPersonalWorkspace()).toBeTrue();
@@ -798,6 +807,76 @@ describe('ProjectStateService', () => {
       expect(service.canOpenPersonalWorkspace()).toBeFalse();
       service.openPersonalWorkspace();
       expect(workspaceState.getActiveWorkspaceId()).toBe(VIEW_ONLY);
+    });
+
+    it('sends no default-project POST that the role already refuses', () => {
+      workspaceState.setWorkspaces([
+        workspace(VIEW_ONLY, WorkspaceScope.PRIVATE, WorkspaceRole.VIEWER),
+      ]);
+
+      start({}, VIEW_ONLY);
+
+      expect(projectService.ensureDefault).not.toHaveBeenCalled();
+      expect(service.viewOnly()).toBeTrue();
+      expect(navigate).toHaveBeenCalledOnceWith([], viewOnlyEntry());
+    });
+  });
+
+  // A private workspace's VIEWER may not write (the backend's
+  // `authorize_write`): the Workbench only reads there.
+  describe('read-only workspaces', () => {
+    it('follows the role the workspace list reports', () => {
+      const cases: Array<[WorkspaceScope, WorkspaceRole, boolean]> = [
+        [WorkspaceScope.PRIVATE, WorkspaceRole.VIEWER, true],
+        [WorkspaceScope.PRIVATE, WorkspaceRole.EDITOR, false],
+        [WorkspaceScope.PRIVATE, WorkspaceRole.ADMIN, false],
+        [WorkspaceScope.PRIVATE, WorkspaceRole.OWNER, false],
+        [WorkspaceScope.PUBLIC, WorkspaceRole.EDITOR, false],
+        [WorkspaceScope.PERSONAL, WorkspaceRole.OWNER, false],
+      ];
+      workspaceState.setActiveWorkspaceId(10);
+
+      for (const [scope, role, readOnly] of cases) {
+        workspaceState.setWorkspaces([workspace(10, scope, role)]);
+        expect(service.readOnly())
+          .withContext(`${scope} ${role}`)
+          .toBe(readOnly);
+      }
+    });
+
+    it('is not read-only before the workspace list is known', () => {
+      start();
+
+      expect(service.readOnly()).toBeFalse();
+    });
+
+    it('still enters and switches the projects of a read-only workspace', () => {
+      workspaceState.setWorkspaces([
+        workspace(10, WorkspaceScope.PRIVATE, WorkspaceRole.EDITOR),
+        workspace(20, WorkspaceScope.PRIVATE, WorkspaceRole.VIEWER),
+      ]);
+      start();
+      expect(service.readOnly()).toBeFalse();
+      navigate.calls.reset();
+
+      workspaceState.setActiveWorkspaceId(20);
+
+      expect(service.readOnly()).toBeTrue();
+      expect(service.viewOnly()).toBeFalse();
+      expect(navigate).toHaveBeenCalledOnceWith([], entry(30));
+      expect(service.isReadyFor(20, 30)).toBeTrue();
+    });
+
+    it('is read-only in the view-only state too', () => {
+      projectService.list.and.returnValue(of([]));
+      projectService.ensureDefault.and.returnValue(
+        throwError(() => new HttpErrorResponse({status: 403})),
+      );
+
+      start();
+
+      expect(service.viewOnly()).toBeTrue();
+      expect(service.readOnly()).toBeTrue();
     });
   });
 });

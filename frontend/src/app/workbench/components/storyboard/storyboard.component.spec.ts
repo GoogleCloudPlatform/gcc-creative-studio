@@ -24,6 +24,7 @@ import {of, Subject, throwError} from 'rxjs';
 
 import {Scene, StoryboardComponent} from './storyboard.component';
 import {AgentChatService} from '../../services/agent-chat.service';
+import {ProjectStateService} from '../../services/project-state.service';
 import {StoryboardService} from '../../../services/storyboard/storyboard.service';
 import {
   CampaignDetails,
@@ -93,6 +94,8 @@ describe('StoryboardComponent – Campaign tab reveal', () => {
         {provide: ReferenceAssetPreviewService, useValue: previewService},
         {provide: SearchService, useValue: {}},
         {provide: MatSnackBar, useValue: {open: () => undefined}},
+        // Provided by the Workbench: never read-only here.
+        {provide: ProjectStateService, useValue: {readOnly: signal(false)}},
       ],
     }).compileComponents();
 
@@ -562,6 +565,7 @@ describe('StoryboardComponent – edits round-trip to the backend and the agent'
   let streamActive: WritableSignal<boolean>;
   let storyboardService: {updateStoryboard: jasmine.Spy};
   let snackBar: {open: jasmine.Spy};
+  let readOnly: WritableSignal<boolean>;
 
   const sceneA = {
     id: 101,
@@ -604,6 +608,7 @@ describe('StoryboardComponent – edits round-trip to the backend and the agent'
   beforeEach(async () => {
     currentStoryboard = signal<any>(null);
     streamActive = signal(false);
+    readOnly = signal(false);
     storyboardService = {
       updateStoryboard: jasmine
         .createSpy('updateStoryboard')
@@ -635,6 +640,7 @@ describe('StoryboardComponent – edits round-trip to the backend and the agent'
         },
         {provide: SearchService, useValue: {}},
         {provide: MatSnackBar, useValue: snackBar},
+        {provide: ProjectStateService, useValue: {readOnly}},
       ],
     }).compileComponents();
 
@@ -897,6 +903,44 @@ describe('StoryboardComponent – edits round-trip to the backend and the agent'
       streamActive.set(false);
       fixture.detectChanges();
       expect(storyboardService.updateStoryboard).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // A private workspace's viewer (`ProjectStateService.readOnly`): the
+  // storyboard shows, but nothing in it changes.
+  describe('read-only workspace', () => {
+    beforeEach(() => {
+      readOnly.set(true);
+      fixture.detectChanges();
+    });
+
+    it('shows the scenes with no edit control', () => {
+      const el: HTMLElement = fixture.nativeElement;
+
+      expect(component.scenes().length).toBe(2);
+      expect(el.textContent).not.toContain('Add Scene');
+      expect(el.querySelector('[title="Delete Scene"]')).toBeNull();
+      expect(el.querySelector('[title="Replace Image"]')).toBeNull();
+      expect(el.querySelector('.sb-drag-handle')).toBeNull();
+      const descriptions = Array.from(
+        el.querySelectorAll<HTMLTextAreaElement>('textarea.sb-shot-desc'),
+      );
+      expect(descriptions.length).toBe(2);
+      expect(descriptions.every(d => d.readOnly)).toBeTrue();
+    });
+
+    it('sends no storyboard write', () => {
+      const [first] = component.scenes();
+
+      component.onAddScene();
+      component.toggleEditTitle(first);
+      component.onDeleteScene(first);
+      drop(0, 1);
+      component.updateStoryboard();
+
+      expect(storyboardService.updateStoryboard).not.toHaveBeenCalled();
+      expect(first.isEditingTitle).toBeFalsy();
+      expect(component.scenes().length).toBe(2);
     });
   });
 });

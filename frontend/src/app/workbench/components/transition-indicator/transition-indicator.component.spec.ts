@@ -176,6 +176,18 @@ describe('TransitionIndicatorComponent', () => {
       expect(component.selectedType).toBe(TransitionType.NONE);
       expect(component.durationSeconds).toBe(0);
     });
+
+    it('should open nothing when disabled (a read-only workspace)', () => {
+      component.disabled = true;
+      component.transition = {type: TransitionType.FADE, duration_seconds: 2.5};
+
+      fixture.nativeElement
+        .querySelector('.transition-indicator-container')
+        .click();
+      component.openModal();
+
+      expect(mockMatDialog.open).not.toHaveBeenCalled();
+    });
   });
 
   describe('saveTransition method', () => {
