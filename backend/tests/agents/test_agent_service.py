@@ -1540,24 +1540,21 @@ def test_serialize_and_redact_chunk_covers_fallbacks_nested_and_custom_key(
     assert "tok-123" not in raw_str_out
     assert "[REDACTED]" in raw_str_out
 
-    # (b) valid JSON non-dict str chunk with secret
+    # (b) valid JSON non-dict str chunk with secret stays valid JSON
     json_list_out = module._serialize_and_redact_chunk(
         json.dumps([f"user_auth_token={secret}"]), 2
     )
-    assert secret not in json_list_out
-    assert "[REDACTED]" in json_list_out
+    assert json.loads(json_list_out) == ["user_auth_token=[REDACTED]"]
 
-    # (c) plain object str(chunk) fallback with secret
+    # (c) plain object str(chunk) fallback preserves closing ')'
     plain_out = json.loads(module._serialize_and_redact_chunk(PlainObj(), 3))
-    assert secret not in plain_out
-    assert "[REDACTED]" in plain_out
+    assert plain_out == "PlainObj(user_auth_token=[REDACTED])"
 
-    # (d) failing model_dump() fallback with secret
+    # (d) failing model_dump() fallback preserves closing ')'
     failing_out = json.loads(
         module._serialize_and_redact_chunk(FailingDumpObj(), 4)
     )
-    assert secret not in failing_out
-    assert "[REDACTED]" in failing_out
+    assert failing_out == "FailingDumpObj(user_auth_token=[REDACTED])"
 
     # (e) non-JSON-serializable dict fallback
     non_json_dict = {
@@ -1570,10 +1567,12 @@ def test_serialize_and_redact_chunk_covers_fallbacks_nested_and_custom_key(
     assert secret not in dict_fallback_out
     assert "[REDACTED]" in dict_fallback_out
 
-    # (f) nested secret keys and string leaves in dict chunks
+    # (f) nested secret keys, tuples, and string leaves in dict chunks
     access_token = "ya29" + ".secret-abc"
     nested = {
         "session_state": {"user_auth_token": secret, "ws": 7},
+        "parts": (f"Bearer {access_token}",),
+        "items": ({"user_auth_token": secret},),
         "content": {
             "parts": [
                 {"text": f"safe message with Bearer {access_token} inside"}
@@ -1589,8 +1588,28 @@ def test_serialize_and_redact_chunk_covers_fallbacks_nested_and_custom_key(
         "user_auth_token": "[REDACTED]",
         "ws": 7,
     }
+    assert nested_out["parts"] == ["Bearer [REDACTED]"]
+    assert nested_out["items"] == [{"user_auth_token": "[REDACTED]"}]
 
-    # (g) custom AGENT_ENGINE_USER_AUTH_TOKEN_KEY
+    # (g) non-dict event strings and non-dict model_dump() results
+    assert (
+        module._redact_event(f"raw event user_auth_token={secret}")
+        == "raw event user_auth_token=[REDACTED]"
+    )
+
+    class ListDumpChunk:
+        def model_dump(self):
+            return [{"user_auth_token": secret}, f"Bearer {access_token}"]
+
+    list_dump_out = json.loads(
+        module._serialize_and_redact_chunk(ListDumpChunk(), 9)
+    )
+    assert list_dump_out == [
+        {"user_auth_token": "[REDACTED]"},
+        "Bearer [REDACTED]",
+    ]
+
+    # (h) custom AGENT_ENGINE_USER_AUTH_TOKEN_KEY
     monkeypatch.setattr(
         module.config_service,
         "AGENT_ENGINE_USER_AUTH_TOKEN_KEY",
@@ -1628,8 +1647,9 @@ def test_redact_raw_sse_event_preserves_clean_and_redacts_non_json_and_errors():
 
     non_dict_json = 'data: ["user_auth_token=secret-2"]\n\n'
     redacted_non_dict = module._redact_raw_sse_event(non_dict_json)
-    assert "secret-2" not in redacted_non_dict
-    assert "[REDACTED]" in redacted_non_dict
+    assert json.loads(redacted_non_dict.split("data: ", 1)[1]) == [
+        "user_auth_token=[REDACTED]"
+    ]
 
     error_row = (
         "data: "
@@ -1639,3 +1659,77 @@ def test_redact_raw_sse_event_preserves_clean_and_redacts_non_json_and_errors():
     redacted_err = module._redact_raw_sse_event(error_row)
     assert "secret-3" not in redacted_err
     assert "[REDACTED]" in redacted_err
+
+
+@pytest.mark.anyio
+async def test_process_stream_redacts_custom_key_in_exception_traceback(
+    monkeypatch, caplog
+):
+    import asyncio
+    import logging
+
+    from src.agents import agent_service as module
+
+    module._active_runs.clear()
+    monkeypatch.setattr(
+        module.config_service,
+        "AGENT_ENGINE_USER_AUTH_TOKEN_KEY",
+        "custom_stream_key",
+    )
+    secret_val = "opaque-custom-tb-secret-88"
+
+    with patch("vertexai.Client"):
+        service = AgentService(
+            agent_repo=MagicMock(),
+            workspace_service=MagicMock(),
+            storyboard_repo=MagicMock(),
+            workspace_auth=AsyncMock(),
+            project_service=MagicMock(),
+            agent_session_repo=_registry_stub(),
+        )
+        payload = MagicMock()
+        payload.model_dump.return_value = {
+            "sessionId": "s-custom-tb",
+            "workspaceId": 10,
+            "newMessage": {"role": "user", "parts": [{"text": "hello"}]},
+        }
+        request = MagicMock(spec=Request)
+        request.headers = {}
+
+        mock_repo_instance = AsyncMock()
+        with (
+            patch("src.agents.agent_service.agent_engines") as mock_engines,
+            patch(
+                "src.agents.agent_service.async_session_local"
+            ) as mock_db_ctx,
+            patch(
+                "src.agents.agent_service.AgentRepository",
+                return_value=mock_repo_instance,
+            ),
+            caplog.at_level(logging.ERROR, logger="src.agents.agent_service"),
+        ):
+            mock_remote = MagicMock()
+            mock_remote.async_stream_query.side_effect = RuntimeError(
+                f"upstream boom custom_stream_key={secret_val}"
+            )
+            mock_engines.get.return_value = mock_remote
+            mock_db_ctx.return_value.__aenter__.return_value = AsyncMock()
+
+            await service.chat(
+                current_user=MagicMock(spec=UserModel),
+                user_id="999",
+                payload=payload,
+                request=request,
+            )
+            await asyncio.sleep(0.1)
+
+    assert caplog.records
+    assert any(
+        record.exc_text and "[REDACTED]" in record.exc_text
+        for record in caplog.records
+    )
+    for record in caplog.records:
+        assert secret_val not in record.getMessage()
+        if record.exc_text:
+            assert secret_val not in record.exc_text
+    assert secret_val not in caplog.text

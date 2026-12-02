@@ -58,10 +58,14 @@ from src.agents.storyboard_state import (
     build_storyboard_delta,
 )
 from src.projects.dto.project_dto import StoryboardResponse
-from src.common.secret_redaction import REDACTED, redact_secrets
+from src.common.secret_redaction import (
+    REDACTED,
+    install_secret_redaction,
+    redact_secrets,
+)
 from src.database import async_session_local
 
-logger = logging.getLogger(__name__)
+logger = install_secret_redaction(logging.getLogger(__name__))
 
 # Initialize Vertex AI SDK
 vertexai.init(
@@ -235,8 +239,8 @@ def _redact_json_value(
     """Recursively redacts secret keys and token patterns in JSON-like values."""
     if isinstance(value, str):
         return redact_secrets(value, extra_keys=extra_keys)
-    if isinstance(value, list):
-        return [
+    if isinstance(value, (list, tuple)):
+        redacted_items = [
             _redact_json_value(
                 item,
                 extra_keys=extra_keys,
@@ -244,6 +248,11 @@ def _redact_json_value(
             )
             for item in value
         ]
+        return (
+            tuple(redacted_items)
+            if isinstance(value, tuple)
+            else redacted_items
+        )
     if isinstance(value, dict):
         return {
             k: (
@@ -262,10 +271,14 @@ def _redact_json_value(
 
 def _redact_event(event: Any) -> Any:
     """Drops bearer-token state deltas and redacts nested secrets in an event."""
-    if not isinstance(event, dict):
-        return event
     extra_keys = _extra_redaction_keys()
     secret_keys_lower = _secret_dict_keys_lower()
+    if not isinstance(event, dict):
+        return _redact_json_value(
+            event,
+            extra_keys=extra_keys,
+            secret_keys_lower=secret_keys_lower,
+        )
     actions = event.get("actions")
     base_event = event
     if isinstance(actions, dict):
@@ -294,9 +307,7 @@ def _serialize_and_redact_chunk(chunk: Any, chunk_count: int) -> str:
             parsed = json.loads(chunk)
         except (ValueError, TypeError):
             return redact_secrets(chunk, extra_keys=extra_keys)
-        if isinstance(parsed, dict):
-            return json.dumps(_redact_event(parsed))
-        return redact_secrets(chunk, extra_keys=extra_keys)
+        return json.dumps(_redact_event(parsed))
     try:
         if isinstance(chunk, dict):
             return json.dumps(_redact_event(chunk))
@@ -341,15 +352,10 @@ def _redact_raw_sse_event(raw: str) -> str:
             if redacted_body == stripped
             else f"data: {redacted_body}{suffix}"
         )
-    if isinstance(parsed, dict):
-        redacted = _redact_event(parsed)
-        if redacted == parsed:
-            return raw
-        return f"data: {json.dumps(redacted)}{suffix}"
-    redacted_body = redact_secrets(stripped, extra_keys=extra_keys)
-    return (
-        raw if redacted_body == stripped else f"data: {redacted_body}{suffix}"
-    )
+    redacted = _redact_event(parsed)
+    if redacted == parsed:
+        return raw
+    return f"data: {json.dumps(redacted)}{suffix}"
 
 
 def _session_owner_id(session: Any) -> str | None:
@@ -2361,7 +2367,11 @@ class AgentService:
                         )
                     except Exception as upd_err:
                         logger.warning(
-                            f"[Agent Stream] Could not append state delta event: {upd_err}"
+                            "[Agent Stream] Could not append state delta event: %s",
+                            redact_secrets(
+                                str(upd_err),
+                                extra_keys=_extra_redaction_keys(),
+                            ),
                         )
 
                 msg_payload = body.get("newMessage")
@@ -2575,7 +2585,8 @@ class AgentService:
                         )
                 except Exception as save_err:
                     logger.error(
-                        f"[Agent Stream] Failed to save error event: {save_err}",
+                        "[Agent Stream] Failed to save error event: %s",
+                        redact_secrets(str(save_err), extra_keys=extra_keys),
                         exc_info=True,
                     )
             finally:

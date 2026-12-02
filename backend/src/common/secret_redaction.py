@@ -15,7 +15,9 @@
 """Keeps bearer tokens out of logs and persisted error details (spec §10)."""
 
 import logging
+import os
 import re
+import sys
 from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
 from typing import Any
@@ -36,6 +38,20 @@ _BASE_AUTH_KEYS = (
 )
 
 
+def _configured_extra_keys() -> tuple[str, ...]:
+    """Returns a custom ``AGENT_ENGINE_USER_AUTH_TOKEN_KEY`` if configured."""
+    cfg_mod = sys.modules.get("src.config.config_service")
+    cfg = getattr(cfg_mod, "config_service", None) if cfg_mod else None
+    if cfg is not None:
+        raw = str(getattr(cfg, "AGENT_ENGINE_USER_AUTH_TOKEN_KEY", "") or "")
+    else:
+        raw = os.getenv("AGENT_ENGINE_USER_AUTH_TOKEN_KEY", "")
+    key = raw.strip()
+    if key and key.lower() not in _BASE_AUTH_KEYS:
+        return (key,)
+    return ()
+
+
 @lru_cache(maxsize=16)
 def _compile_auth_key_value_re(
     extra_keys: tuple[str, ...] = (),
@@ -49,7 +65,7 @@ def _compile_auth_key_value_re(
         rf"(?i)(?P<key>[\"']?(?:{pattern})[\"']?\s*[:=]\s*)"
         # Already redacted values are left alone (redaction is idempotent).
         r"(?!\[REDACTED\])"
-        r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)"
+        r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s,;}\])\"']+|\"[^\s,;}\])\"']+|'[^\s,;}\])\"']+)"
     )
 
 
@@ -71,16 +87,16 @@ def redact_secrets(
     Covers ``Bearer <token>``, Google access tokens (``ya29.``), JWTs (ID
     tokens) and ``Authorization`` / ``X-User-Authorization`` /
     ``user_auth_header`` / ``user_auth_token`` key-value pairs (plus any
-    caller-supplied ``extra_keys``).
+    configured ``AGENT_ENGINE_USER_AUTH_TOKEN_KEY`` or caller-supplied
+    ``extra_keys``).
     """
     text = value if isinstance(value, str) else str(value)
     text = _BEARER_RE.sub(lambda match: f"{match.group(1)} {REDACTED}", text)
     text = _GOOGLE_ACCESS_TOKEN_RE.sub(REDACTED, text)
     text = _JWT_RE.sub(REDACTED, text)
+    merged_keys = (*_configured_extra_keys(), *(extra_keys or ()))
     normalized_extra = tuple(
-        sorted(
-            {key.strip() for key in (extra_keys or ()) if key and key.strip()}
-        )
+        sorted({key.strip() for key in merged_keys if key and key.strip()})
     )
     key_re = (
         _compile_auth_key_value_re(normalized_extra)
