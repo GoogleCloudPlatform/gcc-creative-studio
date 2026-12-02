@@ -114,17 +114,53 @@ const GATE_DECISION_MARKERS: readonly string[] = [
 ];
 
 /**
+ * Parses a session or event timestamp (epoch seconds, epoch milliseconds,
+ * numeric string, ISO 8601 string, or Date) into a valid `Date`, or `null`
+ * if missing, zero, or unparseable.
+ */
+function parseTimestamp(value: unknown): Date | null {
+  if (value === null || value === undefined || value === '' || value === 0) {
+    return null;
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return null;
+    }
+    // Values >= 1e11 are already epoch milliseconds (post-1973); smaller
+    // finite values (including synthetic test timestamps) are epoch seconds.
+    const ms = Math.abs(value) >= 1e11 ? value : value * 1000;
+    const parsed = new Date(ms);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return null;
+    }
+    if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+      return parseTimestamp(Number(trimmed));
+    }
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  return null;
+}
+
+/**
  * The listed chat with the latest activity, i.e. the one a project resumes
  * when the chat its URL names is gone. The listing's order breaks ties.
  */
 function mostRecentSession(sessions: ChatSession[]): ChatSession | null {
   let latest: ChatSession | null = null;
+  let latestMs = -Infinity;
   for (const session of sessions) {
-    if (
-      !latest ||
-      (session.lastUpdateTime ?? 0) > (latest.lastUpdateTime ?? 0)
-    ) {
+    const sessionMs = parseTimestamp(session.lastUpdateTime)?.getTime() ?? 0;
+    if (!latest || sessionMs > latestMs) {
       latest = session;
+      latestMs = sessionMs;
     }
   }
   return latest;
@@ -139,9 +175,8 @@ function sessionOption(
   topics: {[key: string]: any},
 ): DropdownOption {
   const topic = topics[s.id];
-  const date = s.lastUpdateTime
-    ? new Date(s.lastUpdateTime * 1000).toLocaleDateString()
-    : '';
+  const parsedDate = parseTimestamp(s.lastUpdateTime);
+  const date = parsedDate ? parsedDate.toLocaleDateString() : '';
 
   let label = 'New Chat';
   let tooltip = '';
@@ -1307,7 +1342,7 @@ export class ChatInterfaceComponent
         milestone: sender === 'user' ? undefined : milestone,
         isHidden: isHidden,
         images: extractedImages.length > 0 ? extractedImages : undefined,
-        timestamp: m.timestamp ? new Date(m.timestamp * 1000) : new Date(),
+        timestamp: parseTimestamp(m.timestamp) ?? new Date(),
       });
     }
 
@@ -2144,7 +2179,10 @@ export class ChatInterfaceComponent
     if (res.session) {
       // If the session hasn't been updated in over 20 minutes, do not poll
       const nowSeconds = Date.now() / 1000;
-      const lastUpdateSeconds = res.session.lastUpdateTime;
+      const lastUpdateDate = parseTimestamp(res.session.lastUpdateTime);
+      const lastUpdateSeconds = lastUpdateDate
+        ? lastUpdateDate.getTime() / 1000
+        : null;
       if (lastUpdateSeconds && nowSeconds - lastUpdateSeconds > 1200) {
         this.clearGeneratingState();
         return;
