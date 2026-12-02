@@ -14,9 +14,14 @@
  * limitations under the License.
  */
 
+import {Clipboard} from '@angular/cdk/clipboard';
 import {NO_ERRORS_SCHEMA} from '@angular/core';
 import {ComponentFixture, TestBed} from '@angular/core/testing';
+import {MatSnackBar} from '@angular/material/snack-bar';
 import {Router} from '@angular/router';
+import {MarkdownModule} from 'ngx-markdown';
+import {NotificationService} from '../../../common/services/notification.service';
+import {useTestBedAppInjector} from '../../../testing/app-injector.testing';
 import {FolderPathMap} from '../../utils/folder-path.util';
 import {LoopMediaItem, NodeTypes} from '../../workflow.models';
 import {StepExecutionDetailsComponent} from './step-execution-details.component';
@@ -25,6 +30,8 @@ describe('StepExecutionDetailsComponent', () => {
   let component: StepExecutionDetailsComponent;
   let fixture: ComponentFixture<StepExecutionDetailsComponent>;
   let routerSpy: jasmine.SpyObj<Router>;
+  let clipboardSpy: jasmine.SpyObj<Clipboard>;
+  let notificationSpy: jasmine.SpyObj<NotificationService>;
 
   beforeEach(async () => {
     routerSpy = jasmine.createSpyObj('Router', [
@@ -32,9 +39,21 @@ describe('StepExecutionDetailsComponent', () => {
       'serializeUrl',
     ]);
 
+    clipboardSpy = jasmine.createSpyObj('Clipboard', ['copy']);
+    notificationSpy = jasmine.createSpyObj('NotificationService', ['show']);
+
     await TestBed.configureTestingModule({
       declarations: [StepExecutionDetailsComponent],
-      providers: [{provide: Router, useValue: routerSpy}],
+      imports: [MarkdownModule.forRoot()],
+      providers: [
+        {provide: Router, useValue: routerSpy},
+        {provide: Clipboard, useValue: clipboardSpy},
+        {
+          provide: MatSnackBar,
+          useValue: jasmine.createSpyObj('MatSnackBar', ['open']),
+        },
+        {provide: NotificationService, useValue: notificationSpy},
+      ],
       schemas: [NO_ERRORS_SCHEMA],
     }).compileComponents();
 
@@ -781,6 +800,162 @@ describe('StepExecutionDetailsComponent', () => {
 
       expect(labelTexts()).toEqual([]);
       expect(contentBlockCount()).toBe(2);
+    });
+  });
+
+  describe('Markdown / Text view toggle', () => {
+    const host = (): HTMLElement => fixture.nativeElement as HTMLElement;
+    const query = (selector: string): HTMLElement | null =>
+      host().querySelector(selector);
+    const blockOf = (buttonId: string): HTMLElement | null =>
+      query(`#${buttonId}`)?.closest('.col-span-2') ?? null;
+
+    const render = async (
+      inputs: Record<string, unknown>,
+      outputs: Record<string, unknown>,
+      stepType = 'custom_step',
+    ): Promise<void> => {
+      component.stepId = 's1';
+      component.stepType = stepType;
+      component.inputs = inputs;
+      component.outputs = outputs;
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+
+    const click = async (id: string): Promise<void> => {
+      query(`#${id}`)?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+
+    it('renders text input and output blocks as markdown by default', async () => {
+      await render({prompt: '**in**'}, {text: '**out**'});
+
+      const inputBlock = blockOf('step-text-view-toggle-s1-input-prompt');
+      const outputBlock = blockOf('step-text-view-toggle-s1-output-text');
+      expect(inputBlock?.querySelector('markdown strong')?.textContent).toBe(
+        'in',
+      );
+      expect(outputBlock?.querySelector('markdown strong')?.textContent).toBe(
+        'out',
+      );
+      expect(inputBlock?.querySelector('p.whitespace-pre-wrap')).toBeNull();
+    });
+
+    it('switches only the toggled block to raw text view', async () => {
+      await render({}, {first: '**a**', second: '**b**'});
+
+      await click('step-text-view-toggle-s1-output-first');
+
+      const firstBlock = blockOf('step-text-view-toggle-s1-output-first');
+      const secondBlock = blockOf('step-text-view-toggle-s1-output-second');
+      const rawText = firstBlock?.querySelector('p.whitespace-pre-wrap');
+      expect(rawText?.textContent?.trim()).toBe('**a**');
+      expect(firstBlock?.querySelector('markdown')).toBeNull();
+      expect(secondBlock?.querySelector('markdown')).not.toBeNull();
+      expect(secondBlock?.querySelector('p.whitespace-pre-wrap')).toBeNull();
+    });
+
+    it('returns to markdown view when toggled twice', async () => {
+      await render({}, {text: '**a**'});
+      const toggleId = 'step-text-view-toggle-s1-output-text';
+
+      await click(toggleId);
+      await click(toggleId);
+
+      const block = blockOf(toggleId);
+      expect(block?.querySelector('markdown strong')?.textContent).toBe('a');
+      expect(block?.querySelector('p.whitespace-pre-wrap')).toBeNull();
+    });
+
+    it('strips script tags while rendering markdown', async () => {
+      const alertSpy = spyOn(window, 'alert');
+      await render({}, {text: '<script>alert(1)</script>\n\n**b**'});
+
+      const markdown = query('markdown');
+      expect(markdown?.querySelector('script')).toBeNull();
+      expect(markdown?.querySelector('strong')?.textContent).toBe('b');
+      expect(alertSpy).not.toHaveBeenCalled();
+    });
+
+    it('strips event handler attributes while rendering markdown', async () => {
+      const handlerSpy = jasmine.createSpy('handler');
+      (window as unknown as Record<string, unknown>)['stepXssHandler'] =
+        handlerSpy;
+      await render({}, {text: '<img src=x onerror="stepXssHandler()">'});
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      const image = query('markdown img');
+      expect(image?.getAttribute('onerror') ?? null).toBeNull();
+      expect(handlerSpy).not.toHaveBeenCalled();
+      delete (window as unknown as Record<string, unknown>)['stepXssHandler'];
+    });
+
+    it('renders safe inline html tags', async () => {
+      await render({}, {text: 'a <b>c</b>'});
+
+      expect(query('markdown b')?.textContent).toBe('c');
+    });
+
+    it('hides the toggle and copy button for empty values', async () => {
+      await render({}, {text: ''});
+
+      expect(query('#step-text-view-toggle-s1-output-text')).toBeNull();
+      expect(query('#step-text-copy-s1-output-text')).toBeNull();
+    });
+
+    it('does not add a toggle to image outputs', async () => {
+      component.mode = 'generate_image';
+      await render({prompt: 'p'}, {generated_image: 101}, NodeTypes.IMAGE);
+
+      expect(
+        query('#step-text-view-toggle-s1-output-generated_image'),
+      ).toBeNull();
+    });
+
+    describe('copy', () => {
+      beforeEach(() => useTestBedAppInjector());
+
+      it('copies the raw value and shows a success snackbar', async () => {
+        clipboardSpy.copy.and.returnValue(true);
+        await render({}, {text: '**b**'});
+
+        await click('step-text-copy-s1-output-text');
+
+        expect(clipboardSpy.copy).toHaveBeenCalledOnceWith('**b**');
+        expect(
+          notificationSpy.show.calls.mostRecent().args.slice(0, 2),
+        ).toEqual(['Copied to clipboard!', 'success']);
+      });
+
+      it('shows an error snackbar when copying fails', async () => {
+        clipboardSpy.copy.and.returnValue(false);
+        spyOn(console, 'error');
+        await render({}, {text: 'value'});
+
+        await click('step-text-copy-s1-output-text');
+
+        expect(notificationSpy.show.calls.mostRecent().args[1]).toBe('error');
+      });
+
+      it('copies the same raw value in both views', async () => {
+        clipboardSpy.copy.and.returnValue(true);
+        const value = {id: 'a_b', url: 'https://x.y/_z_'};
+        await render({payload: value}, {});
+
+        await click('step-text-copy-s1-input-payload');
+        await click('step-text-view-toggle-s1-input-payload');
+        await click('step-text-copy-s1-input-payload');
+
+        const expected = JSON.stringify(value, null, 2);
+        expect(clipboardSpy.copy.calls.allArgs()).toEqual([
+          [expected],
+          [expected],
+        ]);
+      });
     });
   });
 });

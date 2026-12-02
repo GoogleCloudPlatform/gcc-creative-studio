@@ -14,8 +14,14 @@
  * limitations under the License.
  */
 
+import {Clipboard} from '@angular/cdk/clipboard';
 import {Component, Input, OnInit, computed, signal} from '@angular/core';
+import {MatSnackBar} from '@angular/material/snack-bar';
 import {Router} from '@angular/router';
+import {
+  handleErrorSnackbar,
+  handleSuccessSnackbar,
+} from '../../../utils/handleMessageSnackbar';
 import {
   DynamicStepRecord,
   LoopItemType,
@@ -85,6 +91,15 @@ export class StepExecutionDetailsComponent implements OnInit {
   private readonly inputsState = signal<DynamicStepRecord>({});
   private readonly outputsState = signal<DynamicStepRecord>({});
   private readonly folderPathsState = signal<FolderPathMap>(new Map());
+  /** Text block ids (`input:<key>` / `output:<key>`) switched to raw Text view. */
+  private readonly textViewKeys = signal<ReadonlySet<string>>(new Set());
+  /** Text block id → `true` when the block is shown raw instead of as Markdown. */
+  readonly textViewMap = computed<Readonly<Record<string, boolean>>>(() =>
+    [...this.textViewKeys()].reduce<Record<string, boolean>>((map, key) => {
+      map[key] = true;
+      return map;
+    }, {}),
+  );
 
   @Input() set stepType(value: string | null) {
     this.stepTypeState.set(value ?? '');
@@ -180,7 +195,11 @@ export class StepExecutionDetailsComponent implements OnInit {
   NodeTypes = NodeTypes;
   readonly loopItemsKey = LOOP_ITEMS_KEY;
 
-  constructor(private router: Router) {}
+  constructor(
+    private router: Router,
+    private clipboard: Clipboard,
+    private snackBar: MatSnackBar,
+  ) {}
 
   ngOnInit(): void {}
 
@@ -552,5 +571,28 @@ export class StepExecutionDetailsComponent implements OnInit {
       return String(value);
     }
     return JSON.stringify(value, null, 2);
+  }
+
+  /** Switches a single text block between Markdown view and Text view. */
+  toggleView(blockId: string): void {
+    this.textViewKeys.update(keys => {
+      const next = new Set(keys);
+      if (!next.delete(blockId)) next.add(blockId);
+      return next;
+    });
+  }
+
+  /** Copies the raw value exactly as Text view displays it. */
+  copyText(value: unknown): void {
+    const copied = this.clipboard.copy(this.formatDisplayValue(value));
+    if (copied) {
+      handleSuccessSnackbar(this.snackBar, 'Copied to clipboard!');
+      return;
+    }
+    handleErrorSnackbar(
+      this.snackBar,
+      new Error('Could not copy to clipboard.'),
+      'Copy step value',
+    );
   }
 }

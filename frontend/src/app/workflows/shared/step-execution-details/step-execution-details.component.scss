@@ -182,3 +182,154 @@
   height: 18px;
   color: #d69e2e;
 }
+
+.text-block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.text-block-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.text-view-toggle,
+.text-copy-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid hsl(0deg 0% 100% / 10%);
+  border-radius: 999px;
+  background: hsl(0deg 0% 100% / 4%);
+  color: hsl(220deg 10% 70%);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease,
+    box-shadow 0.2s ease;
+
+  &:hover {
+    background: hsl(250deg 80% 65% / 14%);
+    border-color: hsl(250deg 80% 70% / 40%);
+    color: hsl(250deg 100% 92%);
+    box-shadow: 0 0 10px hsl(250deg 80% 65% / 25%);
+  }
+
+  &:focus-visible {
+    outline: 2px solid hsl(250deg 80% 70%);
+    outline-offset: 1px;
+  }
+}
+
+.text-view-toggle[aria-pressed='true'] {
+  background: hsl(250deg 80% 65% / 18%);
+  border-color: hsl(250deg 80% 70% / 45%);
+  color: hsl(250deg 100% 92%);
+}
+
+.text-copy-button {
+  padding: 0 6px;
+}
+
+.text-view-toggle-icon,
+.text-copy-icon {
+  width: 14px;
+  height: 14px;
+  font-size: 14px;
+  line-height: 14px;
+}
+
+.step-markdown {
+  display: block;
+  color: hsl(0deg 0% 88%);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+
+  ::ng-deep {
+    > :first-child {
+      margin-top: 0;
+    }
+
+    > :last-child {
+      margin-bottom: 0;
+    }
+
+    p,
+    ul,
+    ol,
+    pre,
+    blockquote {
+      margin: 0 0 8px;
+    }
+
+    ul,
+    ol {
+      padding-left: 20px;
+    }
+
+    ul {
+      list-style: disc;
+    }
+
+    ol {
+      list-style: decimal;
+    }
+
+    h1,
+    h2,
+    h3,
+    h4 {
+      margin: 8px 0 4px;
+      font-weight: 600;
+      color: hsl(0deg 0% 96%);
+    }
+
+    strong,
+    b {
+      font-weight: 700;
+      color: hsl(0deg 0% 98%);
+    }
+
+    a {
+      color: hsl(250deg 90% 78%);
+      text-decoration: underline;
+    }
+
+    code {
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: hsl(0deg 0% 100% / 8%);
+      font-size: 12px;
+    }
+
+    pre {
+      padding: 8px;
+      border-radius: 6px;
+      background: hsl(0deg 0% 0% / 35%);
+      overflow-x: auto;
+
+      code {
+        padding: 0;
+        background: none;
+      }
+    }
+
+    blockquote {
+      padding-left: 10px;
+      border-left: 3px solid hsl(250deg 80% 65% / 50%);
+      color: hsl(0deg 0% 75%);
+    }
+  }
+}

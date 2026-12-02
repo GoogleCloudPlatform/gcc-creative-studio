@@ -201,10 +201,17 @@
         "
         class="col-span-2 bg-neutral-900 p-2 rounded border border-neutral-800 mb-2"
       >
-        <span class="text-xs text-neutral-500 block mb-1">{{ input.key }}</span>
-        <p class="text-xs text-neutral-300 font-mono whitespace-pre-wrap">
-          {{ formatDisplayValue(input.value) }}
-        </p>
+        <ng-container
+          *ngTemplateOutlet="
+            textBlock;
+            context: {
+              direction: 'input',
+              key: input.key,
+              value: input.value,
+              rawClass: 'text-xs text-neutral-300 font-mono whitespace-pre-wrap'
+            }
+          "
+        ></ng-container>
       </div>
     </ng-container>
   </div>
@@ -399,13 +406,65 @@
         "
         class="col-span-2 bg-neutral-900 p-2 rounded border border-neutral-800 mb-2"
       >
-        <span class="text-xs text-neutral-500 block mb-1">{{
-          output.key
-        }}</span>
-        <p class="text-sm text-neutral-200 whitespace-pre-wrap font-mono">
-          {{ formatDisplayValue(output.value) }}
-        </p>
+        <ng-container
+          *ngTemplateOutlet="
+            textBlock;
+            context: {
+              direction: 'output',
+              key: output.key,
+              value: output.value,
+              rawClass: 'text-sm text-neutral-200 whitespace-pre-wrap font-mono'
+            }
+          "
+        ></ng-container>
       </div>
     </ng-container>
   </div>
 </div>
+
+<ng-template
+  #textBlock
+  let-direction="direction"
+  let-key="key"
+  let-value="value"
+  let-rawClass="rawClass"
+>
+  <div class="text-block-header">
+    <span class="text-xs text-neutral-500">{{ key }}</span>
+    <div *ngIf="formatDisplayValue(value)" class="text-block-actions">
+      <button
+        type="button"
+        class="text-view-toggle"
+        [id]="'step-text-view-toggle-' + stepId + '-' + direction + '-' + key"
+        [attr.aria-pressed]="!!textViewMap()[direction + ':' + key]"
+        (click)="$event.stopPropagation(); toggleView(direction + ':' + key)"
+      >
+        <mat-icon class="text-view-toggle-icon">{{
+          textViewMap()[direction + ':' + key] ? 'notes' : 'text_fields'
+        }}</mat-icon>
+        <span>{{
+          textViewMap()[direction + ':' + key] ? 'Markdown view' : 'Text view'
+        }}</span>
+      </button>
+      <button
+        type="button"
+        class="text-copy-button"
+        [id]="'step-text-copy-' + stepId + '-' + direction + '-' + key"
+        matTooltip="Copy"
+        aria-label="Copy value"
+        (click)="$event.stopPropagation(); copyText(value)"
+      >
+        <mat-icon class="text-copy-icon">content_copy</mat-icon>
+      </button>
+    </div>
+  </div>
+  <p
+    *ngIf="textViewMap()[direction + ':' + key]; else markdownView"
+    [class]="rawClass"
+  >
+    {{ formatDisplayValue(value) }}
+  </p>
+  <ng-template #markdownView>
+    <markdown class="step-markdown" [data]="formatDisplayValue(value)"></markdown>
+  </ng-template>
+</ng-template>
