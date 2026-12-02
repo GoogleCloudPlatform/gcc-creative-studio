@@ -42,6 +42,12 @@ ACCESS_TOKEN = "ya29" + ".a0AfH6SMBx-secret_token"
         (str({"headers": {"authorization": "abc123"}}), "abc123"),
         (f"user_auth_header={ACCESS_TOKEN}", ACCESS_TOKEN),
         (f'{{"user_auth_header": "Bearer {JWT}"}}', JWT),
+        (f"user_auth_token={ACCESS_TOKEN}", ACCESS_TOKEN),
+        ('{"user_auth_token": "opaque-secret-token"}', "opaque-secret-token"),
+        (
+            "{'user_auth_token': 'Bearer opaque-secret-token'}",
+            "opaque-secret-token",
+        ),
         (f"X-User-Authorization: {ACCESS_TOKEN}", ACCESS_TOKEN),
         (f"token {JWT} leaked", JWT),
         (f"calling with {ACCESS_TOKEN}", ACCESS_TOKEN),
@@ -62,6 +68,16 @@ def test_redact_secrets_keeps_quotes_around_redacted_values():
 def test_redact_secrets_leaves_other_text_untouched():
     text = "Generation job 812 failed: RESOURCE_EXHAUSTED (step StepA)"
     assert redact_secrets(text) == text
+    benign = "missing user_auth_token in session; user_auth_token_count=3"
+    assert redact_secrets(benign) == benign
+
+
+def test_redact_secrets_supports_extra_keys():
+    redacted = redact_secrets(
+        "custom_agent_auth=opaque-custom-123",
+        extra_keys=("custom_agent_auth",),
+    )
+    assert redacted == f"custom_agent_auth={REDACTED}"
 
 
 def test_redact_secrets_accepts_non_strings():

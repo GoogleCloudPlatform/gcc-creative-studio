@@ -1229,3 +1229,413 @@ async def test_remove_session_character_guard_and_errors():
                 workspace_id=7,
             )
         assert exc_info.value.status_code == 500
+
+
+@pytest.mark.anyio
+async def test_chat_process_stream_redacts_chunks_and_skips_stdout(
+    capsys, caplog
+):
+    import asyncio
+    import json
+    import logging
+
+    from src.agents import agent_service as module
+
+    module._active_runs.clear()
+    secret_1 = "opaque-stream-secret-1"
+    secret_2 = "opaque-stream-secret-2"
+    secret_3 = "opaque-stream-secret-3"
+    secret_4 = "opaque-stream-secret-4"
+
+    class ModelDumpChunk:
+        def model_dump(self):
+            return {
+                "author": "ads_x",
+                "invocation_id": "inv-1",
+                "actions": {
+                    "state_delta": {
+                        "user_auth_token": secret_2,
+                        "step": "storyboard",
+                    }
+                },
+            }
+
+    class ToDictChunk:
+        def to_dict(self):
+            return {
+                "author": "ads_x",
+                "long_running_tool_ids": ["lrt-1"],
+                "content": {
+                    "parts": [
+                        {
+                            "function_call": {
+                                "name": "await_strategy_approval",
+                                "args": {},
+                            }
+                        }
+                    ]
+                },
+                "actions": {
+                    "stateDelta": {
+                        "user_auth_token": secret_3,
+                        "keep": True,
+                    }
+                },
+            }
+
+    chunks = [
+        {
+            "author": "system",
+            "actions": {
+                "state_delta": {"user_auth_token": secret_1, "phase": "draft"}
+            },
+        },
+        ModelDumpChunk(),
+        ToDictChunk(),
+        json.dumps(
+            {
+                "author": "system",
+                "actions": {
+                    "state_delta": {
+                        "user_auth_token": secret_4,
+                        "from_str": True,
+                    }
+                },
+            }
+        ),
+    ]
+
+    with patch("vertexai.Client"):
+        service = AgentService(
+            agent_repo=MagicMock(),
+            workspace_service=MagicMock(),
+            storyboard_repo=MagicMock(),
+            workspace_auth=AsyncMock(),
+            project_service=MagicMock(),
+            agent_session_repo=_registry_stub(),
+        )
+        user = MagicMock(spec=UserModel)
+        payload = MagicMock()
+        payload.model_dump.return_value = {
+            "sessionId": "s-redact-1",
+            "workspaceId": 10,
+            "newMessage": {"role": "user", "parts": [{"text": "hello"}]},
+        }
+        request = MagicMock(spec=Request)
+        request.headers = {}
+
+        mock_repo_instance = AsyncMock()
+        with (
+            patch("src.agents.agent_service.agent_engines") as mock_engines,
+            patch(
+                "src.agents.agent_service.async_session_local"
+            ) as mock_db_ctx,
+            patch(
+                "src.agents.agent_service.AgentRepository",
+                return_value=mock_repo_instance,
+            ),
+            caplog.at_level(logging.INFO, logger="src.agents.agent_service"),
+        ):
+            mock_remote = MagicMock()
+            mock_remote.async_stream_query.return_value = chunks
+            mock_engines.get.return_value = mock_remote
+            mock_db_ctx.return_value.__aenter__.return_value = AsyncMock()
+
+            await service.chat(
+                current_user=user,
+                user_id="999",
+                payload=payload,
+                request=request,
+            )
+            await asyncio.sleep(0.1)
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+
+    for secret in (secret_1, secret_2, secret_3, secret_4):
+        assert secret not in caplog.text
+
+    raw_events = [
+        call.kwargs["payload"]["raw"]
+        for call in mock_repo_instance.add_chat_event.call_args_list
+    ]
+    assert len(raw_events) == 5
+    for secret in (secret_1, secret_2, secret_3, secret_4):
+        assert all(secret not in raw for raw in raw_events)
+
+    parsed_0 = json.loads(raw_events[0].split("data: ")[1])
+    assert parsed_0["actions"]["state_delta"] == {"phase": "draft"}
+    parsed_1 = json.loads(raw_events[1].split("data: ")[1])
+    assert parsed_1["actions"]["state_delta"] == {"step": "storyboard"}
+    parsed_2 = json.loads(raw_events[2].split("data: ")[1])
+    assert parsed_2["actions"]["stateDelta"] == {"keep": True}
+    parsed_3 = json.loads(raw_events[3].split("data: ")[1])
+    assert parsed_3["actions"]["state_delta"] == {"from_str": True}
+    assert raw_events[4] == "data: [DONE]\n\n"
+
+
+@pytest.mark.anyio
+async def test_chat_process_stream_redacts_error_event():
+    import asyncio
+    import json
+
+    from src.agents import agent_service as module
+
+    module._active_runs.clear()
+    secret_token = "opaque-err-secret-999"
+    jwt_token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln"
+
+    with patch("vertexai.Client"):
+        service = AgentService(
+            agent_repo=MagicMock(),
+            workspace_service=MagicMock(),
+            storyboard_repo=MagicMock(),
+            workspace_auth=AsyncMock(),
+            project_service=MagicMock(),
+            agent_session_repo=_registry_stub(),
+        )
+        payload = MagicMock()
+        payload.model_dump.return_value = {
+            "sessionId": "s-redact-err",
+            "workspaceId": 10,
+            "newMessage": {"role": "user", "parts": [{"text": "hello"}]},
+        }
+        request = MagicMock(spec=Request)
+        request.headers = {}
+
+        mock_repo_instance = AsyncMock()
+        with (
+            patch("src.agents.agent_service.agent_engines") as mock_engines,
+            patch(
+                "src.agents.agent_service.async_session_local"
+            ) as mock_db_ctx,
+            patch(
+                "src.agents.agent_service.AgentRepository",
+                return_value=mock_repo_instance,
+            ),
+        ):
+            mock_remote = MagicMock()
+            mock_remote.async_stream_query.side_effect = RuntimeError(
+                f"backend failed user_auth_token={secret_token} Bearer {jwt_token}"
+            )
+            mock_engines.get.return_value = mock_remote
+            mock_db_ctx.return_value.__aenter__.return_value = AsyncMock()
+
+            await service.chat(
+                current_user=MagicMock(spec=UserModel),
+                user_id="999",
+                payload=payload,
+                request=request,
+            )
+            await asyncio.sleep(0.1)
+
+    raw_events = [
+        call.kwargs["payload"]["raw"]
+        for call in mock_repo_instance.add_chat_event.call_args_list
+    ]
+    assert len(raw_events) == 2
+    err_payload = json.loads(raw_events[0].split("data: ")[1])
+    assert secret_token not in err_payload["error"]
+    assert jwt_token not in err_payload["error"]
+    assert "[REDACTED]" in err_payload["error"]
+    assert raw_events[1] == "data: [DONE]\n\n"
+
+
+@pytest.mark.anyio
+async def test_poll_session_events_redacts_stored_secret_deltas():
+    import json
+    from types import SimpleNamespace
+
+    with patch("vertexai.Client"):
+        agent_repo = AsyncMock()
+        agent_repo.get_pending_events.return_value = [
+            SimpleNamespace(
+                id=1,
+                payload={
+                    "raw": "data: "
+                    + json.dumps(
+                        {
+                            "author": "system",
+                            "actions": {
+                                "state_delta": {
+                                    "user_auth_token": "opaque-poll-secret",
+                                    "ok": 1,
+                                }
+                            },
+                        }
+                    )
+                    + "\n\n"
+                },
+            ),
+            SimpleNamespace(
+                id=2,
+                payload={
+                    "raw": "data: "
+                    + json.dumps(
+                        {
+                            "author": "system",
+                            "actions": {
+                                "stateDelta": {
+                                    "user_auth_token": "opaque-poll-secret-2",
+                                }
+                            },
+                        }
+                    )
+                    + "\n\n"
+                },
+            ),
+            SimpleNamespace(id=3, payload={"raw": "data: [DONE]\n\n"}),
+        ]
+        service = AgentService(
+            agent_repo=agent_repo,
+            workspace_service=MagicMock(),
+            storyboard_repo=MagicMock(),
+            workspace_auth=AsyncMock(),
+            project_service=MagicMock(),
+            agent_session_repo=_registry_stub(),
+        )
+        user = MagicMock(spec=UserModel)
+        user.id = 42
+
+        res = await service.poll_session_events("s-poll-1", user)
+
+    assert len(res.events) == 3
+    assert "opaque-poll-secret" not in res.events[0]
+    assert "opaque-poll-secret-2" not in res.events[1]
+    assert json.loads(res.events[0].split("data: ")[1])["actions"][
+        "state_delta"
+    ] == {"ok": 1}
+    assert (
+        json.loads(res.events[1].split("data: ")[1])["actions"]["stateDelta"]
+        == {}
+    )
+    assert res.events[2] == "data: [DONE]\n\n"
+
+
+def test_serialize_and_redact_chunk_covers_fallbacks_nested_and_custom_key(
+    monkeypatch,
+):
+    import datetime
+    import json
+    from src.agents import agent_service as module
+
+    secret = "opaque-fallback-secret-1"
+
+    class PlainObj:
+        def __str__(self):
+            return f"PlainObj(user_auth_token={secret})"
+
+    class FailingDumpObj:
+        def model_dump(self):
+            raise RuntimeError("dump failed")
+
+        def __str__(self):
+            return f"FailingDumpObj(user_auth_token={secret})"
+
+    # (a) non-JSON str chunk with secret
+    raw_str_out = module._serialize_and_redact_chunk(
+        f"stream line user_auth_token={secret} Bearer tok-123", 1
+    )
+    assert secret not in raw_str_out
+    assert "tok-123" not in raw_str_out
+    assert "[REDACTED]" in raw_str_out
+
+    # (b) valid JSON non-dict str chunk with secret
+    json_list_out = module._serialize_and_redact_chunk(
+        json.dumps([f"user_auth_token={secret}"]), 2
+    )
+    assert secret not in json_list_out
+    assert "[REDACTED]" in json_list_out
+
+    # (c) plain object str(chunk) fallback with secret
+    plain_out = json.loads(module._serialize_and_redact_chunk(PlainObj(), 3))
+    assert secret not in plain_out
+    assert "[REDACTED]" in plain_out
+
+    # (d) failing model_dump() fallback with secret
+    failing_out = json.loads(
+        module._serialize_and_redact_chunk(FailingDumpObj(), 4)
+    )
+    assert secret not in failing_out
+    assert "[REDACTED]" in failing_out
+
+    # (e) non-JSON-serializable dict fallback
+    non_json_dict = {
+        "ts": datetime.datetime(2026, 1, 1),
+        "actions": {"state_delta": {"user_auth_token": secret}},
+    }
+    dict_fallback_out = json.loads(
+        module._serialize_and_redact_chunk(non_json_dict, 5)
+    )
+    assert secret not in dict_fallback_out
+    assert "[REDACTED]" in dict_fallback_out
+
+    # (f) nested secret keys and string leaves in dict chunks
+    access_token = "ya29" + ".secret-abc"
+    nested = {
+        "session_state": {"user_auth_token": secret, "ws": 7},
+        "content": {
+            "parts": [
+                {"text": f"safe message with Bearer {access_token} inside"}
+            ]
+        },
+        "error": "upstream failed Bearer err-secret-xyz",
+    }
+    nested_out = json.loads(module._serialize_and_redact_chunk(nested, 6))
+    assert secret not in json.dumps(nested_out)
+    assert access_token not in json.dumps(nested_out)
+    assert "err-secret-xyz" not in json.dumps(nested_out)
+    assert nested_out["session_state"] == {
+        "user_auth_token": "[REDACTED]",
+        "ws": 7,
+    }
+
+    # (g) custom AGENT_ENGINE_USER_AUTH_TOKEN_KEY
+    monkeypatch.setattr(
+        module.config_service,
+        "AGENT_ENGINE_USER_AUTH_TOKEN_KEY",
+        "custom_agent_auth",
+    )
+    custom_chunk = {
+        "actions": {
+            "state_delta": {"custom_agent_auth": "custom-secret-9", "ok": 2}
+        }
+    }
+    custom_out = json.loads(module._serialize_and_redact_chunk(custom_chunk, 7))
+    assert custom_out["actions"]["state_delta"] == {"ok": 2}
+    assert "custom-secret-9" not in module._serialize_and_redact_chunk(
+        "custom_agent_auth=custom-secret-9", 8
+    )
+
+
+def test_redact_raw_sse_event_preserves_clean_and_redacts_non_json_and_errors():
+    import json
+    from src.agents import agent_service as module
+
+    clean_raw = 'data: {"author": "ads_x", "text": "hello world"}\n\n'
+    assert module._redact_raw_sse_event(clean_raw) == clean_raw
+    assert module._redact_raw_sse_event("data: \n\n") == "data: \n\n"
+    assert module._redact_raw_sse_event("comment: ok\n\n") == "comment: ok\n\n"
+    assert (
+        module._redact_raw_sse_event("comment: user_auth_token=secret-0\n\n")
+        == "comment: user_auth_token=[REDACTED]\n\n"
+    )
+
+    malformed = "data: {bad user_auth_token=secret-1\n\n"
+    redacted_malformed = module._redact_raw_sse_event(malformed)
+    assert "secret-1" not in redacted_malformed
+    assert "[REDACTED]" in redacted_malformed
+
+    non_dict_json = 'data: ["user_auth_token=secret-2"]\n\n'
+    redacted_non_dict = module._redact_raw_sse_event(non_dict_json)
+    assert "secret-2" not in redacted_non_dict
+    assert "[REDACTED]" in redacted_non_dict
+
+    error_row = (
+        "data: "
+        + json.dumps({"error": "failed user_auth_token=secret-3", "code": 500})
+        + "\n\n"
+    )
+    redacted_err = module._redact_raw_sse_event(error_row)
+    assert "secret-3" not in redacted_err
+    assert "[REDACTED]" in redacted_err
