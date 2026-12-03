@@ -42,6 +42,12 @@ ACCESS_TOKEN = "ya29" + ".a0AfH6SMBx-secret_token"
         (str({"headers": {"authorization": "abc123"}}), "abc123"),
         (f"user_auth_header={ACCESS_TOKEN}", ACCESS_TOKEN),
         (f'{{"user_auth_header": "Bearer {JWT}"}}', JWT),
+        (f"user_auth_token={ACCESS_TOKEN}", ACCESS_TOKEN),
+        ('{"user_auth_token": "opaque-secret-token"}', "opaque-secret-token"),
+        (
+            "{'user_auth_token': 'Bearer opaque-secret-token'}",
+            "opaque-secret-token",
+        ),
         (f"X-User-Authorization: {ACCESS_TOKEN}", ACCESS_TOKEN),
         (f"token {JWT} leaked", JWT),
         (f"calling with {ACCESS_TOKEN}", ACCESS_TOKEN),
@@ -62,6 +68,59 @@ def test_redact_secrets_keeps_quotes_around_redacted_values():
 def test_redact_secrets_leaves_other_text_untouched():
     text = "Generation job 812 failed: RESOURCE_EXHAUSTED (step StepA)"
     assert redact_secrets(text) == text
+    benign = "missing user_auth_token in session; user_auth_token_count=3"
+    assert redact_secrets(benign) == benign
+
+
+def test_redact_secrets_supports_extra_keys():
+    redacted = redact_secrets(
+        "custom_agent_auth=opaque-custom-123",
+        extra_keys=("custom_agent_auth",),
+    )
+    assert redacted == f"custom_agent_auth={REDACTED}"
+
+
+def test_redact_secrets_preserves_json_and_repr_delimiters():
+    assert (
+        redact_secrets('["user_auth_token=secret"]')
+        == f'["user_auth_token={REDACTED}"]'
+    )
+    assert (
+        redact_secrets("PlainObj(user_auth_token=secret)")
+        == f"PlainObj(user_auth_token={REDACTED})"
+    )
+    assert (
+        redact_secrets('{"user_auth_token": "unclosed-secret')
+        == f'{{"user_auth_token": "{REDACTED}"'
+    )
+    assert (
+        redact_secrets("user_auth_token='unclosed-secret")
+        == f"user_auth_token='{REDACTED}'"
+    )
+
+
+def test_filter_redacts_configured_agent_auth_key_in_tracebacks(monkeypatch):
+    monkeypatch.setenv("AGENT_ENGINE_USER_AUTH_TOKEN_KEY", "custom_tb_key")
+    # Exercise the env fallback when config_service is not loaded yet.
+    monkeypatch.setitem(sys.modules, "src.config.config_service", None)
+    secret = "opaque-tb-secret-42"
+    try:
+        raise RuntimeError(f"boom custom_tb_key={secret}")
+    except RuntimeError:
+        record = logging.LogRecord(
+            name="tests.secret_redaction.custom_tb",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg="failed: %s",
+            args=(f"custom_tb_key={secret}",),
+            exc_info=sys.exc_info(),
+        )
+    assert SecretRedactionFilter().filter(record) is True
+    assert secret not in record.getMessage()
+    assert record.exc_text is not None
+    assert secret not in record.exc_text
+    assert REDACTED in record.exc_text
 
 
 def test_redact_secrets_accepts_non_strings():

@@ -56,7 +56,7 @@
 
     <div class="flex gap-2 ml-auto">
       <button
-        *ngIf="!isGenerating() && activeTab() === 'scenes'"
+        *ngIf="!isGenerating() && activeTab() === 'scenes' && !readOnly()"
         class="sb-btn-primary"
         (click)="onAddScene()"
       >
@@ -84,6 +84,7 @@
     class="sb-main-scroll"
     cdkDropList
     cdkDropListOrientation="horizontal"
+    [cdkDropListDisabled]="readOnly()"
     (cdkDropListDropped)="onDrop($event)"
   >
     <div
@@ -118,7 +119,10 @@
           <!-- Scene Header -->
           <div class="sb-scene-header">
             <div class="sb-scene-title-group">
-              <mat-icon class="sb-drag-handle" cdkDragHandle
+              <mat-icon
+                *ngIf="!readOnly()"
+                class="sb-drag-handle"
+                cdkDragHandle
                 >drag_indicator</mat-icon
               >
               <h2 *ngIf="!scene.isEditingTitle">{{ scene.title }}</h2>
@@ -137,18 +141,21 @@
                   padding: 4px 8px;
                 "
               />
-              <button class="sb-icon-btn" (click)="toggleEditTitle(scene)">
-                <mat-icon class="sb-icon-sm">{{
-                  scene.isEditingTitle ? 'check' : 'edit'
-                }}</mat-icon>
-              </button>
-              <button
-                class="sb-icon-btn"
-                (click)="onDeleteScene(scene)"
-                title="Delete Scene"
-              >
-                <mat-icon class="sb-icon-sm">delete</mat-icon>
-              </button>
+              <!-- Renames and deletes write: none when read-only. -->
+              <ng-container *ngIf="!readOnly()">
+                <button class="sb-icon-btn" (click)="toggleEditTitle(scene)">
+                  <mat-icon class="sb-icon-sm">{{
+                    scene.isEditingTitle ? 'check' : 'edit'
+                  }}</mat-icon>
+                </button>
+                <button
+                  class="sb-icon-btn"
+                  (click)="onDeleteScene(scene)"
+                  title="Delete Scene"
+                >
+                  <mat-icon class="sb-icon-sm">delete</mat-icon>
+                </button>
+              </ng-container>
             </div>
           </div>
 
@@ -180,8 +187,9 @@
                       >
                     </button>
                   }
-                  <!-- Edit Icon Overlay -->
+                  <!-- Edit Icon Overlay (none when read-only) -->
                   <button
+                    *ngIf="!readOnly()"
                     class="sb-edit-shot-btn"
                     (click)="onEditImage(scene, shot, $event)"
                     title="Replace Image"
@@ -211,6 +219,7 @@
                   <textarea
                     class="sb-shot-desc"
                     [(ngModel)]="shot.description"
+                    [readonly]="readOnly()"
                     (blur)="updateStoryboard()"
                     placeholder="Shot description"
                   ></textarea>

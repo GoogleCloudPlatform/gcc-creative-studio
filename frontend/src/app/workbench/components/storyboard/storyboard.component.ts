@@ -53,6 +53,7 @@ import {
   ReferenceAssetPreviewService,
 } from '../../services/reference-asset-preview.service';
 import {CharacterPanelComponent} from '../character-panel/character-panel.component';
+import {ProjectStateService} from '../../services/project-state.service';
 
 // --- Data Models ---
 export interface Character {
@@ -116,6 +117,12 @@ export class StoryboardComponent {
   private storyboardService = inject(StoryboardService);
   private referencePreviews = inject(ReferenceAssetPreviewService);
   private snackBar = inject(MatSnackBar);
+  /**
+   * The caller may not write in the active workspace
+   * (`ProjectStateService.readOnly`): the storyboard shows, but no scene is
+   * added, reordered, renamed, deleted or edited.
+   */
+  readonly readOnly = inject(ProjectStateService).readOnly;
 
   /** Placeholder card shown when the session has no storyboard yet. */
   static readonly WELCOME_SCENE_ID = 'scene-welcome';
@@ -541,6 +548,7 @@ export class StoryboardComponent {
   }
 
   onAddScene() {
+    if (this.readOnly()) return;
     // Never persist the Welcome placeholder as a real scene.
     const currentScenes = this.scenes().filter(s => !this.isWelcomeScene(s));
     const newIdx = currentScenes.length + 1;
@@ -563,6 +571,7 @@ export class StoryboardComponent {
     this.updateStoryboard();
   }
   toggleEditTitle(scene: Scene) {
+    if (this.readOnly()) return;
     scene.isEditingTitle = !scene.isEditingTitle;
     this.scenes.update(s => [...s]);
   }
@@ -572,7 +581,7 @@ export class StoryboardComponent {
     this.updateStoryboard();
   }
   onDeleteScene(scene: Scene) {
-    if (this.isWelcomeScene(scene)) return;
+    if (this.readOnly() || this.isWelcomeScene(scene)) return;
     const currentScenes = this.scenes();
     const updatedScenes = currentScenes.filter(s => s.id !== scene.id);
     if (updatedScenes.length === 0) {
@@ -587,6 +596,7 @@ export class StoryboardComponent {
     this.updateStoryboard();
   }
   onDrop(event: CdkDragDrop<Scene[]>) {
+    if (this.readOnly()) return;
     if (event.previousIndex === event.currentIndex) return;
     const currentScenes = this.scenes();
     const updatedScenes = [...currentScenes];
@@ -614,6 +624,8 @@ export class StoryboardComponent {
     return candidate;
   }
   onGenerateVideo() {
+    // A video request runs the chat, which a read-only workspace refuses.
+    if (this.readOnly()) return;
     this.isGeneratingVideo.set(true);
     // Notify the Agent Chat Service that the user requested video generation
     this.agentChatService.generateVideoRequest$.next();
@@ -664,6 +676,7 @@ export class StoryboardComponent {
   }
   onEditImage(scene: any, shot: any, event: MouseEvent) {
     event.stopPropagation(); // Prevent opening in new tab
+    if (this.readOnly()) return;
     const dialogRef = this.dialog.open(ImageSelectorComponent, {
       width: '90vw',
       height: '80vh',
@@ -700,6 +713,8 @@ export class StoryboardComponent {
   }
 
   updateStoryboard() {
+    // Backstop: the edits are not offered, and the backend refuses the PUT.
+    if (this.readOnly()) return;
     const sb = this.agentChatService.currentStoryboard() as any;
     if (!sb || !sb.id) {
       console.warn('Cannot update storyboard: missing storyboard or id');

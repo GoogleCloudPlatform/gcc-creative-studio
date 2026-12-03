@@ -98,45 +98,49 @@
               <span class="default-badge">Default</span>
             }
           </button>
-          <div class="row-actions">
-            <button
-              mat-menu-item
-              type="button"
-              class="icon-button"
-              [id]="'project-edit-' + project.id"
-              matTooltip="Rename"
-              [attr.aria-label]="'Rename ' + project.name"
-              [disabled]="busy()"
-              (click)="startRename($event, project)"
-            >
-              <mat-icon>edit</mat-icon>
-            </button>
-            <!-- The default project cannot be deleted (the backend answers
-                 409): it is where chats without a project land. -->
-            @if (!project.is_default) {
+          <!-- Renames and deletes write: none in a read-only workspace. -->
+          @if (!projectState.readOnly()) {
+            <div class="row-actions">
               <button
                 mat-menu-item
                 type="button"
-                class="icon-button danger"
-                [id]="'project-delete-' + project.id"
-                matTooltip="Delete"
-                [attr.aria-label]="'Delete ' + project.name"
+                class="icon-button"
+                [id]="'project-edit-' + project.id"
+                matTooltip="Rename"
+                [attr.aria-label]="'Rename ' + project.name"
                 [disabled]="busy()"
-                (click)="confirmDelete($event, project)"
+                (click)="startRename($event, project)"
               >
-                <mat-icon>delete_outline</mat-icon>
+                <mat-icon>edit</mat-icon>
               </button>
-            }
-          </div>
+              <!-- The default project cannot be deleted (the backend answers
+                   409): it is where chats without a project land. -->
+              @if (!project.is_default) {
+                <button
+                  mat-menu-item
+                  type="button"
+                  class="icon-button danger"
+                  [id]="'project-delete-' + project.id"
+                  matTooltip="Delete"
+                  [attr.aria-label]="'Delete ' + project.name"
+                  [disabled]="busy()"
+                  (click)="confirmDelete($event, project)"
+                >
+                  <mat-icon>delete_outline</mat-icon>
+                </button>
+              }
+            </div>
+          }
         </div>
       }
     }
   </div>
 
   <div class="menu-footer" (click)="keepMenuOpen($event)">
-    @if (projectState.viewOnly()) {
+    @if (projectState.readOnly()) {
       <p id="project-view-only-note" class="menu-note" tabindex="-1">
-        View-only access: you can't create projects in this workspace.
+        View-only access: you can't create or change projects in this
+        workspace.
       </p>
     } @else if (isCreating()) {
       <div class="project-row is-editing">

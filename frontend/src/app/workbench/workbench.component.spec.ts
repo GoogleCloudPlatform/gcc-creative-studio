@@ -26,11 +26,11 @@ import {WorkbenchComponent} from './workbench.component';
 import {HttpClient} from '@angular/common/http';
 import {HttpClientTestingModule} from '@angular/common/http/testing';
 import {RouterTestingModule} from '@angular/router/testing';
-import {MatDialogModule} from '@angular/material/dialog';
+import {MatDialog, MatDialogModule} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
 import {signal, CUSTOM_ELEMENTS_SCHEMA, WritableSignal} from '@angular/core';
 import {ActivatedRoute, Router} from '@angular/router';
-import {Observable, Subject, of} from 'rxjs';
+import {NEVER, Observable, Subject, of} from 'rxjs';
 import {AgentChatService} from './services/agent-chat.service';
 import {TimelineStateService} from './services/timeline-state.service';
 import {PlayheadSyncService} from './services/playhead-sync.service';
@@ -57,6 +57,7 @@ interface ProjectStateStub {
   registerBeforeLeave: jasmine.Spy;
   activeProjectId: WritableSignal<number | null>;
   activeProjectWorkspaceId: WritableSignal<number | null>;
+  readOnly: WritableSignal<boolean>;
 }
 
 describe('WorkbenchComponent', () => {
@@ -92,6 +93,7 @@ describe('WorkbenchComponent', () => {
       registerBeforeLeave: jasmine.createSpy('registerBeforeLeave'),
       activeProjectId: signal<number | null>(null),
       activeProjectWorkspaceId: signal<number | null>(null),
+      readOnly: signal(false),
     };
     let activeWorkspaceId: number | null = 1;
     const mockWorkspaceStateService = {
@@ -2154,5 +2156,108 @@ describe('WorkbenchComponent', () => {
     const laneAfter = host.querySelector('.h-14.mt-2.relative.w-full');
     expect(iconAfter).toBe(iconBefore);
     expect(laneAfter).toBe(laneBefore);
+  });
+
+  // A private workspace's viewer (`ProjectStateService.readOnly`): the
+  // timeline plays and exports, but nothing in it changes or is saved.
+  describe('in a read-only workspace', () => {
+    let stateService: TimelineStateService;
+    const asset: MediaAsset = {
+      id: 'a1',
+      name: 'Test',
+      type: 'video',
+      url: 'test.mp4',
+      safeUrl: '',
+      duration: 10,
+    };
+    const videoClip: TimelineClip = {
+      id: 'clip1',
+      assetId: 'a1',
+      startTime: 0,
+      duration: 10,
+      offset: 0,
+      trackIndex: 0,
+      color: 'red',
+    };
+    const audioClip: TimelineClip = {
+      ...videoClip,
+      id: 'clip2',
+      trackIndex: 1,
+      volume: 1,
+    };
+
+    beforeEach(() => {
+      stateService = TestBed.inject(TimelineStateService);
+      projectState.readOnly.set(true);
+      stateService.assets.set([asset]);
+      stateService.timelineClips.set([videoClip, audioClip]);
+      stateService.selectedClipId.set('clip1');
+      stateService.currentTime.set(5);
+    });
+
+    it('makes no edit and saves nothing', () => {
+      const save = spyOn(component, 'saveTimeline').and.callThrough();
+      const dialogOpen = spyOn(TestBed.inject(MatDialog), 'open');
+      const press = () => new MouseEvent('mousedown');
+
+      component.openMediaSelector();
+      component.addToTimeline(asset);
+      component.deleteAsset(asset, new MouseEvent('click'));
+      component.splitSelectedClip();
+      component.deleteSelectedClip();
+      component.startDrag(press(), videoClip);
+      component.startTrim(press(), videoClip, 'end');
+      component.onAudioClipAdjust('clip2', {volume: 0.2});
+      component.onTransitionChange({
+        role: 'in',
+        type: TransitionType.FADE,
+        duration_seconds: 1,
+      });
+      component.triggerAutoSave();
+
+      expect(stateService.timelineClips()).toEqual([videoClip, audioClip]);
+      expect(stateService.assets()).toEqual([asset]);
+      expect(stateService.transitionIn()).toBeNull();
+      expect(component.canSplit()).toBeFalse();
+      expect(component['hasPendingSave']).toBeFalse();
+      // Neither gesture starts: a later mouse move would apply it.
+      expect(component.dragState).toBeNull();
+      expect(component.trimState).toBeNull();
+      expect(save).not.toHaveBeenCalled();
+      expect(dialogOpen).not.toHaveBeenCalled();
+    });
+
+    it('shows "View only" and no editing control', () => {
+      component.activeToolButton.set('gallery');
+      component.lastSavedText.set('Saved');
+      fixture.detectChanges();
+      const el: HTMLElement = fixture.nativeElement;
+
+      expect(
+        el.querySelector('[data-testid="workbench-view-only"]'),
+      ).not.toBeNull();
+      // Nothing is saved, but load and render statuses still show.
+      expect(component.saveStatus()).toBe('');
+      component.lastSavedText.set('Rendering video...');
+      expect(component.saveStatus()).toBe('Rendering video...');
+      expect(el.textContent).not.toContain('Add from Cloud');
+      expect(el.querySelector('[title="Delete Asset"]')).toBeNull();
+      expect(el.querySelector('.cursor-ew-resize')).toBeNull();
+    });
+
+    it('exports the saved timeline without saving it first', () => {
+      const workbenchService = TestBed.inject(WorkbenchService);
+      const render = spyOn(workbenchService, 'renderVideo').and.returnValue(
+        NEVER,
+      );
+      const save = spyOn(component, 'saveTimeline');
+      stateService.loadedTimelineId.set(42);
+      component['hasPendingSave'] = true;
+
+      component.downloadVideo();
+
+      expect(save).not.toHaveBeenCalled();
+      expect(render).toHaveBeenCalledOnceWith({timeline_id: 42});
+    });
   });
 });

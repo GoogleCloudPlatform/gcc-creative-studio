@@ -52,6 +52,7 @@ interface ProjectStateStub {
   activeProjectId: WritableSignal<number | null>;
   isReadyFor: jasmine.Spy;
   viewOnly: WritableSignal<boolean>;
+  readOnly: WritableSignal<boolean>;
   canOpenPersonalWorkspace: WritableSignal<boolean>;
   openPersonalWorkspace: jasmine.Spy;
 }
@@ -207,6 +208,7 @@ describe('ChatInterfaceComponent', () => {
       activeProjectId: signal<number | null>(1),
       isReadyFor: jasmine.createSpy('isReadyFor').and.returnValue(true),
       viewOnly: signal(false),
+      readOnly: signal(false),
       canOpenPersonalWorkspace: signal(false),
       openPersonalWorkspace: jasmine.createSpy('openPersonalWorkspace'),
     };
@@ -4414,6 +4416,11 @@ describe('ChatInterfaceComponent', () => {
   // `ProjectStateService` settles it with no active project (rule 5).
   describe('in a view-only workspace', () => {
     let projectState: ProjectStateStub;
+    /** The service's `readOnly` includes `viewOnly`: the stub sets both. */
+    const setViewOnly = (value: boolean) => {
+      projectState.viewOnly.set(value);
+      projectState.readOnly.set(value);
+    };
 
     beforeEach(() => {
       projectState = TestBed.inject(
@@ -4421,7 +4428,7 @@ describe('ChatInterfaceComponent', () => {
       ) as unknown as ProjectStateStub;
       // No project is active: the loader's gate stays closed for good.
       projectState.isReadyFor.and.returnValue(false);
-      projectState.viewOnly.set(true);
+      setViewOnly(true);
       component.isLoadingHistory.set(true);
     });
 
@@ -4454,7 +4461,7 @@ describe('ChatInterfaceComponent', () => {
 
       expect(component.visibleApprovalGate()).toBeNull();
 
-      projectState.viewOnly.set(false);
+      setViewOnly(false);
       expect(component.visibleApprovalGate()?.callId).toBe('call_left');
     });
 
@@ -4475,7 +4482,7 @@ describe('ChatInterfaceComponent', () => {
     });
 
     it('restores the chat once the workspace is no longer view-only', () => {
-      projectState.viewOnly.set(false);
+      setViewOnly(false);
       component.isLoadingHistory.set(false);
 
       fixture.detectChanges();
@@ -4484,6 +4491,102 @@ describe('ChatInterfaceComponent', () => {
       expect(el.querySelector('[data-testid="view-only-banner"]')).toBeNull();
       expect(el.querySelector('textarea[data-chat-input]')).not.toBeNull();
       expect(el.querySelector('button[title="New Chat"]')).not.toBeNull();
+    });
+  });
+
+  // A private workspace's viewer who has projects there
+  // (`ProjectStateService.readOnly`): their chats open and play, but
+  // nothing writes.
+  describe('in a read-only workspace', () => {
+    let projectState: ProjectStateStub;
+
+    beforeEach(() => {
+      projectState = TestBed.inject(
+        ProjectStateService,
+      ) as unknown as ProjectStateStub;
+      projectState.readOnly.set(true);
+      spyOn(router, 'navigate').and.returnValue(Promise.resolve(true));
+      agentChatService.importLegacyTitles.calls.reset();
+    });
+
+    it('opens the chats, with the view-only banner instead of the composer', () => {
+      agentChatService.getSessions.and.returnValue(
+        of([{id: 's1', lastUpdateTime: 1}]),
+      );
+
+      queryParamsSubject.next({sessionId: 's1'});
+      fixture.detectChanges();
+      const el: HTMLElement = fixture.nativeElement;
+
+      expect(component.sessions().map(s => s.id)).toEqual(['s1']);
+      expect(component.chatMessages().length).toBeGreaterThan(0);
+      expect(
+        el.querySelector('[data-testid="view-only-banner"]'),
+      ).not.toBeNull();
+      expect(el.querySelector('textarea[data-chat-input]')).toBeNull();
+      expect(el.querySelector('button[title="New Chat"]')).toBeNull();
+      expect(el.querySelector('button[title="Delete Chat"]')).toBeNull();
+      // A legacy title import writes (PATCH).
+      expect(agentChatService.importLegacyTitles).not.toHaveBeenCalled();
+    });
+
+    it('greets with no "How can I help you today?"', () => {
+      component.startNewChat();
+
+      expect(component.chatMessages()).toEqual([]);
+    });
+
+    it('never sends, decides, retries, restores or deletes', () => {
+      const dialogOpen = spyOn(component['dialog'], 'open');
+      component.currentSessionId = 's1';
+      component['lastExecutedAction'] = {type: 'chat', partsParams: []};
+      component.activeApprovalGate.set({
+        callId: 'call_1',
+        toolName: 'await_storyboard_approval',
+        stage: 'storyboard',
+      });
+      agentChatService.expiredSessions.set([
+        {id: 'old', title: 'Spring launch', expired: true, restorable: true},
+      ]);
+
+      component.sendChatMessage('Make it longer');
+      agentChatService.generateVideoRequest$.next();
+      component.handleGateDecision({decision: 'modify', guidance: 'Shorter'});
+      component.retryLastAction();
+      component.onSessionChange('old');
+      component.deleteChat();
+
+      expect(agentChatService.sendMessage).not.toHaveBeenCalled();
+      expect(agentChatService.createSession).not.toHaveBeenCalled();
+      expect(agentChatService.restoreSession).not.toHaveBeenCalled();
+      expect(dialogOpen).not.toHaveBeenCalled();
+      expect(component.visibleApprovalGate()).toBeNull();
+      expect(component.canRetry()).toBeFalse();
+    });
+
+    it('lists expired chats, but offers none to restore', () => {
+      agentChatService.expiredSessions.set([
+        {id: 'old', title: 'Spring launch', expired: true, restorable: true},
+      ]);
+
+      const [option] = component.dropdownOptions();
+
+      expect(option.badge).toBe('Expired');
+      expect(option.disabled).toBeTrue();
+      expect(option.tooltip).toContain('needs editor access');
+    });
+
+    it('shows a failed run without a Retry button', () => {
+      component.isLoadingHistory.set(false);
+      agentChatService.chatMessages.set([
+        {sender: 'agent', text: 'Agent Execution Failed', isError: true},
+      ]);
+
+      fixture.detectChanges();
+      const el: HTMLElement = fixture.nativeElement;
+
+      expect(el.textContent).toContain('Agent Execution Failed');
+      expect(el.textContent).not.toContain('Retry');
     });
   });
 
@@ -4587,6 +4690,128 @@ describe('ChatInterfaceComponent', () => {
           'textarea[data-chat-input]',
         ) as HTMLTextAreaElement;
         expect(input.placeholder).toBe('Ask Izumi...');
+      });
+    });
+
+    describe('persisted timestamp parsing and DatePipe rendering', () => {
+      it('parses ISO 8601 strings, epoch seconds, epoch milliseconds, numeric strings, and falls back safely on invalid timestamps', () => {
+        const isoUtc = '2026-12-02T06:52:00Z';
+        const isoOffset = '2026-12-02T08:15:30.500+02:00';
+        const epochSeconds = 1764658320;
+        const epochMillis = 1764658325000;
+
+        const events = [
+          {
+            author: 'user',
+            timestamp: isoUtc,
+            content: {role: 'user', parts: [{text: 'ISO UTC prompt'}]},
+          },
+          {
+            author: 'model',
+            timestamp: isoOffset,
+            content: {role: 'model', parts: [{text: 'ISO offset reply'}]},
+          },
+          {
+            author: 'user',
+            timestamp: epochSeconds,
+            content: {role: 'user', parts: [{text: 'Epoch seconds prompt'}]},
+          },
+          {
+            author: 'model',
+            timestamp: epochMillis,
+            content: {role: 'model', parts: [{text: 'Epoch millis reply'}]},
+          },
+          {
+            author: 'user',
+            timestamp: String(epochSeconds),
+            content: {role: 'user', parts: [{text: 'Numeric string prompt'}]},
+          },
+          {
+            author: 'model',
+            timestamp: 'not-a-valid-timestamp',
+            content: {role: 'model', parts: [{text: 'Invalid fallback reply'}]},
+          },
+        ];
+
+        const msgs = component['mapEventsToMessages'](events);
+        expect(msgs.length).toBe(6);
+
+        expect(msgs[0].timestamp instanceof Date).toBeTrue();
+        expect(msgs[0].timestamp.getTime()).toBe(Date.parse(isoUtc));
+
+        expect(msgs[1].timestamp instanceof Date).toBeTrue();
+        expect(msgs[1].timestamp.getTime()).toBe(Date.parse(isoOffset));
+
+        expect(msgs[2].timestamp.getTime()).toBe(epochSeconds * 1000);
+        expect(msgs[3].timestamp.getTime()).toBe(epochMillis);
+        expect(msgs[4].timestamp.getTime()).toBe(epochSeconds * 1000);
+
+        expect(msgs[5].timestamp instanceof Date).toBeTrue();
+        expect(Number.isNaN(msgs[5].timestamp.getTime())).toBeFalse();
+      });
+
+      it('renders saved message timestamps via DatePipe without NG02100 on session reload', () => {
+        const consoleErrorSpy = spyOn(console, 'error');
+        agentChatService.getSessions.and.returnValue(
+          of([{id: 'session-iso', lastUpdateTime: 1764658320}]),
+        );
+        agentChatService.getSessionDetail.and.returnValue(
+          of({
+            session: {
+              id: 'session-iso',
+              lastUpdateTime: 1764658320,
+              events: [
+                {
+                  author: 'user',
+                  timestamp: '2026-12-02T06:52:00Z',
+                  content: {role: 'user', parts: [{text: 'Saved user prompt'}]},
+                },
+                {
+                  author: 'model',
+                  timestamp: '2026-12-02T06:52:15.250+00:00',
+                  content: {
+                    role: 'model',
+                    parts: [{text: 'Saved agent reply'}],
+                  },
+                },
+              ],
+            },
+            storyboard: null,
+          }),
+        );
+
+        queryParamsSubject.next({sessionId: 'session-iso'});
+        expect(() => fixture.detectChanges()).not.toThrow();
+
+        const el: HTMLElement = fixture.nativeElement;
+        const timeElements = Array.from(el.querySelectorAll('.chat-time'));
+        expect(timeElements.length).toBe(2);
+        for (const timeEl of timeElements) {
+          expect((timeEl.textContent || '').trim()).toMatch(/\d{1,2}:\d{2}/);
+        }
+        const ng02100Calls = consoleErrorSpy.calls
+          .allArgs()
+          .filter(args => args.join(' ').includes('NG02100'));
+        expect(ng02100Calls.length).toBe(0);
+      });
+
+      it('formats dropdown session dates safely for numeric, ISO string, and invalid lastUpdateTime', () => {
+        component.sessions.set([
+          {id: 's-epoch', lastUpdateTime: 1764658320},
+          {
+            id: 's-iso',
+            lastUpdateTime: '2026-12-02T06:52:00Z' as unknown as number,
+          },
+          {id: 's-bad', lastUpdateTime: 'not-a-date' as unknown as number},
+        ]);
+
+        const options = component.dropdownOptions();
+        expect(options.length).toBe(3);
+        expect(options[0].label).toContain(' - Chat');
+        expect(options[0].label).not.toContain('Invalid Date');
+        expect(options[1].label).toContain(' - Chat');
+        expect(options[1].label).not.toContain('Invalid Date');
+        expect(options[2].label).toBe('New Chat');
       });
     });
   });
