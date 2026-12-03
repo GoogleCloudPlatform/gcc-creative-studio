@@ -15,6 +15,7 @@
  */
 
 import {Injectable} from '@angular/core';
+import {VoiceEnum} from '../audio/audio.constants';
 import {MODEL_CONFIGS} from '../common/config/model-config';
 
 export interface AudioState {
@@ -110,6 +111,13 @@ export class AudioStateService {
         parsedState.ttsModel = isValidTtsModel
           ? loadedTtsModel
           : this.defaultState.ttsModel;
+
+        const validVoices = Object.values(VoiceEnum) as string[];
+        const loadedVoice = parsedState.selectedVoice;
+        parsedState.selectedVoice =
+          typeof loadedVoice === 'string' && validVoices.includes(loadedVoice)
+            ? loadedVoice
+            : this.defaultState.selectedVoice;
 
         return {...this.defaultState, ...parsedState};
       } catch (e) {

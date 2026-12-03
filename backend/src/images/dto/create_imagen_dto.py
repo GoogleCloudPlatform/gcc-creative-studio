@@ -67,7 +67,7 @@ class CreateImagenDto(BaseDto):
     )
 
     generation_model: GenerationModelEnum = Field(
-        default=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
+        default=GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE,
         description="Model used for image generation.",
     )
     aspect_ratio: AspectRatioEnum = Field(
@@ -257,6 +257,13 @@ class CreateImagenDto(BaseDto):
                 f"Model '{model.value}' does not support video references."
             )
 
+        # Resolution Validation (applies to both Text-to-Image and I2I)
+        if model == GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE:
+            if self.resolution != "1K":
+                raise ValueError(
+                    f"Model '{model.value}' only supports 1K resolution."
+                )
+
         if total_inputs == 0:
             return self  # No inputs, nothing to validate here.
 
@@ -272,12 +279,5 @@ class CreateImagenDto(BaseDto):
             raise ValueError(
                 f"Model '{model.value}' does not support image editing."
             )
-
-        # Resolution Validation
-        if model == GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE:
-            if self.resolution != "1K":
-                raise ValueError(
-                    f"Model '{model.value}' only supports 1K resolution."
-                )
 
         return self

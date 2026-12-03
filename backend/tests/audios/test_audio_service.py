@@ -633,7 +633,7 @@ class TestBackgroundWorkers:
         mock_client.models.generate_content.return_value = MagicMock(
             candidates=[mock_candidate]
         )
-        mock_genai.init.return_value = mock_client
+        mock_genai.get_global_client.return_value = mock_client
 
         _process_audio_in_background(
             media_item_id=126,

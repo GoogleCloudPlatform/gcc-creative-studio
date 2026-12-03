@@ -40,6 +40,7 @@ class GenAIModelSetup:
     _agent_client: Client | None = None
     _client_lock = threading.Lock()
     _global_client: Client | None = None
+    _regional_clients: dict[tuple[str, bool], Client] = {}
     _omni_client: Client | None = None
 
     @classmethod
@@ -129,31 +130,66 @@ class GenAIModelSetup:
         return cls._global_client
 
     @classmethod
-    def get_regional_client(cls, location: str | None = None) -> Client:
-        """Initializes and returns a shared regional GenAI client instance for regional models (e.g. Imagen, Veo)."""
-        loc = location or (
+    def resolve_regional_location(cls, location: str | None = None) -> str:
+        """Resolves the effective regional Vertex AI location."""
+        if location:
+            return location
+        return (
             config_service.LOCATION
-            if config_service.LOCATION != "global"
+            if config_service.LOCATION and config_service.LOCATION != "global"
             else "us-central1"
         )
-        if loc == config_service.LOCATION and cls._client is not None:
-            return cls._client
-        try:
-            config = config_service
-            project_id = config.PROJECT_ID
-            return Client(
-                vertexai=config.INIT_VERTEX,
-                project=project_id,
-                location=loc,
-                http_options={
-                    "headers": {
-                        "user-agent": f"creative-studio/{VERSION} (+https://github.com/GoogleCloudPlatform/gcc-creative-studio)"
-                    }
-                },
-            )
-        except Exception as e:
-            logger.error("Failed to initialize regional GenAI client: %s", e)
-            raise
+
+    @classmethod
+    def get_regional_client(cls, location: str | None = None) -> Client:
+        """Initializes and returns a cached regional GenAI client for regional models (e.g. Imagen, Veo, VTO)."""
+        loc = cls.resolve_regional_location(location)
+        is_agent = is_agent_request.get()
+        cache_key = (loc, is_agent)
+        cached = cls._regional_clients.get(cache_key)
+        if cached is not None:
+            return cached
+
+        with cls._client_lock:
+            cached = cls._regional_clients.get(cache_key)
+            if cached is not None:
+                return cached
+            try:
+                config = config_service
+                project_id = config.PROJECT_ID
+                if not project_id:
+                    raise ValueError("Project ID must be set.")
+
+                user_agent_prefix = (
+                    "creative-studio/izumi" if is_agent else "creative-studio"
+                )
+                logger.info(
+                    "Initializing shared regional GenAI client for project "
+                    "'%s' in location '%s' (is_agent=%s)",
+                    project_id,
+                    loc,
+                    is_agent,
+                )
+                client = Client(
+                    vertexai=config.INIT_VERTEX,
+                    project=project_id,
+                    location=loc,
+                    http_options={
+                        "headers": {
+                            "user-agent": (
+                                f"{user_agent_prefix}/{VERSION} "
+                                "(+https://github.com/GoogleCloudPlatform/gcc-creative-studio)"
+                            )
+                        }
+                    },
+                )
+                cls._regional_clients[cache_key] = client
+                return client
+            except Exception as e:
+                logger.error(
+                    "Failed to initialize regional GenAI client: %s", e
+                )
+                raise
 
     @classmethod
     def get_omni_client(cls) -> Client:

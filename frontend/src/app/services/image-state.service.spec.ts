@@ -146,4 +146,23 @@ describe('ImageStateService', () => {
     );
     removeSpy.and.stub();
   });
+
+  it('should clamp unsupported saved 2K/4K resolution to 1K for 1K-only models', () => {
+    localStorage.setItem(
+      'image_state',
+      JSON.stringify({
+        model: 'gemini-3.1-flash-lite-image',
+        resolution: '4K',
+      }),
+    );
+
+    service = TestBed.inject(ImageStateService);
+    expect(service.getState().resolution).toBe('1K');
+
+    const persisted = JSON.parse(localStorage.getItem('image_state') || '{}');
+    expect(persisted.resolution).toBe('1K');
+
+    service.updateState({resolution: '2K'});
+    expect(service.getState().resolution).toBe('1K');
+  });
 });

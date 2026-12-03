@@ -274,9 +274,19 @@ describe('AudioComponent', () => {
     expect(
       fixture.debugElement.queryAll(By.css('.control-options button[mat-fab]'))
         .length,
-    ).toBe(3);
+    ).toBe(2);
+    expect(
+      fixture.debugElement.query(
+        By.css('button[aria-label="Clone Custom Voice"]'),
+      ),
+    ).toBeNull();
     expect(component.selectedLanguageName()).toBe('French (France)');
     expect(component.selectedVoiceLabel()).toBe('Aoede');
+  });
+
+  it('should sanitize legacy custom voice IDs back to Puck', () => {
+    component.onVoiceSelectionChange('custom-1796336500000');
+    expect(component.selectedVoice()).toBe(VoiceEnum.PUCK);
   });
 
   it('should expose Seed inside FlowPromptBox settings only when Lyria 2 is selected', () => {

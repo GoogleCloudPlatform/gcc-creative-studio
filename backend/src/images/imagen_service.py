@@ -55,6 +55,7 @@ from src.common.schema.media_item_model import (
     SourceMediaItemLink,
 )
 from src.common.storage_service import GcsService, parse_gcs_uri_for_bucket
+from src.common.vertex_error_utils import format_vertex_model_error
 from src.config.config_service import config_service
 from src.database import WorkerDatabase
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
@@ -185,7 +186,7 @@ def _process_vto_in_background(
 
                     try:
                         start_time = time.monotonic()
-                        client = GenAIModelSetup.init()
+                        client = GenAIModelSetup.get_regional_client()
                         gcs_output_directory = (
                             f"gs://{cfg.IMAGE_BUCKET}/"
                             f"{cfg.IMAGEN_RECONTEXT_SUBFOLDER}"
@@ -494,9 +495,14 @@ def _process_vto_in_background(
                             },
                             exc_info=True,
                         )
+                        friendly_error = format_vertex_model_error(
+                            e,
+                            model_name=cfg.VTO_MODEL_ID,
+                            location=GenAIModelSetup.resolve_regional_location(),
+                        )
                         error_update_data = {
                             "status": JobStatusEnum.FAILED,
-                            "error_message": str(e),
+                            "error_message": friendly_error or str(e),
                         }
                         await media_repo.update(
                             media_item_id, error_update_data
@@ -721,8 +727,23 @@ def _process_image_in_background(
                     iam_signer_credentials = IamSignerCredentials()
                     cfg = config_service
 
-                    # Initialize GenAI client in the worker process
-                    client = GenAIModelSetup.init()
+                    # Initialize GenAI client in the worker process:
+                    # Gemini image models require the global endpoint, while
+                    # regional Imagen models require a regional endpoint.
+                    is_gemini_image = (
+                        request_dto.generation_model.is_gemini_image_model
+                    )
+                    client = (
+                        GenAIModelSetup.get_global_client()
+                        if is_gemini_image
+                        else GenAIModelSetup.get_regional_client()
+                    )
+                    active_model = request_dto.generation_model.value
+                    active_location = (
+                        "global"
+                        if is_gemini_image
+                        else GenAIModelSetup.resolve_regional_location()
+                    )
 
                     # --- GENERATION LOGIC ---
                     start_time = time.monotonic()
@@ -1264,6 +1285,10 @@ def _process_image_in_background(
 
                         # 1. Upscale images if needed
                         if request_dto.upscale_factor:
+                            active_model = (
+                                GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE.value
+                            )
+                            active_location = "global"
                             upscale_dtos: list[UpscaleImagenDto] = [
                                 UpscaleImagenDto(
                                     generation_model=(
@@ -1399,12 +1424,18 @@ def _process_image_in_background(
                         worker_logger.error(
                             "Image generation API call failed: %s",
                             e,
+                            exc_info=True,
+                        )
+                        friendly_error = format_vertex_model_error(
+                            e,
+                            model_name=active_model,
+                            location=active_location,
                         )
                         await media_repo.update(
                             media_item_id,
                             {
                                 "status": JobStatusEnum.FAILED,
-                                "error_message": str(e),
+                                "error_message": friendly_error or str(e),
                             },
                         )
 
@@ -1843,11 +1874,16 @@ def _process_upload_upscale_in_background(
                             e,
                             exc_info=True,
                         )
+                        friendly_error = format_vertex_model_error(
+                            e,
+                            model_name=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE.value,
+                            location="global",
+                        )
                         await media_repo.update(
                             media_item_id,
                             {
                                 "status": JobStatusEnum.FAILED,
-                                "error_message": str(e),
+                                "error_message": friendly_error or str(e),
                             },
                         )
 

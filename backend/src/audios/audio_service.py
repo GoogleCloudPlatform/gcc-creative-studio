@@ -67,6 +67,7 @@ from src.common.schema.media_item_model import (
     SourceMediaItemLink,
 )
 from src.common.storage_service import GcsService
+from src.common.vertex_error_utils import format_vertex_model_error
 from src.config.config_service import config_service
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
 from src.galleries.revision_lineage import (
@@ -806,8 +807,10 @@ def _process_audio_in_background(
                             valid = [r for r in results if r is not None]
                             return [u for u, _ in valid], [a for _, a in valid]
 
+                        publisher_error: str | None = None
+
                         if request_dto.model in AudioService.GEMINI_MODELS:
-                            client = GenAIModelSetup.init()
+                            client = GenAIModelSetup.get_global_client()
 
                             async def generate_gemini(
                                 index: int,
@@ -868,9 +871,16 @@ def _process_audio_in_background(
                                         audio_bytes=wav_buffer.getvalue(),
                                     )
                                 except Exception as e:
+                                    nonlocal publisher_error
                                     worker_logger.error(
                                         f"Gemini generation error: {e}"
                                     )
+                                    if publisher_error is None:
+                                        publisher_error = format_vertex_model_error(
+                                            e,
+                                            model_name=request_dto.model.value,
+                                            location="global",
+                                        )
                                     return None
 
                             (
@@ -928,9 +938,15 @@ def _process_audio_in_background(
                                         audio_bytes=response.audio_content,
                                     )
                                 except Exception as e:
+                                    nonlocal publisher_error
                                     worker_logger.error(
                                         f"TTS generation error: {e}"
                                     )
+                                    if publisher_error is None:
+                                        publisher_error = format_vertex_model_error(
+                                            e,
+                                            model_name=request_dto.model.value,
+                                        )
                                     return None
 
                             (
@@ -1056,10 +1072,20 @@ def _process_audio_in_background(
                                         retried=was_retried,
                                     )
                                 except Exception as e:
+                                    nonlocal publisher_error
                                     was_blocked = _is_lyria3_content_blocked(e)
                                     worker_logger.error(
                                         f"Lyria 3 generation error: {e}"
                                     )
+                                    if (
+                                        not was_blocked
+                                        and publisher_error is None
+                                    ):
+                                        publisher_error = format_vertex_model_error(
+                                            e,
+                                            model_name=request_dto.model.value,
+                                            location="global",
+                                        )
                                     return _Lyria3TakeOutcome(
                                         stored=None,
                                         take_mime=MimeTypeEnum.AUDIO_MPEG,
@@ -1183,9 +1209,16 @@ def _process_audio_in_background(
                                         base_meta={"seed": take_seed},
                                     )
                                 except Exception as e:
+                                    nonlocal publisher_error
                                     worker_logger.error(
                                         f"Lyria generation error: {e}"
                                     )
+                                    if publisher_error is None:
+                                        publisher_error = format_vertex_model_error(
+                                            e,
+                                            model_name=request_dto.model.value,
+                                            location="us-central1",
+                                        )
                                     return None
 
                             (
@@ -1202,7 +1235,8 @@ def _process_audio_in_background(
 
                         if not permanent_gcs_uris:
                             raise AudioGenerationError(
-                                "Failed to generate any audio samples."
+                                publisher_error
+                                or "Failed to generate any audio samples."
                             )
 
                         generation_time = time.monotonic() - start_time
@@ -1321,10 +1355,16 @@ def _process_audio_in_background(
                         worker_logger.error(
                             f"Audio processing failed: {e}", exc_info=True
                         )
+                        friendly_error = format_vertex_model_error(
+                            e,
+                            model_name=request_dto.model.value,
+                            location="global",
+                        )
                         safe_error = (
                             str(e)
                             if isinstance(e, AudioGenerationError)
-                            else "Audio generation failed due to an internal error."
+                            else friendly_error
+                            or "Audio generation failed due to an internal error."
                         )
                         await media_repo.update(
                             media_item_id,

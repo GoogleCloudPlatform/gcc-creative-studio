@@ -21,6 +21,26 @@ import {ReferenceVideo} from '../common/models/search.model';
 
 const STORAGE_KEY = 'image_state';
 
+export type ImageResolution = '1K' | '2K' | '4K';
+
+export function clampResolutionForModel(
+  modelValue: string,
+  resolution?: string,
+): ImageResolution {
+  const modelConfig = MODEL_CONFIGS.find(
+    m => m.type === 'IMAGE' && m.value === modelValue,
+  );
+  const supported = modelConfig?.capabilities?.supportedResolutions ?? [];
+  if (
+    resolution &&
+    (resolution === '1K' || resolution === '2K' || resolution === '4K') &&
+    (supported.length === 0 || supported.includes(resolution))
+  ) {
+    return resolution;
+  }
+  return supported[0] ?? '1K';
+}
+
 export interface ImageState {
   prompt: string;
   negativePrompt: string;
@@ -87,13 +107,33 @@ export class ImageStateService {
               loadedModel = this.initialState.model;
             }
 
+            const clampedResolution = clampResolutionForModel(
+              loadedModel,
+              parsed.resolution ?? this.initialState.resolution,
+            );
+
             savedState = {
               ...this.initialState,
               ...parsed,
               model: loadedModel,
+              resolution: clampedResolution,
               referenceVideo: null,
               externalUrl: null,
             };
+
+            if (
+              parsed.resolution !== clampedResolution ||
+              parsed.model !== loadedModel
+            ) {
+              try {
+                const persisted: Partial<ImageState> = {...savedState};
+                delete persisted.referenceVideo;
+                delete persisted.externalUrl;
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
+              } catch {
+                // Ignore storage write-back failures on restricted browsers.
+              }
+            }
           }
         }
       } catch (e) {
@@ -109,7 +149,11 @@ export class ImageStateService {
   }
 
   updateState(newState: Partial<ImageState>) {
-    const updated = {...this.state.value, ...newState};
+    const merged = {...this.state.value, ...newState};
+    const updated: ImageState = {
+      ...merged,
+      resolution: clampResolutionForModel(merged.model, merged.resolution),
+    };
     this.state.next(updated);
     if (typeof localStorage !== 'undefined') {
       try {

@@ -41,7 +41,6 @@ import {
   ReferenceAudio,
   buildAudioIterationRemixState,
 } from '../common/models/media-item.model';
-import {AddVoiceDialogComponent} from '../components/add-voice-dialog/add-voice-dialog.component';
 import {ConfirmationDialogComponent} from '../common/components/confirmation-dialog/confirmation-dialog.component';
 import {MatIconRegistry} from '@angular/material/icon';
 import {LanguageEnum, VoiceEnum} from './audio.constants';
@@ -103,9 +102,15 @@ const SUPPORTED_AUDIO_MIMES: Record<string, string> = {
 };
 
 interface VoiceOption {
-  id: VoiceEnum | string; // Allow string for custom cloned voices later
+  id: VoiceEnum;
   name: string;
-  type: 'preset' | 'custom';
+  type: 'preset';
+}
+
+const VALID_VOICE_VALUES = new Set<string>(Object.values(VoiceEnum));
+
+function isVoiceEnum(value: unknown): value is VoiceEnum {
+  return typeof value === 'string' && VALID_VOICE_VALUES.has(value);
 }
 
 interface LanguageOption {
@@ -173,7 +178,7 @@ export class AudioComponent implements OnInit {
   parentMediaItemId: number | null = null;
 
   readonly selectedLanguage = signal<LanguageEnum>(LanguageEnum.EN_US);
-  readonly selectedVoice = signal<VoiceEnum | string>(VoiceEnum.PUCK);
+  readonly selectedVoice = signal<VoiceEnum>(VoiceEnum.PUCK);
 
   languages: LanguageOption[] = [
     {code: LanguageEnum.AR_XA, name: 'Arabic'},
@@ -385,7 +390,13 @@ export class AudioComponent implements OnInit {
     this.sampleCount = state.sampleCount;
     this.enhancePrompt = Boolean(state.enhancePrompt);
     this.selectedLanguage.set(state.selectedLanguage as LanguageEnum);
-    this.selectedVoice.set(state.selectedVoice as VoiceEnum);
+    const restoredVoice = isVoiceEnum(state.selectedVoice)
+      ? state.selectedVoice
+      : VoiceEnum.PUCK;
+    this.selectedVoice.set(restoredVoice);
+    if (restoredVoice !== state.selectedVoice) {
+      this.saveState();
+    }
   }
 
   get selectedLyriaConfig(): GenerationModelConfig | undefined {
@@ -735,33 +746,10 @@ export class AudioComponent implements OnInit {
       : new File([file], file.name, {type: mime});
   }
 
-  onVoiceSelectionChange(value: string) {
-    if (value === 'add-new-voice') {
-      this.openAddVoiceDialog();
-      return;
-    }
-    this.selectedVoice.set(value);
+  onVoiceSelectionChange(value: VoiceEnum | string) {
+    const safeVoice = isVoiceEnum(value) ? value : VoiceEnum.PUCK;
+    this.selectedVoice.set(safeVoice);
     this.saveState();
-  }
-
-  openAddVoiceDialog() {
-    const dialogRef = this.dialog.open(AddVoiceDialogComponent, {
-      width: '500px',
-    });
-
-    dialogRef.afterClosed().subscribe(result => {
-      if (result) {
-        const newVoice: VoiceOption = {
-          id: `custom-${Date.now()}`,
-          name: result.name,
-          type: 'custom',
-        };
-        this.voices.update(v => [newVoice, ...v]);
-        this.selectedVoice.set(newVoice.id);
-        this.saveState();
-        handleSuccessSnackbar(this.snackBar, 'Voice cloned successfully!');
-      }
-    });
   }
 
   generate() {

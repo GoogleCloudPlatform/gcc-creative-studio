@@ -60,7 +60,10 @@ import {
   EnrichedSourceAsset,
   GenerationParameters,
 } from '../fun-templates/media-template.model';
-import {ImageStateService} from '../services/image-state.service';
+import {
+  clampResolutionForModel,
+  ImageStateService,
+} from '../services/image-state.service';
 import {SearchService} from '../services/search/search.service';
 import {WorkspaceStateService} from '../services/workspace/workspace-state.service';
 import {GalleryService} from '../gallery/gallery.service';
@@ -416,6 +419,10 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       this.selectedGenerationModelObject =
         this.generationModels.find(m => m.value === state.model) ||
         this.generationModels[0];
+      this.searchRequest.resolution = clampResolutionForModel(
+        this.selectedGenerationModelObject.value,
+        state.resolution,
+      );
 
       this.selectedAspectRatio =
         this.aspectRatioOptions.find(r => r.value === state.aspectRatio)
@@ -507,6 +514,11 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
 
   private applyModelSettings(model: GenerationModelConfig) {
     const capabilities = model.capabilities;
+
+    this.searchRequest.resolution = clampResolutionForModel(
+      model.value,
+      this.searchRequest.resolution,
+    );
 
     // Enable/Disable aspect ratios based on capabilities and mode
     this.aspectRatioOptions.forEach(r => {

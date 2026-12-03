@@ -332,6 +332,21 @@ describe('HomeComponent', () => {
         firstVideoCapableModel.value,
       );
     });
+
+    it('should clamp 2K/4K resolution to 1K when selecting Nano Banana 2 Lite', () => {
+      const nanoBananaPro = component.generationModels.find(
+        m => m.value === 'gemini-3-pro-image',
+      )!;
+      const nanoBanana2Lite = component.generationModels.find(
+        m => m.value === 'gemini-3.1-flash-lite-image',
+      )!;
+      component.selectModel(nanoBananaPro);
+      component.onResolutionChanged('4K');
+      expect(component.searchRequest.resolution).toBe('4K');
+
+      component.selectModel(nanoBanana2Lite);
+      expect(component.searchRequest.resolution).toBe('1K');
+    });
   });
 
   it('should toggle style and save state when selecting an image style', () => {
