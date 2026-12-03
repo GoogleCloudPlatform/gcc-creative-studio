@@ -3317,6 +3317,10 @@ def test_process_image_in_background_applies_brand_guidelines_without_enhance_pr
     mock_gemini_model_init.return_value = MagicMock()
 
     mock_guideline = MagicMock(
+        color_palette=["#1A73E8"],
+        brand_donts=["neon colors"],
+        image_guidance=None,
+        video_guidance=None,
         visual_style_summary="Warm cinematic editorial lighting",
         tone_of_voice_summary="Confident minimalist",
     )
@@ -3372,7 +3376,9 @@ def test_process_image_in_background_applies_brand_guidelines_without_enhance_pr
             "Follow these brand guidelines when generating:"
         )
         assert "Warm cinematic editorial lighting" in actual
-        assert "Confident minimalist" in actual
+        assert "**Brand Colors:** #1A73E8" in actual
+        assert "**Avoid:** neon colors" in actual
+        assert "Confident minimalist" not in actual
         assert actual.endswith("\n---\n\nA modern desk lamp")
 
 

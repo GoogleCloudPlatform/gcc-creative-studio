@@ -311,6 +311,7 @@ class ImageSettings(BaseModel):
     aspect_ratio: str | None = "1:1"
     brand_guidelines: bool = False
     brand_guideline_id: PositiveInt | None = None
+    apply_brand_style_on_edit: bool = False
     resolution: Literal["1K", "2K", "4K"] = "1K"
     upscale_factor: Literal["x2", "x3", "x4"] = "x2"
     enhance_input_image: bool = False
@@ -321,6 +322,10 @@ class ImageSettings(BaseModel):
         if self.brand_guideline_id is not None and not self.brand_guidelines:
             raise ValueError(
                 "brand_guideline_id requires brand_guidelines=True."
+            )
+        if self.apply_brand_style_on_edit and not self.brand_guidelines:
+            raise ValueError(
+                "apply_brand_style_on_edit requires brand_guidelines=True."
             )
         return self
 

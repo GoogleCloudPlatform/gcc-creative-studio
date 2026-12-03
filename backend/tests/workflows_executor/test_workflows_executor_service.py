@@ -1009,6 +1009,7 @@ async def test_execute_image_edit_mode_auto_aspect_ratio_preserved(service):
             aspect_ratio="auto",
             brand_guidelines=False,
             brand_guideline_id=None,
+            apply_brand_style_on_edit=False,
             resolution="4K",
             authorization=None,
             guard=None,
@@ -2204,6 +2205,35 @@ async def test_edit_image_forwards_brand_guideline_id(service):
     body = service.mock_rest_client.post.call_args.kwargs["json"]
     assert body["use_brand_guidelines"] is True
     assert body["brand_guideline_id"] == 88
+    assert "apply_brand_style_on_edit" not in body
+
+
+@pytest.mark.anyio
+async def test_edit_image_forwards_apply_brand_style_on_edit(service):
+    service.mock_rest_client.post.return_value = Response(200, json={"id": 14})
+    service.mock_rest_client.get.return_value = Response(
+        200, json={"status": "completed"}
+    )
+
+    request = ImageStepRequest(
+        workspace_id=1,
+        inputs=ImageInputs(prompt="Align backdrop lighting", input_images=55),
+        config=ImageSettings(
+            mode="edit_image",
+            brand_guidelines=True,
+            brand_guideline_id=88,
+            apply_brand_style_on_edit=True,
+        ),
+    )
+
+    with patch("asyncio.sleep", AsyncMock()):
+        result = await service.execute_image(request, USER_AUTH)
+
+    assert result == {"generated_image": 14}
+    body = service.mock_rest_client.post.call_args.kwargs["json"]
+    assert body["use_brand_guidelines"] is True
+    assert body["brand_guideline_id"] == 88
+    assert body["apply_brand_style_on_edit"] is True
 
 
 @pytest.mark.anyio

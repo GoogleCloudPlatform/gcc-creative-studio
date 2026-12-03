@@ -3225,5 +3225,49 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       expect(component.selectedBrandGuidelineTriggerLabel()).toBe('Acme Core');
       expect(component.missingPinnedBrandOption()).toBeNull();
     });
+
+    it('shows apply_brand_style_on_edit only on Image edit_image mode with brand_guidelines enabled and resets when disabled', () => {
+      brandCatalogueSignal.set({1: [completedDefaultKit]});
+      const getApplySetting = () =>
+        component.localConfig.settings.find(
+          s => s.name === 'apply_brand_style_on_edit',
+        );
+
+      // Default mode is generate_image -> hidden
+      expect(getApplySetting()?.hidden).toBeTrue();
+
+      // Switch to edit_image while brand_guidelines is false -> still hidden
+      component.stepForm.get('settings.mode')?.setValue('edit_image');
+      fixture.detectChanges();
+      expect(getApplySetting()?.hidden).toBeTrue();
+
+      // Enable brand guidelines -> visible
+      component.onBrandGuidelineSelectionChange('default');
+      fixture.detectChanges();
+      expect(getApplySetting()?.hidden).toBeFalse();
+
+      // Check the box, then turn brand guidelines off -> hidden & reset to false
+      component.stepForm
+        .get('settings.apply_brand_style_on_edit')
+        ?.setValue(true);
+      component.onBrandGuidelineSelectionChange('off');
+      fixture.detectChanges();
+      expect(getApplySetting()?.hidden).toBeTrue();
+      expect(
+        component.stepForm.get('settings.apply_brand_style_on_edit')?.value,
+      ).toBeFalse();
+
+      // Re-enable, check the box, then switch back to generate_image -> hidden & reset
+      component.onBrandGuidelineSelectionChange('kit:10');
+      component.stepForm
+        .get('settings.apply_brand_style_on_edit')
+        ?.setValue(true);
+      component.stepForm.get('settings.mode')?.setValue('generate_image');
+      fixture.detectChanges();
+      expect(getApplySetting()?.hidden).toBeTrue();
+      expect(
+        component.stepForm.get('settings.apply_brand_style_on_edit')?.value,
+      ).toBeFalse();
+    });
   });
 });

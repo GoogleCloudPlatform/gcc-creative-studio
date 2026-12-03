@@ -245,44 +245,50 @@ describe('BrandGuidelineDialogComponent', () => {
     });
   });
 
-  it('strips Markdown syntax in collapsed summaries while preserving snake_case and expanded markdown', async () => {
+  it('renders Markdown summaries in collapsible markdown boxes and preserves getCollapsedPreview stripping', async () => {
+    const toneSummary =
+      '### Brand Tone\nAdopt **confident**, ***bold italic***, **bold *nested* copy**, and _modern_ tone for `brand_voice_v2` and __snake_case__.\n* **Clarity:** Use [guides](https://example.com) and ![icon](https://example.com/i.png).\n1. Stay concise.';
+    const visualSummary =
+      '#### 1. Core Aesthetic\n> Clean **Bauhaus** lines.\n---\n| Key | Val |\n| --- | --- |\n| Accent | Orange |';
     await setup({
       workspaceId: 4,
       canEdit: false,
       guideline: {
         ...sampleGuideline,
-        toneOfVoiceSummary:
-          '### Brand Tone\nAdopt **confident**, ***bold italic***, **bold *nested* copy**, and _modern_ tone for `brand_voice_v2` and __snake_case__.\n* **Clarity:** Use [guides](https://example.com) and ![icon](https://example.com/i.png).\n1. Stay concise.',
-        visualStyleSummary:
-          '#### 1. Core Aesthetic\n> Clean **Bauhaus** lines.\n---\n| Key | Val |\n| --- | --- |\n| Accent | Orange |',
+        toneOfVoiceSummary: toneSummary,
+        visualStyleSummary: visualSummary,
       },
     });
 
     const el = fixture.nativeElement as HTMLElement;
-    const previews = Array.from(el.querySelectorAll('p.line-clamp-3')).map(
-      p => p.textContent?.trim() ?? '',
-    );
-    expect(previews.length).toBe(2);
-    expect(previews[0]).not.toContain('###');
-    expect(previews[0]).not.toContain('*');
-    expect(previews[0]).not.toContain('__');
-    expect(previews[0]).not.toContain('https://example.com');
-    expect(previews[0]).toContain('Brand Tone');
-    expect(previews[0]).toContain('confident');
-    expect(previews[0]).toContain('bold italic');
-    expect(previews[0]).toContain('bold nested copy');
-    expect(previews[0]).toContain('brand_voice_v2');
-    expect(previews[0]).toContain('snake_case');
-    expect(previews[0]).toContain('guides');
-    expect(previews[1]).not.toContain('####');
-    expect(previews[1]).not.toContain('*');
-    expect(previews[1]).not.toContain('---');
-    expect(previews[1]).toContain('Core Aesthetic');
-    expect(previews[1]).toContain('Bauhaus');
+    const boxes = Array.from(el.querySelectorAll('.markdown-box'));
+    expect(boxes.length).toBe(2);
+    expect(boxes.every(b => b.classList.contains('collapsed'))).toBeTrue();
+    expect(el.querySelectorAll('markdown.markdown-content').length).toBe(2);
 
-    component.toggleToneOfVoiceExpansion();
+    const tonePreview = component.getCollapsedPreview(toneSummary);
+    const visualPreview = component.getCollapsedPreview(visualSummary);
+    expect(tonePreview).not.toContain('###');
+    expect(tonePreview).not.toContain('*');
+    expect(tonePreview).not.toContain('__');
+    expect(tonePreview).not.toContain('https://example.com');
+    expect(tonePreview).toContain('Brand Tone');
+    expect(tonePreview).toContain('confident');
+    expect(tonePreview).toContain('bold italic');
+    expect(tonePreview).toContain('bold nested copy');
+    expect(tonePreview).toContain('brand_voice_v2');
+    expect(tonePreview).toContain('snake_case');
+    expect(tonePreview).toContain('guides');
+    expect(visualPreview).not.toContain('####');
+    expect(visualPreview).not.toContain('*');
+    expect(visualPreview).not.toContain('---');
+    expect(visualPreview).toContain('Core Aesthetic');
+    expect(visualPreview).toContain('Bauhaus');
+
+    component.toggleVisualStyleExpansion();
     fixture.detectChanges();
-    expect(el.querySelector('markdown.markdown-content')).not.toBeNull();
+    expect(boxes[0].classList.contains('collapsed')).toBeFalse();
+    expect(boxes[1].classList.contains('collapsed')).toBeTrue();
   });
 
   it('keeps spaced asterisks in collapsed previews while stripping emphasis', async () => {
@@ -332,6 +338,34 @@ describe('BrandGuidelineDialogComponent', () => {
     component.removeColor('#AABBCC');
     expect(component.paletteColors()).toEqual(['#1A73E8']);
 
+    // Add Brand Don'ts (deduplicated case-insensitively) and reject >120 chars
+    component.onDontInputChange('x'.repeat(121));
+    component.addBrandDont();
+    expect(component.dontError()).toContain('120 characters');
+
+    component.onDontInputChange('Neon colors');
+    component.addBrandDont();
+    component.onDontInputChange('neon colors');
+    component.addBrandDont();
+    expect(component.dontError()).toContain('already in the list');
+    component.onDontInputChange('Cluttered backgrounds');
+    component.addBrandDont();
+    expect(component.brandDonts()).toEqual([
+      'Neon colors',
+      'Cluttered backgrounds',
+    ]);
+    component.removeBrandDont('Cluttered backgrounds');
+    expect(component.brandDonts()).toEqual(['Neon colors']);
+
+    // Open collapsible per-medium directives and fill Image & Video guidance
+    expect(component.showMediumDirectives()).toBeFalse();
+    component.toggleMediumDirectives();
+    expect(component.showMediumDirectives()).toBeTrue();
+    component.manualForm.patchValue({
+      imageGuidance: 'Minimalist studio stills.',
+      videoGuidance: 'Slow 24fps dolly motion.',
+    });
+
     expect(component.canSubmitManualOrEdit).toBeTrue();
     component.onSaveManualOrEdit();
 
@@ -343,8 +377,13 @@ describe('BrandGuidelineDialogComponent', () => {
         category: 'Campaign',
         tags: ['summer', 'beach'],
         colorPalette: ['#1A73E8'],
+        brandDonts: ['Neon colors'],
         toneOfVoiceSummary: 'Warm and optimistic.',
         visualStyleSummary: 'Golden hour photography with soft grain.',
+        imageGuidance: 'Minimalist studio stills.',
+        videoGuidance: 'Slow 24fps dolly motion.',
+        audioGuidance: null,
+        copyGuidance: null,
         isDefault: true,
       },
     });
@@ -381,9 +420,88 @@ describe('BrandGuidelineDialogComponent', () => {
         category: null,
         tags: [],
         colorPalette: ['#112233', '#FF00AA'],
+        brandDonts: [],
         toneOfVoiceSummary: 'Clear and confident.',
         visualStyleSummary: 'Refined minimal geometric style.',
+        imageGuidance: null,
+        videoGuidance: null,
+        audioGuidance: null,
+        copyGuidance: null,
       },
     });
+  });
+
+  it('renders Brand Donts pills and per-medium prompt directive tabs with legacy fallback note in view mode', async () => {
+    await setup({
+      workspaceId: 4,
+      guideline: {
+        ...sampleGuideline,
+        brandDonts: ['Neon colors', 'Harsh flash'],
+        imageGuidance: 'Warm natural studio lighting.',
+        videoGuidance: null,
+        audioGuidance: 'Soft acoustic instrumental bed.',
+        copyGuidance: null,
+      },
+      canEdit: true,
+    });
+
+    const el = fixture.nativeElement as HTMLElement;
+    const pills = Array.from(el.querySelectorAll('.dont-pill span')).map(node =>
+      node.textContent?.trim(),
+    );
+    expect(pills).toEqual(['Neon colors', 'Harsh flash']);
+
+    // Populated medium tabs are Image and Audio; default active is Image
+    expect(component.availableMediumTabs().map(t => t.key)).toEqual([
+      'image',
+      'audio',
+    ]);
+    expect(component.activeMediumTabKey()).toBe('image');
+    expect(component.activeMediumTabContent()).toBe(
+      'Warm natural studio lighting.',
+    );
+
+    // Switch to Audio tab
+    component.selectMediumTab('audio');
+    fixture.detectChanges();
+    expect(component.activeMediumTabKey()).toBe('audio');
+    expect(component.activeMediumTabContent()).toBe(
+      'Soft acoustic instrumental bed.',
+    );
+
+    // Legacy kit with no per-medium directives shows fallback note
+    TestBed.resetTestingModule();
+    await setup({
+      workspaceId: 4,
+      guideline: {
+        ...sampleGuideline,
+        brandDonts: [
+          'Rule 1',
+          'Rule 2',
+          'Rule 3',
+          'Rule 4',
+          'Rule 5',
+          'Rule 6',
+          'Rule 7',
+          'Rule 8',
+        ],
+        imageGuidance: null,
+        videoGuidance: null,
+        audioGuidance: null,
+        copyGuidance: null,
+      },
+      canEdit: true,
+    });
+    expect(component.availableMediumTabs()).toEqual([]);
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'Using the general Visual Style summary as fallback',
+    );
+    // Collapses > 6 brandDonts by default and expands on toggle
+    expect(component.visibleBrandDonts().length).toBe(6);
+    expect(component.hiddenBrandDontsCount()).toBe(2);
+    component.toggleBrandDontsExpansion();
+    fixture.detectChanges();
+    expect(component.visibleBrandDonts().length).toBe(8);
+    expect(component.hiddenBrandDontsCount()).toBe(0);
   });
 });

@@ -314,6 +314,21 @@ export class BrandGuidelineService {
     if (payload.visualStyleSummary !== undefined) {
       body['visual_style_summary'] = payload.visualStyleSummary;
     }
+    if (payload.brandDonts !== undefined) {
+      body['brand_donts'] = payload.brandDonts;
+    }
+    if (payload.imageGuidance !== undefined) {
+      body['image_guidance'] = payload.imageGuidance;
+    }
+    if (payload.videoGuidance !== undefined) {
+      body['video_guidance'] = payload.videoGuidance;
+    }
+    if (payload.audioGuidance !== undefined) {
+      body['audio_guidance'] = payload.audioGuidance;
+    }
+    if (payload.copyGuidance !== undefined) {
+      body['copy_guidance'] = payload.copyGuidance;
+    }
     if (payload.isDefault !== undefined && payload.isDefault !== null) {
       body['is_default'] = payload.isDefault;
     }
@@ -360,6 +375,21 @@ export class BrandGuidelineService {
     }
     if (payload.visualStyleSummary !== undefined) {
       body['visual_style_summary'] = payload.visualStyleSummary;
+    }
+    if (payload.brandDonts !== undefined) {
+      body['brand_donts'] = payload.brandDonts;
+    }
+    if (payload.imageGuidance !== undefined) {
+      body['image_guidance'] = payload.imageGuidance;
+    }
+    if (payload.videoGuidance !== undefined) {
+      body['video_guidance'] = payload.videoGuidance;
+    }
+    if (payload.audioGuidance !== undefined) {
+      body['audio_guidance'] = payload.audioGuidance;
+    }
+    if (payload.copyGuidance !== undefined) {
+      body['copy_guidance'] = payload.copyGuidance;
     }
 
     return this.http

@@ -67,6 +67,7 @@ describe('HomeComponent', () => {
     numberOfMedia: 1,
     composition: null,
     useBrandGuidelines: false,
+    applyBrandStyleOnEdit: false,
     enhancePrompt: false,
     mode: 'Text to Image',
   };
@@ -169,6 +170,7 @@ describe('HomeComponent', () => {
       negativePrompt: '',
       useBrandGuidelines: false,
       brandGuidelineId: null,
+      applyBrandStyleOnEdit: false,
       enhancePrompt: false,
       googleSearch: false,
       resolution: '1K' as const,
@@ -533,5 +535,50 @@ describe('HomeComponent', () => {
     const unlinkedPayload =
       mockSearchService.startImagenGeneration.calls.mostRecent().args[0];
     expect(unlinkedPayload.parentMediaItemId).toBeUndefined();
+  });
+
+  it('shows applyBrandStyleOnEdit only for Gemini image edits with brand guidelines enabled and resets when context changes', () => {
+    mockSearchService.startImagenGeneration.and.returnValue(of({} as any));
+
+    // Hidden by default (no brand guidelines, no references)
+    expect(component.showApplyBrandStyleOnEdit).toBeFalse();
+
+    // Enable brand guidelines without references -> still hidden
+    component.onBrandGuidelineSelectionChange({
+      useBrandGuidelines: true,
+      brandGuidelineId: 42,
+    });
+    expect(component.showApplyBrandStyleOnEdit).toBeFalse();
+
+    // Attach reference image on Gemini model in Ingredients to Image mode -> visible
+    component.currentMode = 'Ingredients to Image';
+    component.referenceImages = [{previewUrl: 'url1', sourceAssetId: 9}];
+    expect(component.showApplyBrandStyleOnEdit).toBeTrue();
+
+    // Toggle on and submit -> payload includes applyBrandStyleOnEdit: true
+    component.searchRequest.applyBrandStyleOnEdit = true;
+    component.searchRequest.prompt = 'Place mug on warm oak table';
+    component.searchTerm();
+    const editPayload =
+      mockSearchService.startImagenGeneration.calls.mostRecent().args[0];
+    expect(editPayload.applyBrandStyleOnEdit).toBeTrue();
+
+    // Turning off brand guidelines resets applyBrandStyleOnEdit to false
+    component.onBrandGuidelineSelectionChange({
+      useBrandGuidelines: false,
+      brandGuidelineId: null,
+    });
+    expect(component.searchRequest.applyBrandStyleOnEdit).toBeFalse();
+    expect(component.showApplyBrandStyleOnEdit).toBeFalse();
+
+    // Re-enable, toggle on, then clear last reference image -> resets to false
+    component.onBrandGuidelineSelectionChange({
+      useBrandGuidelines: true,
+      brandGuidelineId: 42,
+    });
+    component.searchRequest.applyBrandStyleOnEdit = true;
+    component.clearImage(0, new MouseEvent('click'));
+    expect(component.searchRequest.applyBrandStyleOnEdit).toBeFalse();
+    expect(component.showApplyBrandStyleOnEdit).toBeFalse();
   });
 });

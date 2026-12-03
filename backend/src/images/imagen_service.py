@@ -814,11 +814,12 @@ def _process_image_in_background(
                         )
                         request_dto.prompt = rewritten_prompt
                     elif request_dto.use_brand_guidelines:
-                        rewritten_prompt = request_dto.prompt = (
-                            await gemini_service.apply_brand_guidelines_to_dto(
-                                request_dto
-                            )
+                        brand_ctx = await gemini_service.apply_brand_guidelines(
+                            request_dto,
+                            target_type=PromptTargetEnum.IMAGE,
                         )
+                        rewritten_prompt = request_dto.prompt = brand_ctx.prompt
+                        request_dto.negative_prompt = brand_ctx.negative_prompt
                     else:
                         rewritten_prompt = request_dto.prompt
 

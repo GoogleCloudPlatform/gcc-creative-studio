@@ -15,7 +15,7 @@
  */
 
 import {Clipboard} from '@angular/cdk/clipboard';
-import {Component, Inject, signal} from '@angular/core';
+import {Component, Inject, computed, signal} from '@angular/core';
 import {FormBuilder, FormGroup, Validators} from '@angular/forms';
 import {MAT_DIALOG_DATA, MatDialogRef} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
@@ -33,6 +33,17 @@ import {
 
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const MAX_PALETTE_COLORS = 32;
+const MAX_BRAND_DONTS = 30;
+const MAX_BRAND_DONT_LENGTH = 120;
+const MAX_MEDIUM_GUIDANCE_LENGTH = 2500;
+
+export type BrandMediumTabKey = 'image' | 'video' | 'audio' | 'copy';
+
+export interface BrandMediumTab {
+  key: BrandMediumTabKey;
+  label: string;
+  content: string;
+}
 
 export type BrandGuidelineDialogMode =
   | 'view'
@@ -85,12 +96,81 @@ export class BrandGuidelineDialogComponent {
   readonly categories = BRAND_GUIDELINE_CATEGORIES;
   readonly JobStatus = JobStatus;
   readonly maxPaletteColors = MAX_PALETTE_COLORS;
+  readonly maxBrandDonts = MAX_BRAND_DONTS;
+  readonly maxBrandDontLength = MAX_BRAND_DONT_LENGTH;
+  readonly maxMediumGuidanceLength = MAX_MEDIUM_GUIDANCE_LENGTH;
 
   readonly dialogMode = signal<BrandGuidelineDialogMode>('upload');
   readonly paletteColors = signal<string[]>([]);
   readonly colorPickerValue = signal<string>('#1A73E8');
   readonly hexInput = signal<string>('');
   readonly hexError = signal<string | null>(null);
+
+  readonly brandDonts = signal<string[]>([]);
+  readonly dontInput = signal<string>('');
+  readonly dontError = signal<string | null>(null);
+  readonly isBrandDontsExpanded = signal<boolean>(false);
+  readonly maxCollapsedDonts = 6;
+  readonly showMediumDirectives = signal<boolean>(false);
+  readonly selectedMediumTab = signal<BrandMediumTabKey>('image');
+
+  readonly visibleBrandDonts = computed<string[]>(() => {
+    const all = this.data.guideline?.brandDonts ?? [];
+    if (this.isBrandDontsExpanded() || all.length <= this.maxCollapsedDonts) {
+      return all;
+    }
+    return all.slice(0, this.maxCollapsedDonts);
+  });
+
+  readonly hiddenBrandDontsCount = computed<number>(() => {
+    const total = this.data.guideline?.brandDonts?.length ?? 0;
+    return this.isBrandDontsExpanded()
+      ? 0
+      : Math.max(0, total - this.maxCollapsedDonts);
+  });
+
+  readonly availableMediumTabs = computed<BrandMediumTab[]>(() => {
+    const kit = this.data.guideline;
+    if (!kit) {
+      return [];
+    }
+    const candidates: Array<{
+      key: BrandMediumTabKey;
+      label: string;
+      content: string | null | undefined;
+    }> = [
+      {key: 'image', label: 'Image', content: kit.imageGuidance},
+      {key: 'video', label: 'Video', content: kit.videoGuidance},
+      {key: 'audio', label: 'Audio', content: kit.audioGuidance},
+      {key: 'copy', label: 'Copy', content: kit.copyGuidance},
+    ];
+    return candidates
+      .filter(tab => Boolean((tab.content ?? '').trim()))
+      .map(tab => ({
+        key: tab.key,
+        label: tab.label,
+        content: (tab.content ?? '').trim(),
+      }));
+  });
+
+  readonly activeMediumTabContent = computed<string>(() => {
+    const tabs = this.availableMediumTabs();
+    if (!tabs.length) {
+      return '';
+    }
+    const selected = this.selectedMediumTab();
+    const match = tabs.find(t => t.key === selected) ?? tabs[0];
+    return match.content;
+  });
+
+  readonly activeMediumTabKey = computed<BrandMediumTabKey | null>(() => {
+    const tabs = this.availableMediumTabs();
+    if (!tabs.length) {
+      return null;
+    }
+    const selected = this.selectedMediumTab();
+    return tabs.some(t => t.key === selected) ? selected : tabs[0].key;
+  });
 
   form: FormGroup;
   manualForm: FormGroup;
@@ -119,14 +199,30 @@ export class BrandGuidelineDialogComponent {
     return this.dialogMode() === 'manual';
   }
 
+  get populatedMediumDirectivesCount(): number {
+    const fields = [
+      'imageGuidance',
+      'videoGuidance',
+      'audioGuidance',
+      'copyGuidance',
+    ];
+    return fields.filter(f =>
+      Boolean((this.manualForm.get(f)?.value ?? '').trim()),
+    ).length;
+  }
+
   get hasManualContent(): boolean {
-    const tone = (
-      this.manualForm.get('toneOfVoiceSummary')?.value ?? ''
-    ).trim();
-    const visual = (
-      this.manualForm.get('visualStyleSummary')?.value ?? ''
-    ).trim();
-    return Boolean(tone || visual);
+    const fields = [
+      'toneOfVoiceSummary',
+      'visualStyleSummary',
+      'imageGuidance',
+      'videoGuidance',
+      'audioGuidance',
+      'copyGuidance',
+    ];
+    return fields.some(f =>
+      Boolean((this.manualForm.get(f)?.value ?? '').trim()),
+    );
   }
 
   get canSubmitManualOrEdit(): boolean {
@@ -181,8 +277,17 @@ export class BrandGuidelineDialogComponent {
       tagsText: [''],
       toneOfVoiceSummary: ['', [Validators.maxLength(20000)]],
       visualStyleSummary: ['', [Validators.maxLength(100000)]],
+      imageGuidance: ['', [Validators.maxLength(MAX_MEDIUM_GUIDANCE_LENGTH)]],
+      videoGuidance: ['', [Validators.maxLength(MAX_MEDIUM_GUIDANCE_LENGTH)]],
+      audioGuidance: ['', [Validators.maxLength(MAX_MEDIUM_GUIDANCE_LENGTH)]],
+      copyGuidance: ['', [Validators.maxLength(MAX_MEDIUM_GUIDANCE_LENGTH)]],
       isDefault: [false],
     });
+
+    const firstTab = this.availableMediumTabs()[0];
+    if (firstTab) {
+      this.selectedMediumTab.set(firstTab.key);
+    }
 
     if (this.data.guideline) {
       if (
@@ -199,6 +304,14 @@ export class BrandGuidelineDialogComponent {
     } else {
       this.dialogMode.set('upload');
     }
+  }
+
+  selectMediumTab(key: BrandMediumTabKey): void {
+    this.selectedMediumTab.set(key);
+  }
+
+  toggleMediumDirectives(): void {
+    this.showMediumDirectives.update(v => !v);
   }
 
   setCreateTab(tab: 'upload' | 'manual'): void {
@@ -224,6 +337,7 @@ export class BrandGuidelineDialogComponent {
       });
     }
     this.hexError.set(null);
+    this.dontError.set(null);
     this.dialogMode.set(tab);
   }
 
@@ -243,13 +357,21 @@ export class BrandGuidelineDialogComponent {
       tagsText: (kit.tags ?? []).join(', '),
       toneOfVoiceSummary: kit.toneOfVoiceSummary ?? '',
       visualStyleSummary: kit.visualStyleSummary ?? '',
+      imageGuidance: kit.imageGuidance ?? '',
+      videoGuidance: kit.videoGuidance ?? '',
+      audioGuidance: kit.audioGuidance ?? '',
+      copyGuidance: kit.copyGuidance ?? '',
       isDefault: !!kit.isDefault,
     });
     this.paletteColors.set(
       (kit.colorPalette ?? []).map(c => this.normalizeHex(c) ?? c),
     );
+    this.brandDonts.set([...(kit.brandDonts ?? [])]);
     this.hexInput.set('');
     this.hexError.set(null);
+    this.dontInput.set('');
+    this.dontError.set(null);
+    this.showMediumDirectives.set(false);
     this.dialogMode.set('edit');
   }
 
@@ -286,6 +408,46 @@ export class BrandGuidelineDialogComponent {
   removeColor(color: string): void {
     this.paletteColors.update(list => list.filter(c => c !== color));
     this.hexError.set(null);
+  }
+
+  onDontInputChange(value: string): void {
+    this.dontInput.set(value);
+    if (this.dontError()) {
+      this.dontError.set(null);
+    }
+  }
+
+  addBrandDont(event?: Event): void {
+    if (event) {
+      event.preventDefault();
+    }
+    const cleaned = this.dontInput().replace(/\s+/g, ' ').trim();
+    if (!cleaned) {
+      return;
+    }
+    if (cleaned.length > MAX_BRAND_DONT_LENGTH) {
+      this.dontError.set(
+        `Each rule must be ${MAX_BRAND_DONT_LENGTH} characters or fewer.`,
+      );
+      return;
+    }
+    const current = this.brandDonts();
+    if (current.some(item => item.toLowerCase() === cleaned.toLowerCase())) {
+      this.dontError.set(`"${cleaned}" is already in the list.`);
+      return;
+    }
+    if (current.length >= MAX_BRAND_DONTS) {
+      this.dontError.set(`Maximum of ${MAX_BRAND_DONTS} rules reached.`);
+      return;
+    }
+    this.brandDonts.set([...current, cleaned]);
+    this.dontInput.set('');
+    this.dontError.set(null);
+  }
+
+  removeBrandDont(rule: string): void {
+    this.brandDonts.update(list => list.filter(item => item !== rule));
+    this.dontError.set(null);
   }
 
   private normalizeHex(raw: string): string | null {
@@ -447,7 +609,12 @@ export class BrandGuidelineDialogComponent {
     const tags = this.parseTags(raw.tagsText);
     const toneOfVoiceSummary = (raw.toneOfVoiceSummary ?? '').trim() || null;
     const visualStyleSummary = (raw.visualStyleSummary ?? '').trim() || null;
+    const imageGuidance = (raw.imageGuidance ?? '').trim() || null;
+    const videoGuidance = (raw.videoGuidance ?? '').trim() || null;
+    const audioGuidance = (raw.audioGuidance ?? '').trim() || null;
+    const copyGuidance = (raw.copyGuidance ?? '').trim() || null;
     const colorPalette = [...this.paletteColors()];
+    const brandDonts = [...this.brandDonts()];
 
     if (this.dialogMode() === 'edit') {
       const inlineEdit: UpdateBrandGuidelinePayload = {
@@ -458,6 +625,11 @@ export class BrandGuidelineDialogComponent {
         colorPalette,
         toneOfVoiceSummary,
         visualStyleSummary,
+        brandDonts,
+        imageGuidance,
+        videoGuidance,
+        audioGuidance,
+        copyGuidance,
       };
       this.dialogRef.close({inlineEdit});
       return;
@@ -472,6 +644,11 @@ export class BrandGuidelineDialogComponent {
       colorPalette,
       toneOfVoiceSummary,
       visualStyleSummary,
+      brandDonts,
+      imageGuidance,
+      videoGuidance,
+      audioGuidance,
+      copyGuidance,
     };
     if (this.manualForm.get('isDefault')?.dirty || raw.isDefault) {
       manualCreate.isDefault = !!raw.isDefault;
@@ -513,5 +690,9 @@ export class BrandGuidelineDialogComponent {
 
   toggleVisualStyleExpansion(): void {
     this.isVisualStyleExpanded = !this.isVisualStyleExpanded;
+  }
+
+  toggleBrandDontsExpansion(): void {
+    this.isBrandDontsExpanded.update(v => !v);
   }
 }

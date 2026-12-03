@@ -86,7 +86,7 @@ def test_brand_guidelines_catalogue_upgrade_repository_and_downgrade(
         ws_id = asyncio.run(_seed_legacy())
         run_alembic_upgrade(throwaway_db, REVISION)
 
-        async def _verify_upgraded_and_repository() -> None:
+        async def _verify_upgraded_schema() -> int:
             conn = await connect_throwaway_db(throwaway_db)
             try:
                 cols = {
@@ -129,9 +129,15 @@ def test_brand_guidelines_catalogue_upgrade_repository_and_downgrade(
                     ws_id,
                 )
                 assert holiday_id is not None
+                return int(by_name["Completed Legacy"]["id"])
             finally:
                 await conn.close()
 
+        legacy_id = asyncio.run(_verify_upgraded_schema())
+        # Upgrade to head before exercising the current SQLAlchemy ORM model.
+        run_alembic_upgrade(throwaway_db, "head")
+
+        async def _verify_repository() -> None:
             # Exercise real SQLAlchemy BrandGuidelineRepository queries & locked mutations.
             engine, session_factory = make_nullpool_session_factory(
                 throwaway_db
@@ -169,7 +175,6 @@ def test_brand_guidelines_catalogue_upgrade_repository_and_downgrade(
                     assert switched is not None and switched.is_default is True
 
                     # set_default_if_none is a no-op when a default already exists.
-                    legacy_id = by_name["Completed Legacy"]["id"]
                     unchanged = await repo.set_default_if_none(ws_id, legacy_id)
                     assert (
                         unchanged is not None and unchanged.is_default is False
@@ -189,7 +194,7 @@ def test_brand_guidelines_catalogue_upgrade_repository_and_downgrade(
             finally:
                 await engine.dispose()
 
-        asyncio.run(_verify_upgraded_and_repository())
+        asyncio.run(_verify_repository())
         run_alembic_downgrade(throwaway_db, DOWN_REVISION)
 
         async def _verify_downgraded() -> None:

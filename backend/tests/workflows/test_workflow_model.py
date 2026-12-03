@@ -1114,17 +1114,29 @@ def test_image_settings_brand_guideline_pin_validation():
     default_settings = ImageSettings()
     assert default_settings.brand_guidelines is False
     assert default_settings.brand_guideline_id is None
+    assert default_settings.apply_brand_style_on_edit is False
 
     dynamic_settings = ImageSettings(brand_guidelines=True)
     assert dynamic_settings.brand_guidelines is True
     assert dynamic_settings.brand_guideline_id is None
+    assert dynamic_settings.apply_brand_style_on_edit is False
 
-    pinned = ImageSettings(brand_guidelines=True, brand_guideline_id=42)
+    pinned = ImageSettings(
+        brand_guidelines=True,
+        brand_guideline_id=42,
+        apply_brand_style_on_edit=True,
+    )
     assert pinned.brand_guidelines is True
     assert pinned.brand_guideline_id == 42
+    assert pinned.apply_brand_style_on_edit is True
 
     with pytest.raises(ValidationError, match="brand_guideline_id requires"):
         ImageSettings(brand_guidelines=False, brand_guideline_id=42)
+
+    with pytest.raises(
+        ValidationError, match="apply_brand_style_on_edit requires"
+    ):
+        ImageSettings(brand_guidelines=False, apply_brand_style_on_edit=True)
 
     with pytest.raises(ValidationError):
         ImageSettings(brand_guidelines=True, brand_guideline_id=0)

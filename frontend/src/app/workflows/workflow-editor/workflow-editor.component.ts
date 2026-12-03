@@ -2645,8 +2645,16 @@ export class WorkflowEditorComponent
           if (!supportsBrand) {
             newSettings['brand_guidelines'] = false;
             newSettings['brand_guideline_id'] = null;
+            newSettings['apply_brand_style_on_edit'] = false;
           } else if (!newSettings['brand_guidelines']) {
             newSettings['brand_guideline_id'] = null;
+            newSettings['apply_brand_style_on_edit'] = false;
+          } else if (mode !== 'edit_image') {
+            newSettings['apply_brand_style_on_edit'] = false;
+          } else {
+            newSettings['apply_brand_style_on_edit'] = Boolean(
+              newSettings['apply_brand_style_on_edit'],
+            );
           }
         } else if (newStep.type === NodeTypes.GENERATE_VIDEO) {
           if (!newSettings['brand_guidelines']) {

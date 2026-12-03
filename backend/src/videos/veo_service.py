@@ -238,13 +238,19 @@ def _process_video_in_background(
                                 and not omni_kw_prompt.strip()
                                 else request_dto
                             )
-                            prefixed = await gemini_service.apply_brand_guidelines_to_dto(
-                                dto=dto_for_brand,
+                            brand_ctx = (
+                                await gemini_service.apply_brand_guidelines(
+                                    dto=dto_for_brand,
+                                    target_type=PromptTargetEnum.VIDEO,
+                                )
                             )
-                            rewritten_prompt = prefixed
-                            if prefixed == dto_for_brand.prompt:
+                            rewritten_prompt = brand_ctx.prompt
+                            if brand_ctx.prompt == dto_for_brand.prompt:
                                 rewritten_prompt = omni_kw_prompt
                             request_dto.prompt = rewritten_prompt
+                            request_dto.negative_prompt = (
+                                brand_ctx.negative_prompt
+                            )
                         else:
                             rewritten_prompt = request_dto.prompt
 

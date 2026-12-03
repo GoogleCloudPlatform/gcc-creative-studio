@@ -118,6 +118,7 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     negativePrompt: '',
     useBrandGuidelines: false,
     brandGuidelineId: null,
+    applyBrandStyleOnEdit: false,
     enhancePrompt: false,
     googleSearch: false,
     resolution: '1K',
@@ -406,6 +407,8 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       this.searchRequest.composition = state.composition;
       this.searchRequest.useBrandGuidelines = state.useBrandGuidelines;
       this.searchRequest.brandGuidelineId = state.brandGuidelineId ?? null;
+      this.searchRequest.applyBrandStyleOnEdit =
+        state.applyBrandStyleOnEdit ?? false;
       this.searchRequest.enhancePrompt = state.enhancePrompt;
       this.currentMode = state.mode;
 
@@ -450,6 +453,7 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       composition: this.searchRequest.composition || null,
       useBrandGuidelines: this.searchRequest.useBrandGuidelines,
       brandGuidelineId: this.searchRequest.brandGuidelineId ?? null,
+      applyBrandStyleOnEdit: !!this.searchRequest.applyBrandStyleOnEdit,
       enhancePrompt: this.searchRequest.enhancePrompt || false,
       mode: this.currentMode,
       referenceVideo: this.referenceVideo,
@@ -478,6 +482,8 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     this.searchRequest.composition = state.composition;
     this.searchRequest.useBrandGuidelines = state.useBrandGuidelines;
     this.searchRequest.brandGuidelineId = state.brandGuidelineId ?? null;
+    this.searchRequest.applyBrandStyleOnEdit =
+      state.applyBrandStyleOnEdit ?? false;
     this.searchRequest.enhancePrompt = state.enhancePrompt;
 
     this.negativePhrases = state.negativePrompt
@@ -676,6 +682,13 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       this.searchRequest.googleSearch = false;
     }
 
+    if (
+      !model.value.startsWith('gemini-') ||
+      this.referenceImages.length === 0
+    ) {
+      this.searchRequest.applyBrandStyleOnEdit = false;
+    }
+
     this.saveState();
   }
 
@@ -738,6 +751,9 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
         this.selectModel(compatibleModel);
       }
     }
+    if (mode !== 'Ingredients to Image') {
+      this.searchRequest.applyBrandStyleOnEdit = false;
+    }
     this.updateAspectRatioForMode(previousMode, mode);
     this.saveState();
   }
@@ -784,12 +800,25 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     this.saveState();
   }
 
+  get showApplyBrandStyleOnEdit(): boolean {
+    return (
+      !this.workspaceStateService.isPersonalWorkspaceActive() &&
+      !!this.searchRequest.useBrandGuidelines &&
+      this.currentMode === 'Ingredients to Image' &&
+      this.referenceImages.length > 0 &&
+      (this.searchRequest.generationModel ?? '').startsWith('gemini-')
+    );
+  }
+
   onBrandGuidelineSelectionChange(selection: {
     useBrandGuidelines: boolean;
     brandGuidelineId: number | null;
   }): void {
     this.searchRequest.useBrandGuidelines = selection.useBrandGuidelines;
     this.searchRequest.brandGuidelineId = selection.brandGuidelineId;
+    if (!selection.useBrandGuidelines) {
+      this.searchRequest.applyBrandStyleOnEdit = false;
+    }
     this.saveState();
   }
 
@@ -881,11 +910,16 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       effectiveUseBrandGuidelines && this.searchRequest.brandGuidelineId
         ? this.searchRequest.brandGuidelineId
         : undefined;
+    const effectiveApplyBrandStyleOnEdit =
+      effectiveUseBrandGuidelines &&
+      this.showApplyBrandStyleOnEdit &&
+      !!this.searchRequest.applyBrandStyleOnEdit;
 
     const payload: ImagenRequest = {
       ...this.searchRequest,
       useBrandGuidelines: effectiveUseBrandGuidelines,
       brandGuidelineId: effectiveBrandGuidelineId,
+      applyBrandStyleOnEdit: effectiveApplyBrandStyleOnEdit,
       negativePrompt: this.negativePhrases.join(', '),
       sourceMediaItems:
         this.currentMode === 'Ingredients to Image' &&
@@ -973,6 +1007,7 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       negativePrompt: '',
       useBrandGuidelines: false,
       brandGuidelineId: null,
+      applyBrandStyleOnEdit: false,
       googleSearch: false,
       resolution: '1K',
     };
@@ -1308,6 +1343,10 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
         this.referenceImages.length === 0
       ) {
         this.parentMediaItemId = null;
+      }
+      if (this.referenceImages.length === 0) {
+        this.searchRequest.applyBrandStyleOnEdit = false;
+        this.saveState();
       }
     }
   }

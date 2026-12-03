@@ -16,14 +16,16 @@
 """Gemini Service for multimodal content generation."""
 
 import asyncio
+from dataclasses import dataclass
 import json
 import logging
+import re
 from enum import Enum
 from typing import Any
 
 from fastapi import Depends, HTTPException
 from google.genai import Client, types
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from tenacity import (
     retry,
     retry_if_exception,
@@ -41,6 +43,7 @@ from src.brand_guidelines.schema.brand_guideline_model import (
     BrandGuidelineModel,
 )
 from src.common.base_dto import (
+    BaseDto,
     GenerationModelEnum,
     normalize_retired_text_model,
 )
@@ -96,6 +99,167 @@ GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE = (
 class ResponseMimeTypeEnum(str, Enum):
     JSON = "application/json"
     TEXT = "text/plain"
+
+
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_MAX_PROMPT_PALETTE_COLORS = 10
+_MAX_EXTRACTED_PALETTE_COLORS = 32
+_MAX_BRAND_DONTS = 30
+_MAX_BRAND_DONT_CHARS = 120
+_MAX_MEDIUM_GUIDANCE_CHARS = 2500
+_LEGACY_FALLBACK_DIRECT_CHARS = 1500
+_LEGACY_FALLBACK_REWRITE_CHARS = 3000
+_MERGED_NEGATIVE_PROMPT_MAX_CHARS = 1000
+
+
+@dataclass(frozen=True)
+class BrandPromptContext:
+    """Structured prompt and negative prompt context derived from a brand kit."""
+
+    prompt: str
+    negative_prompt: str
+
+
+class ExtractedBrandPayload(BaseDto):
+    """Dedicated Gemini response schema for structured brand PDF extraction."""
+
+    color_palette: list[str] = Field(default_factory=list)
+    tone_of_voice_summary: str | None = None
+    visual_style_summary: str | None = None
+    brand_donts: list[str] = Field(default_factory=list)
+    image_guidance: str | None = None
+    video_guidance: str | None = None
+    audio_guidance: str | None = None
+    copy_guidance: str | None = None
+
+
+def _sanitize_extracted_colors(
+    colors: Any, *, max_items: int = _MAX_EXTRACTED_PALETTE_COLORS
+) -> list[str]:
+    if not isinstance(colors, list):
+        return []
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in colors:
+        if not isinstance(raw, str):
+            continue
+        cleaned = raw.replace("\x00", "").strip()
+        if not cleaned or not _HEX_COLOR_RE.match(cleaned):
+            continue
+        if len(cleaned) == 4:
+            cleaned = f"#{cleaned[1]*2}{cleaned[2]*2}{cleaned[3]*2}"
+        upper = cleaned.upper()
+        if upper not in seen:
+            seen.add(upper)
+            normalized.append(upper)
+            if len(normalized) >= max_items:
+                break
+    return normalized
+
+
+def _sanitize_extracted_donts(
+    items: Any, *, max_items: int = _MAX_BRAND_DONTS
+) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in items:
+        if not isinstance(raw, str):
+            continue
+        cleaned = " ".join(raw.replace("\x00", "").split())
+        if not cleaned:
+            continue
+        if len(cleaned) > _MAX_BRAND_DONT_CHARS:
+            cleaned = _trim_text_cleanly(cleaned, _MAX_BRAND_DONT_CHARS)
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            normalized.append(cleaned)
+            if len(normalized) >= max_items:
+                break
+    return normalized
+
+
+def _clean_optional_str(
+    value: Any, *, max_chars: int | None = None
+) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.replace("\x00", "").strip()
+    if not cleaned:
+        return None
+    if max_chars is not None and len(cleaned) > max_chars:
+        return _trim_text_cleanly(cleaned, max_chars)
+    return cleaned
+
+
+def _trim_text_cleanly(text: str, max_chars: int) -> str:
+    """Trims text to at most max_chars on a clean sentence or word boundary."""
+    stripped = text.strip()
+    if len(stripped) <= max_chars:
+        return stripped
+    if max_chars <= 3:
+        return stripped[:max_chars]
+    budget = max_chars - 3
+    window = stripped[:budget]
+    # Prefer ending on a sentence boundary within the last 35% of the window.
+    min_sentence_idx = int(budget * 0.65)
+    for sep in (". ", "! ", "? ", "\n"):
+        idx = window.rfind(sep)
+        if idx >= min_sentence_idx:
+            end = idx + (1 if sep != "\n" else 0)
+            return window[:end].rstrip() + "..."
+    space_idx = window.rfind(" ")
+    if space_idx > 0:
+        return window[:space_idx].rstrip(" ,;:-") + "..."
+    return window.rstrip() + "..."
+
+
+def _merge_negative_prompt(
+    user_negative: str | None,
+    brand_donts: list[str],
+    *,
+    max_chars: int = _MERGED_NEGATIVE_PROMPT_MAX_CHARS,
+) -> str:
+    """Merges user negative_prompt (preserved first) with deduplicated brand_donts."""
+    base = (
+        (user_negative or "").strip() if isinstance(user_negative, str) else ""
+    )
+    if not brand_donts:
+        return base
+
+    seen: set[str] = set()
+    if base:
+        for part in base.split(","):
+            token = " ".join(part.split()).lower()
+            if token:
+                seen.add(token)
+
+    additions: list[str] = []
+    current_len = len(base)
+    for item in brand_donts:
+        cleaned = " ".join(item.split())
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key in seen:
+            continue
+        sep_len = 2 if (current_len > 0 or additions) else 0
+        if current_len + sep_len + len(cleaned) > max_chars:
+            if not base and not additions:
+                # Never return empty when a single brand_dont exceeds max_chars.
+                additions.append(_trim_text_cleanly(cleaned, max_chars))
+            break
+        seen.add(key)
+        additions.append(cleaned)
+        current_len += sep_len + len(cleaned)
+
+    if not additions:
+        return base
+    if base:
+        return f"{base}, {', '.join(additions)}"
+    return ", ".join(additions)
 
 
 class GeminiService:
@@ -422,6 +586,18 @@ class GeminiService:
         is_gemini_i2i = self._is_gemini_i2i(dto)
 
         if is_gemini_i2i:
+            if dto.use_brand_guidelines and getattr(
+                dto, "apply_brand_style_on_edit", False
+            ):
+                brand_ctx = await self.apply_brand_guidelines(
+                    dto,
+                    target_type=PromptTargetEnum.IMAGE,
+                    for_rewrite=False,
+                )
+                if brand_ctx.prompt != dto.prompt:
+                    dto.prompt = brand_ctx.prompt
+                    return dto.prompt
+
             dto.prompt = (
                 "**Objective:** Perform a targeted edit on the source image "
                 "based on the user's request.\n"
@@ -484,10 +660,15 @@ class GeminiService:
             # We also set the response mime type to TEXT to reflect this.
             return dto.prompt
 
-        # --- Prepend Brand Guidelines if available ---
-        dto.prompt = await self.apply_brand_guidelines_to_dto(
-            dto, for_rewrite=True
+        # --- Prepend Brand Guidelines & merge negative guardrails if available ---
+        brand_ctx = await self.apply_brand_guidelines(
+            dto, target_type=target_type, for_rewrite=True
         )
+        dto.prompt = brand_ctx.prompt
+        if brand_ctx.negative_prompt != (
+            getattr(dto, "negative_prompt", "") or ""
+        ):
+            dto.negative_prompt = brand_ctx.negative_prompt
 
         prompt_template = (
             REWRITE_IMAGE_JSON_PROMPT_TEMPLATE
@@ -504,83 +685,222 @@ class GeminiService:
             response_mime_type=response_mime_type,
         )
 
-    async def apply_brand_guidelines_to_dto(
+    async def _resolve_brand_guideline(
         self,
         dto: CreateImagenDto | CreateVeoDto,
-        *,
-        for_rewrite: bool = False,
-    ) -> str:
-        """Returns prompt prefixed with workspace brand guidelines when active."""
+    ) -> BrandGuidelineModel | None:
         guideline_workspace_id = (
             dto.context_workspace_id
             if isinstance(dto, (CreateImagenDto, CreateVeoDto))
             and dto.context_workspace_id
             else dto.workspace_id
         )
-        explicit_id = getattr(dto, "brand_guideline_id", None)
-        if (
-            dto.use_brand_guidelines
-            and guideline_workspace_id
-            and not self._is_gemini_i2i(dto)
-        ):
-            guideline: BrandGuidelineModel | None = None
-            if explicit_id is not None:
-                candidate = await self.brand_guideline_repo.get_by_id(
-                    explicit_id
-                )
-                if candidate is not None:
-                    status_val = (
-                        candidate.status.value
-                        if isinstance(candidate.status, JobStatusEnum)
-                        else str(candidate.status)
-                    )
-                    if (
-                        candidate.workspace_id == guideline_workspace_id
-                        and status_val
-                        not in (
-                            JobStatusEnum.PROCESSING.value,
-                            JobStatusEnum.FAILED.value,
-                        )
-                    ):
-                        guideline = candidate
-            else:
-                search_dto = BrandGuidelineSearchDto(
-                    workspace_id=guideline_workspace_id,
-                    limit=1,
-                    status=JobStatusEnum.COMPLETED,
-                )
-                guideline_response = await self.brand_guideline_repo.query(
-                    search_dto,
-                    workspace_id=guideline_workspace_id,
-                )
-                if guideline_response and guideline_response.data:
-                    guideline = guideline_response.data[0]
+        if not guideline_workspace_id:
+            return None
 
-            if guideline is not None:
-                visual = (guideline.visual_style_summary or "").strip()
-                tone = (guideline.tone_of_voice_summary or "").strip()
-                if not visual and not tone:
-                    return dto.prompt
-                header = (
-                    "Based on the following brand guidelines, "
-                    "enhance the user's prompt."
-                    if for_rewrite
-                    else "Follow these brand guidelines when generating:"
+        explicit_id = getattr(dto, "brand_guideline_id", None)
+        if explicit_id is not None:
+            candidate = await self.brand_guideline_repo.get_by_id(explicit_id)
+            if candidate is not None:
+                status_val = (
+                    candidate.status.value
+                    if isinstance(candidate.status, JobStatusEnum)
+                    else str(candidate.status)
                 )
-                prefix_parts = [header]
+                if (
+                    candidate.workspace_id == guideline_workspace_id
+                    and status_val
+                    not in (
+                        JobStatusEnum.PROCESSING.value,
+                        JobStatusEnum.FAILED.value,
+                    )
+                ):
+                    return candidate
+            return None
+
+        search_dto = BrandGuidelineSearchDto(
+            workspace_id=guideline_workspace_id,
+            limit=1,
+            status=JobStatusEnum.COMPLETED,
+        )
+        guideline_response = await self.brand_guideline_repo.query(
+            search_dto,
+            workspace_id=guideline_workspace_id,
+        )
+        if guideline_response and guideline_response.data:
+            return guideline_response.data[0]
+
+        logger.info(
+            "No brand guidelines found for workspace '%s' (guideline_id=%s).",
+            guideline_workspace_id,
+            explicit_id,
+        )
+        return None
+
+    @staticmethod
+    def build_brand_prompt_context(
+        dto: CreateImagenDto | CreateVeoDto,
+        guideline: BrandGuidelineModel,
+        *,
+        target_type: PromptTargetEnum | None = None,
+        for_rewrite: bool = False,
+        is_edit_style: bool = False,
+    ) -> BrandPromptContext:
+        """Composes a medium-aware prompt prefix and merged negative_prompt."""
+        resolved_target = target_type or (
+            PromptTargetEnum.VIDEO
+            if isinstance(dto, CreateVeoDto)
+            else PromptTargetEnum.IMAGE
+        )
+        fallback_cap = (
+            _LEGACY_FALLBACK_REWRITE_CHARS
+            if for_rewrite
+            else _LEGACY_FALLBACK_DIRECT_CHARS
+        )
+
+        image_guidance = _clean_optional_str(
+            getattr(guideline, "image_guidance", None)
+        )
+        video_guidance = _clean_optional_str(
+            getattr(guideline, "video_guidance", None)
+        )
+        visual = _clean_optional_str(
+            getattr(guideline, "visual_style_summary", None)
+        )
+        tone = _clean_optional_str(
+            getattr(guideline, "tone_of_voice_summary", None)
+        )
+        colors = _sanitize_extracted_colors(
+            getattr(guideline, "color_palette", None),
+            max_items=_MAX_PROMPT_PALETTE_COLORS,
+        )
+        donts = _sanitize_extracted_donts(
+            getattr(guideline, "brand_donts", None)
+        )
+
+        user_negative = getattr(dto, "negative_prompt", "") or ""
+        merged_negative = _merge_negative_prompt(user_negative, donts)
+
+        body_parts: list[str] = []
+        if resolved_target == PromptTargetEnum.IMAGE:
+            if image_guidance:
+                body_parts.append(f"**Image Style:** {image_guidance}")
+            elif visual:
+                body_parts.append(
+                    f"**Visual Style:** {_trim_text_cleanly(visual, fallback_cap)}"
+                )
+            elif tone:
+                body_parts.append(
+                    f"**Tone of Voice:** {_trim_text_cleanly(tone, fallback_cap)}"
+                )
+        else:
+            if video_guidance:
+                body_parts.append(f"**Video Style:** {video_guidance}")
+            else:
                 if visual:
-                    prefix_parts.append(f"**Visual Style:** {visual}")
+                    body_parts.append(
+                        f"**Visual Style:** {_trim_text_cleanly(visual, fallback_cap)}"
+                    )
                 if tone:
-                    prefix_parts.append(f"**Tone of Voice:** {tone}")
-                prefix_parts.append("\n---")
-                brand_guideline_prefix = "\n".join(prefix_parts) + "\n\n"
-                return brand_guideline_prefix + dto.prompt
-            logger.info(
-                "No brand guidelines found for workspace '%s' (guideline_id=%s).",
-                guideline_workspace_id,
-                explicit_id,
+                    body_parts.append(
+                        f"**Tone of Voice:** {_trim_text_cleanly(tone, fallback_cap)}"
+                    )
+
+        if colors:
+            body_parts.append(f"**Brand Colors:** {', '.join(colors)}")
+
+        gen_model = getattr(dto, "generation_model", None)
+        needs_positive_avoid = bool(
+            donts
+            and (
+                for_rewrite
+                or is_edit_style
+                or bool(getattr(gen_model, "is_gemini_image_model", False))
+                or bool(getattr(gen_model, "is_gemini_omni_model", False))
             )
-        return dto.prompt
+        )
+        if needs_positive_avoid:
+            body_parts.append(f"**Avoid:** {', '.join(donts)}")
+
+        if not body_parts:
+            return BrandPromptContext(
+                prompt=dto.prompt,
+                negative_prompt=merged_negative,
+            )
+
+        if is_edit_style:
+            header = (
+                "Preserve the exact subject and identity from the reference "
+                "image(s). Align lighting, backdrop, atmosphere, and color "
+                "grading to these brand guidelines:"
+            )
+        elif for_rewrite:
+            header = (
+                "Based on the following brand guidelines, "
+                "enhance the user's prompt."
+            )
+        else:
+            header = "Follow these brand guidelines when generating:"
+
+        prefix_parts = [header, *body_parts, "\n---"]
+        brand_guideline_prefix = "\n".join(prefix_parts) + "\n\n"
+        return BrandPromptContext(
+            prompt=brand_guideline_prefix + dto.prompt,
+            negative_prompt=merged_negative,
+        )
+
+    async def apply_brand_guidelines(
+        self,
+        dto: CreateImagenDto | CreateVeoDto,
+        *,
+        target_type: PromptTargetEnum | None = None,
+        for_rewrite: bool = False,
+    ) -> BrandPromptContext:
+        """Returns structured prompt prefix and merged negative_prompt for a DTO."""
+        user_negative = getattr(dto, "negative_prompt", "") or ""
+        if not dto.use_brand_guidelines:
+            return BrandPromptContext(
+                prompt=dto.prompt,
+                negative_prompt=user_negative,
+            )
+
+        is_i2i = self._is_gemini_i2i(dto)
+        apply_on_edit = bool(getattr(dto, "apply_brand_style_on_edit", False))
+        if is_i2i and not apply_on_edit:
+            return BrandPromptContext(
+                prompt=dto.prompt,
+                negative_prompt=user_negative,
+            )
+
+        guideline = await self._resolve_brand_guideline(dto)
+        if guideline is None:
+            return BrandPromptContext(
+                prompt=dto.prompt,
+                negative_prompt=user_negative,
+            )
+
+        return self.build_brand_prompt_context(
+            dto,
+            guideline,
+            target_type=target_type,
+            for_rewrite=for_rewrite,
+            is_edit_style=is_i2i and apply_on_edit,
+        )
+
+    async def apply_brand_guidelines_to_dto(
+        self,
+        dto: CreateImagenDto | CreateVeoDto,
+        *,
+        for_rewrite: bool = False,
+        target_type: PromptTargetEnum | None = None,
+    ) -> str:
+        """Returns prompt prefixed with workspace brand guidelines when active."""
+        context = await self.apply_brand_guidelines(
+            dto,
+            target_type=target_type,
+            for_rewrite=for_rewrite,
+        )
+        return context.prompt
 
     @retry(
         wait=wait_exponential(multiplier=1, min=2, max=10),
@@ -803,7 +1123,7 @@ class GeminiService:
             raise
 
     def extract_brand_info_from_pdf(self, pdf_gcs_uri: str) -> dict[str, Any]:
-        """Extracts brand info from a PDF in GCS using Gemini.
+        """Extracts structured brand info from a PDF in GCS using Gemini.
 
         Args:
             pdf_gcs_uri: The full GCS URI (gs://bucket/...) of the PDF.
@@ -819,15 +1139,18 @@ class GeminiService:
             mime_type="application/pdf",
         )
 
-        # This structured prompt instructs the model to return a JSON object,
-        # making the output easy to parse and use.
         prompt = """
-        Analyze the provided brand guidelines PDF and extract the following information into a structured JSON object:
-        1.  "colorPalette": A list of the primary brand colors as hex codes (e.g., ["#RRGGBB", ...]).
-        2.  "toneOfVoiceSummary": A detailed and comprehensive summary of the brand's tone of voice, approximately 200-250 words, formatted in Markdown. This summary should be suitable for use as a prefix in a text generation prompt, capturing nuances like personality, vocabulary, and attitude.
-        3.  "visualStyleSummary": A detailed and comprehensive summary of the brand's visual style, aesthetics, and imagery, approximately 5000-6000 words, formatted in Markdown. This summary should be suitable for use as a prefix in an image generation prompt, covering aspects like photography style, graphic elements, and overall mood.
+        Analyze the provided brand guidelines PDF and extract a clean, structured JSON object:
+        1. "colorPalette": Curated list of primary and accent brand hex color codes (e.g., ["#RRGGBB", ...]). Include only real hex codes stated or sampled from the brand palette.
+        2. "toneOfVoiceSummary": A concise, human-readable Markdown summary of the brand's tone of voice (~200-250 words) capturing personality, vocabulary, and messaging attitude.
+        3. "visualStyleSummary": A crisp, readable Markdown overview (~400-600 words) of the brand's visual identity, photography, lighting, composition, graphic language, and typography.
+        4. "brandDonts": Up to 30 short, concrete negative rules extracted from "Don't", "Incorrect Usage", "Avoid", and "Restrictions" sections (e.g., "neon gradients", "tilted logo", "harsh flash photography", "cartoon outlines"). Keep each rule concise (under 120 characters).
+        5. "imageGuidance": Concise (~120-250 words), imperative, prompt-ready directives specifically for still image generation (lighting, framing, camera style, textures, materials, color usage). Omit print margins, legal history, and licensing prose.
+        6. "videoGuidance": Concise (~120-250 words), imperative, prompt-ready directives specifically for video generation (camera motion, pacing, lighting transitions, cinematic mood, visual continuity).
+        7. "audioGuidance": Concise (~80-150 words) sonic identity rules (musical mood, tempo, instrumentation, narrator persona). Return null if the PDF contains no audio or sonic guidance—do NOT hallucinate.
+        8. "copyGuidance": Concise (~100-200 words) copywriting rules (brand vocabulary, phrasing, mandatory disclaimers or safety notices). Return null if the PDF contains no copywriting guidance.
 
-        Your response MUST be a single, valid JSON object and nothing else.
+        Your response MUST be a single, valid JSON object matching the schema and nothing else.
         """
 
         try:
@@ -836,11 +1159,10 @@ class GeminiService:
                 contents=[pdf_file, prompt],
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=BrandGuidelineModel,
+                    response_schema=ExtractedBrandPayload,
                 ),
             )
 
-            # Model returns JSON, parse it directly.
             extracted_data = json.loads(response.text or "{}")
             return extracted_data
         except Exception as e:
@@ -849,91 +1171,185 @@ class GeminiService:
             )
             return {}
 
+    @staticmethod
+    def _build_brand_model_from_payload(
+        raw_payload: dict[str, Any],
+        *,
+        allowed_colors: set[str] | None = None,
+        fallback_donts: list[str] | None = None,
+    ) -> BrandGuidelineModel:
+        """Normalizes an ExtractedBrandPayload dict into a clean BrandGuidelineModel."""
+        parsed = ExtractedBrandPayload.model_validate(
+            {
+                k: v
+                for k, v in raw_payload.items()
+                if k
+                in {
+                    "color_palette",
+                    "colorPalette",
+                    "tone_of_voice_summary",
+                    "toneOfVoiceSummary",
+                    "visual_style_summary",
+                    "visualStyleSummary",
+                    "brand_donts",
+                    "brandDonts",
+                    "image_guidance",
+                    "imageGuidance",
+                    "video_guidance",
+                    "videoGuidance",
+                    "audio_guidance",
+                    "audioGuidance",
+                    "copy_guidance",
+                    "copyGuidance",
+                }
+            }
+        )
+        colors = _sanitize_extracted_colors(parsed.color_palette)
+        if allowed_colors:
+            filtered = [c for c in colors if c in allowed_colors]
+            colors = (
+                filtered
+                or sorted(allowed_colors)[:_MAX_EXTRACTED_PALETTE_COLORS]
+            )
+
+        donts = _sanitize_extracted_donts(parsed.brand_donts)
+        if not donts and fallback_donts:
+            donts = _sanitize_extracted_donts(fallback_donts)
+
+        return BrandGuidelineModel(
+            name=_clean_optional_str(raw_payload.get("name")) or "",
+            color_palette=colors,
+            tone_of_voice_summary=_clean_optional_str(
+                parsed.tone_of_voice_summary
+            ),
+            visual_style_summary=_clean_optional_str(
+                parsed.visual_style_summary
+            ),
+            brand_donts=donts,
+            image_guidance=_clean_optional_str(
+                parsed.image_guidance, max_chars=_MAX_MEDIUM_GUIDANCE_CHARS
+            ),
+            video_guidance=_clean_optional_str(
+                parsed.video_guidance, max_chars=_MAX_MEDIUM_GUIDANCE_CHARS
+            ),
+            audio_guidance=_clean_optional_str(
+                parsed.audio_guidance, max_chars=_MAX_MEDIUM_GUIDANCE_CHARS
+            ),
+            copy_guidance=_clean_optional_str(
+                parsed.copy_guidance, max_chars=_MAX_MEDIUM_GUIDANCE_CHARS
+            ),
+        )
+
     def aggregate_brand_info(
         self,
         partial_results: list[dict[str, Any]],
     ) -> BrandGuidelineModel | None:
         """Aggregates multiple partial brand info extractions.
 
-        Uses Gemini to consolidate them.
-
-        Args:
-            partial_results: A list of dictionaries of partial extractions.
-
-        Returns:
-            A BrandGuidelineModel object with combined info, or None on failure.
-
+        Uses deterministic Python normalization for colors and brand_donts and
+        Gemini to consolidate summaries and per-medium guidance across chunks.
         """
         if not partial_results:
             return None
         if len(partial_results) == 1:
-            return BrandGuidelineModel(**partial_results[0])
+            return self._build_brand_model_from_payload(partial_results[0])
 
         logger.info(
             "Aggregating %s partial brand info results.", len(partial_results)
         )
 
         # --- Step 1: Deterministic Aggregation in Python ---
-        # Combine color palettes and get unique hex codes, case-insensitively.
-        all_colors = set()
+        raw_colors: list[str] = []
+        raw_donts: list[str] = []
+        tone_summaries: list[str] = []
+        visual_summaries: list[str] = []
+        image_blocks: list[str] = []
+        video_blocks: list[str] = []
+        audio_blocks: list[str] = []
+        copy_blocks: list[str] = []
+
         for result in partial_results:
-            if result.get("colorPalette"):
-                # Filter out potential non-string or empty values
-                valid_colors = [
-                    c
-                    for c in result["colorPalette"]
-                    if isinstance(c, str) and c
-                ]
-                all_colors.update(c.upper() for c in valid_colors)
+            if not isinstance(result, dict):
+                continue
+            colors = (
+                result.get("colorPalette")
+                if "colorPalette" in result
+                else result.get("color_palette")
+            )
+            if isinstance(colors, list):
+                raw_colors.extend(c for c in colors if isinstance(c, str))
 
-        # Collect all non-empty text summaries.
-        tone_summaries = [
-            r.get("toneOfVoiceSummary")
-            for r in partial_results
-            if r.get("toneOfVoiceSummary")
-        ]
-        visual_summaries = [
-            r.get("visualStyleSummary")
-            for r in partial_results
-            if r.get("visualStyleSummary")
-        ]
+            donts = (
+                result.get("brandDonts")
+                if "brandDonts" in result
+                else result.get("brand_donts")
+            )
+            if isinstance(donts, list):
+                raw_donts.extend(d for d in donts if isinstance(d, str))
 
-        # --- Step 2: AI-powered Aggregation for Summaries ---
-        # Ask Gemini to synthesize the text fields into final summaries.
+            for camel, snake, bucket in (
+                ("toneOfVoiceSummary", "tone_of_voice_summary", tone_summaries),
+                (
+                    "visualStyleSummary",
+                    "visual_style_summary",
+                    visual_summaries,
+                ),
+                ("imageGuidance", "image_guidance", image_blocks),
+                ("videoGuidance", "video_guidance", video_blocks),
+                ("audioGuidance", "audio_guidance", audio_blocks),
+                ("copyGuidance", "copy_guidance", copy_blocks),
+            ):
+                val = (
+                    result.get(camel) if camel in result else result.get(snake)
+                )
+                cleaned = _clean_optional_str(val)
+                if cleaned:
+                    bucket.append(cleaned)
+
+        all_colors = _sanitize_extracted_colors(raw_colors)
+        all_donts = _sanitize_extracted_donts(raw_donts)
+
+        # --- Step 2: AI-powered Aggregation for Summaries & Per-Medium Blocks ---
         prompt = f"""
-        You are an expert in brand identity. You have been given partial data extracted from a large brand guidelines document. Your task is to synthesize this data into a single, final, and coherent JSON object.
+        You are an expert in brand identity. Consolidate the following partial brand guideline extractions from chunks of a single brand book into one coherent JSON object.
 
-        1.  **Color Palette**: Here is a list of all hex color codes found across the document chunks. Your task is to select the most representative and primary brand colors to create the final palette. **Crucially, you MUST NOT invent new colors.** Choose only from this list:
-            {json.dumps(sorted(list(all_colors)), indent=2)}
+        1. **Color Palette**: Choose the most representative primary and accent brand colors strictly from this validated list (do NOT invent new colors):
+           {json.dumps(all_colors, indent=2)}
 
-        2.  **Tone of Voice Summaries**: Here are the partial summaries describing the brand's voice:
-            {json.dumps(tone_summaries, indent=2)}
+        2. **Brand Don'ts**: Deduplicate and consolidate the most important negative rules (max 30 concise phrases under 120 characters each) from:
+           {json.dumps(all_donts, indent=2)}
 
-        3.  **Visual Style Summaries**: Here are the partial summaries describing the brand's visual style:
-            {json.dumps(visual_summaries, indent=2)}
+        3. **Tone of Voice Summaries** (synthesize into ~200-250 word Markdown):
+           {json.dumps(tone_summaries, indent=2)}
 
-        Please generate a final, consolidated JSON object with three keys:
-        -   "color_palette": A list of hex strings representing the final, curated brand colors, chosen from the list provided.
-        -   "tone_of_voice_summary": A single, comprehensive, and well-written summary of approximately 200-250 words that synthesizes all aspects of the brand's voice from the partial summaries, formatted in Markdown.
-        -   "visual_style_summary": A single, comprehensive, and well-written summary of approximately 5000-6000 words that synthesizes all aspects of the brand's visual identity from the partial summaries, formatted in Markdown.
+        4. **Visual Style Summaries** (synthesize into a crisp ~400-600 word Markdown overview):
+           {json.dumps(visual_summaries, indent=2)}
 
-        Your response MUST be a single, valid JSON object and nothing else.
+        5. **Per-Medium Prompt Directives**:
+           - Image guidance chunks (distill into ~120-250 imperative words for still imagery): {json.dumps(image_blocks, indent=2)}
+           - Video guidance chunks (distill into ~120-250 imperative words for video): {json.dumps(video_blocks, indent=2)}
+           - Audio guidance chunks (distill into ~80-150 words, or null if empty): {json.dumps(audio_blocks, indent=2)}
+           - Copy guidance chunks (distill into ~100-200 words, or null if empty): {json.dumps(copy_blocks, indent=2)}
+
+        Your response MUST be a single, valid JSON object matching the schema and nothing else.
         """
 
         try:
-            # Model subset used, schema can be BrandGuidelineModel.
             response = self.client.models.generate_content(
                 model=self.rewriter_model,
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=BrandGuidelineModel,
+                    response_schema=ExtractedBrandPayload,
                 ),
             )
 
-            # --- Step 3: Combine Python and AI results ---
             aggregated_data = json.loads(response.text or "{}")
-            return BrandGuidelineModel(**aggregated_data)
+            return self._build_brand_model_from_payload(
+                aggregated_data,
+                allowed_colors=set(all_colors) if all_colors else None,
+                fallback_donts=all_donts,
+            )
         except Exception as e:
             logger.error(
                 "Failed to aggregate brand info summaries with Gemini: %s", e

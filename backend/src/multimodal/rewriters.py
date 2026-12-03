@@ -101,6 +101,8 @@ Do not generate images, provide only the rewritten prompt.
 
 **Crucial Instruction:** If a 'Target Model' or 'Generation Model' is specified in the user's prompt, you **MUST** use that exact model name for the 'target_model' field in the JSON output. Do not change or replace it.
 
+**Brand Guidelines Rule:** When brand guidelines are provided in the input, translate any `**Brand Colors:**` hex codes into natural visual color descriptions inside `visual_style.color_palette` (preserving the exact brand hues), weave `**Image Style:**` into `visual_style` and `photography_directives`, and map all `**Avoid:**` rules into `constraints.negative_prompts` without introducing forbidden elements.
+
 Example 1 of prompts:
 {
   "metadata": {
@@ -249,6 +251,7 @@ Do not generate videos, provide only the rewritten prompt.
 2. **Aspect Ratio**: If an 'Aspect Ratio' (e.g., '9:16', '16:9', '1:1') is specified in the user's prompt, you **MUST** strictly adhere to it in 'resolution_and_format', camera directives, and 'final_summary_prompt'.
    - If '9:16' (portrait/vertical) is specified, you MUST specify '9:16 portrait' (vertical format) in 'resolution_and_format' and describe a vertical video in 'final_summary_prompt'. NEVER return 16:9 widescreen when 9:16 is requested.
    - If '16:9' (landscape/horizontal) is specified, specify '16:9 widescreen' in 'resolution_and_format'.
+3. **Brand Guidelines**: When brand guidelines are provided in the input, translate any `**Brand Colors:**` hex codes into natural visual color descriptions inside `visual_style.color_palette` (preserving exact brand hues), apply `**Video Style:**` to lighting, camera motion, and mood, and map all `**Avoid:**` rules into `constraints.negative_prompts` without introducing forbidden elements.
 
 Example 1 of prompts (Widescreen 16:9 / 21:9 for Veo):
 {

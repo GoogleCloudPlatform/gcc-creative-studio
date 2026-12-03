@@ -336,6 +336,22 @@
       ></app-brand-guideline-picker>
 
       <div
+        *ngIf="showApplyBrandStyleOnEdit"
+        matTooltip="Align backdrop, lighting, atmosphere, and color grading to the selected brand guideline while preserving your reference subject."
+        class="cursor-pointer w-36 inline-flex flex-col justify-start items-center"
+      >
+        <mat-slide-toggle
+          [(ngModel)]="searchRequest.applyBrandStyleOnEdit"
+          (ngModelChange)="saveState()"
+          class="!w-16 !h-16 !shadow-none text-center !flex justify-center items-center text-stone-300"
+        >
+        </mat-slide-toggle>
+        <div class="text-center justify-center text-neutral-200 text-sm mt-2">
+          Apply Brand Style to Edit
+        </div>
+      </div>
+
+      <div
         matTooltip="Enhance Prompt with AI"
         class="cursor-pointer w-32 inline-flex flex-col justify-start items-center"
       >

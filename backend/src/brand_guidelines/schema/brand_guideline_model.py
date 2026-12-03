@@ -106,6 +106,16 @@ class BrandGuideline(Base):
     visual_style_summary: Mapped[str | None] = mapped_column(
         String, nullable=True
     )
+    brand_donts: Mapped[list[str]] = mapped_column(
+        ARRAY(String),
+        default=list,
+        server_default=text("'{}'::varchar[]"),
+        nullable=False,
+    )
+    image_guidance: Mapped[str | None] = mapped_column(String, nullable=True)
+    video_guidance: Mapped[str | None] = mapped_column(String, nullable=True)
+    audio_guidance: Mapped[str | None] = mapped_column(String, nullable=True)
+    copy_guidance: Mapped[str | None] = mapped_column(String, nullable=True)
 
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True),
@@ -175,4 +185,24 @@ class BrandGuidelineModel(BaseDocument):
     visual_style_summary: str | None = Field(
         default=None,
         description="An AI-generated summary of visual style, used to prefix image-generation prompts.",
+    )
+    brand_donts: list[str] = Field(
+        default_factory=list,
+        description="Explicit negative guardrails: forbidden styles, off-brand colors, clichés, or banned terms.",
+    )
+    image_guidance: str | None = Field(
+        default=None,
+        description="Concise prompt-ready guidance for still image generation.",
+    )
+    video_guidance: str | None = Field(
+        default=None,
+        description="Concise prompt-ready guidance for video generation.",
+    )
+    audio_guidance: str | None = Field(
+        default=None,
+        description="Concise sonic identity guidance for audio generation.",
+    )
+    copy_guidance: str | None = Field(
+        default=None,
+        description="Concise copywriting rules for text generation.",
     )

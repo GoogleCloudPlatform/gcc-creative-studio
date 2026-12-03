@@ -33,6 +33,7 @@ export type ImagenRequest = {
   parentMediaItemId?: number | null;
   useBrandGuidelines: boolean;
   brandGuidelineId?: number | null;
+  applyBrandStyleOnEdit?: boolean;
   enhancePrompt?: boolean;
   googleSearch?: boolean;
   resolution?: '1K' | '2K' | '4K';
