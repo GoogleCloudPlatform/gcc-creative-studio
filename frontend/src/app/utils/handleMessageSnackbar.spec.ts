@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 
-import {Injector} from '@angular/core';
+import {TestBed} from '@angular/core/testing';
 import {MatSnackBar} from '@angular/material/snack-bar';
-import {AppInjector, setAppInjector} from '../app-injector';
 import {NotificationService} from '../common/services/notification.service';
+import {useTestBedAppInjector} from '../testing/app-injector.testing';
 import {handleErrorSnackbar} from './handleMessageSnackbar';
 
 describe('handleErrorSnackbar', () => {
@@ -25,17 +25,14 @@ describe('handleErrorSnackbar', () => {
 
   beforeEach(() => {
     notificationSpy = jasmine.createSpyObj('NotificationService', ['show']);
-    if (!AppInjector) {
-      const injector = Injector.create({
-        providers: [{provide: NotificationService, useValue: notificationSpy}],
-      });
-      setAppInjector(injector);
-    }
-    spyOn(AppInjector, 'get').and.returnValue(notificationSpy);
+    TestBed.configureTestingModule({
+      providers: [{provide: NotificationService, useValue: notificationSpy}],
+    });
+    useTestBedAppInjector();
     spyOn(console, 'error');
   });
 
-  it('normalizes multi-line raw Vertex publisher 404 errors into actionable guidance', () => {
+  it('normalizes multi-line raw Vertex publisher 404 errors into exact guidance', () => {
     const rawVertexError =
       "404 NOT_FOUND.\n{'error': {'code': 404, 'message': " +
       "'Publisher Model `projects/secret-proj/locations/europe-west1/" +
@@ -48,18 +45,37 @@ describe('handleErrorSnackbar', () => {
       'Image generation',
     );
 
-    expect(notificationSpy.show).toHaveBeenCalled();
     const displayed = notificationSpy.show.calls.mostRecent().args[0] as string;
-    expect(displayed).toContain('gemini-3-pro-image');
-    expect(displayed).toContain('europe-west1');
-    expect(displayed).toContain('Vertex AI');
-    expect(displayed).not.toContain('secret-proj');
-    expect(displayed).not.toContain('404 NOT_FOUND.');
+    expect(displayed).toBe(
+      "Model 'gemini-3-pro-image' is unavailable in this project or region " +
+        '(europe-west1). Ask an admin to enable access to this model in ' +
+        'Vertex AI Model Garden or verify the deployment region, or choose ' +
+        'another model.',
+    );
   });
 
-  it('normalizes raw Vertex permission denied errors into actionable guidance', () => {
+  it('does not capture trailing sentence periods into the model ID', () => {
+    const rawVertexError =
+      '404 NOT_FOUND: Publisher Model projects/secret-proj/locations/global/' +
+      'publishers/google/models/gemini-3-pro-image. Not found.';
+
+    handleErrorSnackbar(
+      {} as MatSnackBar,
+      {message: rawVertexError},
+      'Image generation',
+    );
+
+    const displayed = notificationSpy.show.calls.mostRecent().args[0] as string;
+    expect(displayed).toBe(
+      "Model 'gemini-3-pro-image' is unavailable in this project or region " +
+        '(global). Ask an admin to enable access to this model in Vertex AI ' +
+        'Model Garden or verify the deployment region, or choose another model.',
+    );
+  });
+
+  it('normalizes raw Vertex permission denied and access denied errors', () => {
     const rawPermissionError =
-      '403 PERMISSION_DENIED: Permission denied on resource ' +
+      '403 PERMISSION_DENIED: Access denied on resource ' +
       'projects/secret-proj/locations/global/publishers/google/models/gemini-3.1-flash-tts-preview';
 
     handleErrorSnackbar(
@@ -69,8 +85,39 @@ describe('handleErrorSnackbar', () => {
     );
 
     const displayed = notificationSpy.show.calls.mostRecent().args[0] as string;
-    expect(displayed).toContain('gemini-3.1-flash-tts-preview');
-    expect(displayed).toContain('Vertex AI');
-    expect(displayed).not.toContain('secret-proj');
+    expect(displayed).toBe(
+      "Access to Model 'gemini-3.1-flash-tts-preview' was denied (global). " +
+        'Ask an admin to enable Vertex AI access and required IAM permissions ' +
+        'for this model, or choose another model.',
+    );
+  });
+
+  it('leaves non-Vertex 404/403 errors and GCS/generic models paths untouched', () => {
+    const gcsError = 'Source asset gs://bucket/models/jacket.png was not found';
+    handleErrorSnackbar({} as MatSnackBar, {message: gcsError}, 'Upload');
+    expect(notificationSpy.show.calls.mostRecent().args[0]).toBe(gcsError);
+
+    const apiPathError = 'GET /api/models/123 404 Not Found';
+    handleErrorSnackbar({} as MatSnackBar, {message: apiPathError}, 'API');
+    expect(notificationSpy.show.calls.mostRecent().args[0]).toBe(apiPathError);
+
+    const quotaError = 'Vertex AI quota exceeded\nRetry after 60s';
+    handleErrorSnackbar({} as MatSnackBar, {message: quotaError}, 'Quota');
+    expect(notificationSpy.show.calls.mostRecent().args[0]).toBe(
+      'Vertex AI quota exceeded',
+    );
+
+    const alreadyFormatted =
+      "Model 'gemini-3-pro-image' is unavailable in this project or region " +
+      '(global). Ask an admin to enable access to this model in Vertex AI ' +
+      'Model Garden or verify the deployment region, or choose another model.';
+    handleErrorSnackbar(
+      {} as MatSnackBar,
+      {message: alreadyFormatted},
+      'Image generation',
+    );
+    expect(notificationSpy.show.calls.mostRecent().args[0]).toBe(
+      alreadyFormatted,
+    );
   });
 });

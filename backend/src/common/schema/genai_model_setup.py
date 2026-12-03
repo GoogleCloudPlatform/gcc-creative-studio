@@ -132,13 +132,13 @@ class GenAIModelSetup:
     @classmethod
     def resolve_regional_location(cls, location: str | None = None) -> str:
         """Resolves the effective regional Vertex AI location."""
-        if location:
-            return location
-        return (
-            config_service.LOCATION
-            if config_service.LOCATION and config_service.LOCATION != "global"
-            else "us-central1"
-        )
+        candidate = (
+            location if location is not None else config_service.LOCATION
+        ) or ""
+        candidate = candidate.strip()
+        if candidate and candidate.lower() != "global":
+            return candidate
+        return "us-central1"
 
     @classmethod
     def get_regional_client(cls, location: str | None = None) -> Client:

@@ -2565,7 +2565,22 @@ class ImagenService:
         if is_gcs_uri:
             await self._authorize_upscale_gcs_uri(user_image_input, user)
 
-        return await self.upscale_image(request_dto=request_dto)
+        try:
+            return await self.upscale_image(request_dto=request_dto)
+        except HTTPException:
+            raise
+        except Exception as e:
+            friendly_error = format_vertex_model_error(
+                e,
+                model_name=request_dto.generation_model.value,
+                location="global",
+            )
+            if friendly_error:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=friendly_error,
+                ) from e
+            raise
 
     async def upscale_image(
         self,

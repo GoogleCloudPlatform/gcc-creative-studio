@@ -43,7 +43,12 @@ import {
 } from '../common/models/media-item.model';
 import {ConfirmationDialogComponent} from '../common/components/confirmation-dialog/confirmation-dialog.component';
 import {MatIconRegistry} from '@angular/material/icon';
-import {LanguageEnum, VoiceEnum} from './audio.constants';
+import {
+  isVoiceEnum,
+  LanguageEnum,
+  normalizeVoice,
+  VoiceEnum,
+} from './audio.constants';
 import {SearchService} from '../services/search/search.service';
 import {
   AudioStateService,
@@ -105,12 +110,6 @@ interface VoiceOption {
   id: VoiceEnum;
   name: string;
   type: 'preset';
-}
-
-const VALID_VOICE_VALUES = new Set<string>(Object.values(VoiceEnum));
-
-function isVoiceEnum(value: unknown): value is VoiceEnum {
-  return typeof value === 'string' && VALID_VOICE_VALUES.has(value);
 }
 
 interface LanguageOption {
@@ -747,8 +746,7 @@ export class AudioComponent implements OnInit {
   }
 
   onVoiceSelectionChange(value: VoiceEnum | string) {
-    const safeVoice = isVoiceEnum(value) ? value : VoiceEnum.PUCK;
-    this.selectedVoice.set(safeVoice);
+    this.selectedVoice.set(normalizeVoice(value));
     this.saveState();
   }
 
@@ -832,7 +830,7 @@ export class AudioComponent implements OnInit {
           : undefined,
       ...(parentMediaItemId !== undefined ? {parentMediaItemId} : {}),
       languageCode: !isLyria ? this.selectedLanguage() : undefined,
-      voiceName: !isLyria ? (this.selectedVoice() as VoiceEnum) : undefined,
+      voiceName: !isLyria ? this.selectedVoice() : undefined,
     };
 
     this.saveState();

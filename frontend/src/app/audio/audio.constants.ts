@@ -95,3 +95,13 @@ export enum VoiceEnum {
   ZEPHYR = 'Zephyr',
   ZUBENELGENUBI = 'Zubenelgenubi',
 }
+
+const VALID_VOICE_VALUES = new Set<string>(Object.values(VoiceEnum));
+
+export function isVoiceEnum(value: unknown): value is VoiceEnum {
+  return typeof value === 'string' && VALID_VOICE_VALUES.has(value);
+}
+
+export function normalizeVoice(value: unknown): VoiceEnum {
+  return isVoiceEnum(value) ? value : VoiceEnum.PUCK;
+}

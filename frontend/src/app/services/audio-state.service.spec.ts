@@ -166,5 +166,14 @@ describe('AudioStateService', () => {
 
     const state = service.getState();
     expect(state.selectedVoice).toBe('Puck');
+    const persisted = JSON.parse(
+      localStorage.getItem('audio_generation_state') || '{}',
+    );
+    expect(persisted.selectedVoice).toBe('Puck');
+
+    service.updateState({
+      selectedVoice: 'custom-999' as unknown as AudioState['selectedVoice'],
+    });
+    expect(service.getState().selectedVoice).toBe('Puck');
   });
 });

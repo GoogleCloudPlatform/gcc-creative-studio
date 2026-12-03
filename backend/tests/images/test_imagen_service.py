@@ -4038,7 +4038,11 @@ class TestImagenWorkersRejectUnauthorizedReferences:
         with patch.multiple(
             "src.images.imagen_service",
             WorkerDatabase=self._mock_db(),
-            GenAIModelSetup=MagicMock(init=MagicMock(return_value=client_2)),
+            GenAIModelSetup=MagicMock(
+                get_global_client=MagicMock(return_value=client_2),
+                get_regional_client=MagicMock(return_value=client_2),
+                resolve_regional_location=MagicMock(return_value="us-central1"),
+            ),
             MediaRepository=MagicMock(return_value=media_repo_2),
             SourceAssetRepository=MagicMock(return_value=AsyncMock()),
             GcsService=MagicMock(),

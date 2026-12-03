@@ -325,7 +325,7 @@ class WorkflowsExecutorService:
     def __init__(self):
         self.backend_url = config_service.BACKEND_URL
         self.rest_client = RestClient(timeout=REST_CLIENT_TIMEOUT_SECONDS)
-        self.genai_client = GenAIModelSetup.init()
+        self.genai_client = GenAIModelSetup.get_global_client()
 
     def _normalize_asset_inputs(
         self,

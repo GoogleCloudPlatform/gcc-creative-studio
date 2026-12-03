@@ -399,11 +399,6 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       this.searchRequest.lighting = state.lighting;
       this.searchRequest.addWatermark = state.watermark;
       this.searchRequest.googleSearch = state.googleSearch;
-      this.searchRequest.resolution = state.resolution as
-        | '1K'
-        | '2K'
-        | '4K'
-        | undefined;
       this.searchRequest.style = state.style;
       this.searchRequest.colorAndTone = state.colorAndTone;
       this.searchRequest.numberOfMedia = state.numberOfMedia;
@@ -694,7 +689,13 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   onResolutionChanged(resolution: '1K' | '2K' | '4K') {
-    this.searchRequest.resolution = resolution;
+    const modelValue =
+      this.selectedGenerationModelObject?.value ||
+      this.searchRequest.generationModel;
+    this.searchRequest.resolution = clampResolutionForModel(
+      modelValue,
+      resolution,
+    );
     this.saveState();
   }
 

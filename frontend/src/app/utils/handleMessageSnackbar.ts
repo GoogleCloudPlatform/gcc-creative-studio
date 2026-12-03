@@ -20,15 +20,30 @@ import {isSessionHandledError} from '../common/services/auth-token.utils';
 import {NotificationService} from '../common/services/notification.service';
 
 const VERTEX_MODEL_PATH_RE =
-  /(?:publishers\/google\/)?models\/([A-Za-z0-9._-]+)/;
+  /(?:publishers\/google\/)?models\/([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)/;
+const VERTEX_RESOURCE_MODEL_RE =
+  /(?:locations\/[A-Za-z0-9-]+\/|publishers\/google\/)models\/([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)/;
 const VERTEX_LOCATION_PATH_RE = /locations\/([A-Za-z0-9-]+)/;
+const NON_MODEL_RESOURCE_MARKERS = [
+  'gs://',
+  'storage.googleapis.com',
+  'storage.objects.',
+  'texttospeech.googleapis.com',
+  'youtube.com',
+  'youtu.be',
+];
 
 function formatVertexPublisherError(message: string): string | null {
   const lower = message.toLowerCase();
-  const modelMatch = message.match(VERTEX_MODEL_PATH_RE);
+  if (NON_MODEL_RESOURCE_MARKERS.some(marker => lower.includes(marker))) {
+    return null;
+  }
+
+  const vertexModelMatch = message.match(VERTEX_RESOURCE_MODEL_RE);
+  const modelMatch = vertexModelMatch || message.match(VERTEX_MODEL_PATH_RE);
   const locationMatch = message.match(VERTEX_LOCATION_PATH_RE);
   const hasVertexContext =
-    Boolean(modelMatch) ||
+    Boolean(vertexModelMatch) ||
     lower.includes('publisher model') ||
     lower.includes('publishers/google/models/') ||
     lower.includes('aiplatform') ||
@@ -48,6 +63,7 @@ function formatVertexPublisherError(message: string): string | null {
     lower.includes('permission denied') ||
     lower.includes('does not have access') ||
     lower.includes('has not been enabled') ||
+    lower.includes('access denied') ||
     /\b403\b/.test(lower);
 
   if (!isNotFound && !isPermissionDenied) {

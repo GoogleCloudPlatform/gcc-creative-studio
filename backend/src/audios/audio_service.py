@@ -682,6 +682,8 @@ def _process_audio_in_background(
                         is_music_model = (
                             request_dto.model in AudioService.MUSIC_MODELS
                         )
+                        active_model: str | None = None
+                        active_location: str | None = None
 
                         if (
                             request_dto.model in AudioService.LYRIA_3_MODELS
@@ -748,6 +750,8 @@ def _process_audio_in_background(
                                 enhance_kwargs["reference_audio_context"] = (
                                     reference_audio_context
                                 )
+                            active_model = cfg.GEMINI_AUDIO_REWRITER_MODEL_ID
+                            active_location = "global"
                             rewritten = (
                                 await gemini_service.enhance_prompt_from_dto(
                                     **enhance_kwargs
@@ -810,6 +814,8 @@ def _process_audio_in_background(
                         publisher_error: str | None = None
 
                         if request_dto.model in AudioService.GEMINI_MODELS:
+                            active_model = request_dto.model.value
+                            active_location = "global"
                             client = GenAIModelSetup.get_global_client()
 
                             async def generate_gemini(
@@ -889,6 +895,8 @@ def _process_audio_in_background(
                             ) = await _gather_valid_takes(generate_gemini)
 
                         elif request_dto.model in AudioService.TTS_MODELS:
+                            active_model = None
+                            active_location = None
                             tts_client = texttospeech.TextToSpeechClient()
 
                             async def generate_tts(
@@ -938,15 +946,9 @@ def _process_audio_in_background(
                                         audio_bytes=response.audio_content,
                                     )
                                 except Exception as e:
-                                    nonlocal publisher_error
                                     worker_logger.error(
                                         f"TTS generation error: {e}"
                                     )
-                                    if publisher_error is None:
-                                        publisher_error = format_vertex_model_error(
-                                            e,
-                                            model_name=request_dto.model.value,
-                                        )
                                     return None
 
                             (
@@ -955,6 +957,8 @@ def _process_audio_in_background(
                             ) = await _gather_valid_takes(generate_tts)
 
                         elif request_dto.model in AudioService.LYRIA_3_MODELS:
+                            active_model = request_dto.model.value
+                            active_location = "global"
                             lyria_client = GenAIModelSetup.get_omni_client()
                             lyria3_initial_prompt = _build_lyria3_prompt(
                                 request_dto, prompt_override=music_prompt
@@ -1140,6 +1144,8 @@ def _process_audio_in_background(
                                 effective_prompt = lyria3_retry_prompt
 
                         elif request_dto.model in AudioService.LYRIA_2_MODELS:
+                            active_model = request_dto.model.value
+                            active_location = "us-central1"
                             ai_client = aiplatform.gapic.PredictionServiceClient(
                                 client_options={
                                     "api_endpoint": "us-central1-aiplatform.googleapis.com"
@@ -1355,17 +1361,22 @@ def _process_audio_in_background(
                         worker_logger.error(
                             f"Audio processing failed: {e}", exc_info=True
                         )
-                        friendly_error = format_vertex_model_error(
-                            e,
-                            model_name=request_dto.model.value,
-                            location="global",
-                        )
-                        safe_error = (
-                            str(e)
-                            if isinstance(e, AudioGenerationError)
-                            else friendly_error
-                            or "Audio generation failed due to an internal error."
-                        )
+                        if isinstance(e, AudioGenerationError):
+                            safe_error = str(e)
+                        else:
+                            friendly_error = (
+                                format_vertex_model_error(
+                                    e,
+                                    model_name=active_model,
+                                    location=active_location,
+                                )
+                                if active_model is not None
+                                else None
+                            )
+                            safe_error = (
+                                friendly_error
+                                or "Audio generation failed due to an internal error."
+                            )
                         await media_repo.update(
                             media_item_id,
                             {
