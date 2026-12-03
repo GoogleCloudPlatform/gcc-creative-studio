@@ -31,6 +31,7 @@ import {MatSnackBar} from '@angular/material/snack-bar';
 import {firstValueFrom, timer} from 'rxjs';
 import {filter, switchMap, take, timeout} from 'rxjs/operators';
 import {AgentChatService} from '../../services/agent-chat.service';
+import {ProjectStateService} from '../../services/project-state.service';
 import {
   ReferenceAssetPreview,
   ReferenceAssetPreviewService,
@@ -101,6 +102,8 @@ export class CharacterPanelComponent {
   private searchService = inject(SearchService);
   private dialog = inject(MatDialog);
   private snackBar = inject(MatSnackBar);
+  /** No character write in a read-only workspace (`ProjectStateService`). */
+  protected readonly readOnly = inject(ProjectStateService).readOnly;
 
   readonly roles = CHARACTER_ROLES;
 
@@ -132,6 +135,7 @@ export class CharacterPanelComponent {
   canAct = computed(
     () =>
       !!this.session() &&
+      !this.readOnly() &&
       !this.agentBusy() &&
       !this.saving() &&
       this.castStatus() === 'idle',
@@ -140,6 +144,9 @@ export class CharacterPanelComponent {
   /** Why actions are disabled right now (shown as a hint), or ''. */
   disabledReason = computed(() => {
     if (!this.session()) return '';
+    if (this.readOnly()) {
+      return "View-only access: you can't change the character in this workspace.";
+    }
     if (this.agentBusy()) {
       return 'Izumi is working on this conversation — character changes are paused until it finishes.';
     }

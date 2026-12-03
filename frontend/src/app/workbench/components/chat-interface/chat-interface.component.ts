@@ -97,6 +97,10 @@ const RESTORABLE_CHAT_TOOLTIP =
   'This chat has expired. Select it to restore its storyboard and timeline: ' +
   'its messages are gone, and Izumi will not remember it.';
 
+/** Tooltip of an expired chat in a read-only workspace: restoring writes. */
+const READ_ONLY_EXPIRED_CHAT_TOOLTIP =
+  'This chat has expired. Restoring it needs editor access to this workspace.';
+
 /** Tooltip of a chat restored after it expired. */
 const RESTORED_CHAT_TOOLTIP =
   'Restored chat: its storyboard and timeline are back, but Izumi does not ' +
@@ -281,11 +285,18 @@ export class ChatInterfaceComponent
    * it (`ProjectStateService.viewOnly`): a banner replaces the chat.
    */
   viewOnly = this.projectState.viewOnly;
+  /**
+   * The caller may not write in the active workspace
+   * (`ProjectStateService.readOnly`): their chats still open and play, but
+   * nothing starts, continues, restores or deletes one.
+   */
+  readOnly = this.projectState.readOnly;
   canOpenPersonalWorkspace = this.projectState.canOpenPersonalWorkspace;
   activeApprovalGate = signal<ApprovalGateInfo | null>(null);
   visibleApprovalGate = computed<ApprovalGateInfo | null>(() => {
-    // A gate left from the previous workspace's chat must not show there.
-    return this.viewOnly() ? null : this.activeApprovalGate();
+    // A decision is a write, and a gate left from the previous workspace's
+    // chat must not show either.
+    return this.readOnly() ? null : this.activeApprovalGate();
   });
   private submittedGateCallIds = new Set<string>();
   currentSessionId: string | null = this.agentChatService.selectedSessionId();
@@ -443,12 +454,18 @@ export class ChatInterfaceComponent
         ? {...option, tooltip: RESTORED_CHAT_TOOLTIP, badge: 'Restored'}
         : option;
     });
-    // Expired chats come last, marked. Only a restorable one is selectable.
+    // Expired chats come last, marked. Only a restorable one is selectable,
+    // and none in a read-only workspace: restoring writes.
+    const readOnly = this.readOnly();
     const expired = this.expiredSessions().map(s => ({
       ...sessionOption(s, currentTopics),
-      tooltip: s.restorable ? RESTORABLE_CHAT_TOOLTIP : EXPIRED_CHAT_TOOLTIP,
+      tooltip: !s.restorable
+        ? EXPIRED_CHAT_TOOLTIP
+        : readOnly
+          ? READ_ONLY_EXPIRED_CHAT_TOOLTIP
+          : RESTORABLE_CHAT_TOOLTIP,
       badge: 'Expired',
-      disabled: !s.restorable,
+      disabled: !s.restorable || readOnly,
     }));
     return [...live, ...expired];
   });
@@ -766,7 +783,10 @@ export class ChatInterfaceComponent
             if (seq !== this.sessionsLoadSeq) {
               return;
             }
-            this.agentChatService.importLegacyTitles(sessions || []);
+            // Importing a legacy title writes it (PATCH).
+            if (!this.readOnly()) {
+              this.agentChatService.importLegacyTitles(sessions || []);
+            }
             this.sessions.set(sessions || []);
 
             // Check if the query parameter sessionId or storyboardId belongs to this workspace
@@ -1357,6 +1377,8 @@ export class ChatInterfaceComponent
   }
 
   addWelcomeMessage() {
+    // "How can I help you today?" would contradict the view-only banner.
+    if (this.readOnly()) return;
     const welcomeMessage = {
       sender: 'agent',
       text: `
@@ -1430,7 +1452,9 @@ export class ChatInterfaceComponent
     // (the picker does not emit the others).
     const expired = this.expiredSessions().find(s => s.id === sessionId);
     if (expired) {
-      if (expired.restorable) this.restoreExpiredChat(expired);
+      if (expired.restorable && !this.readOnly()) {
+        this.restoreExpiredChat(expired);
+      }
       return;
     }
     if (sessionId && sessionId !== this.currentSessionId) {
@@ -1507,6 +1531,7 @@ export class ChatInterfaceComponent
   }
   deleteChat() {
     if (!this.currentSessionId || this.isSessionLocked()) return;
+    if (this.readOnly()) return;
     // The chat the user confirms deleting: another one can be opened while
     // the dialog is open or the request is in flight.
     const deletedId = this.currentSessionId;
@@ -1556,6 +1581,8 @@ export class ChatInterfaceComponent
     // Izumi cannot continue a restored chat (the backend answers 409). This
     // also covers the storyboard's "generate video" request.
     if (this.isRestoredChat()) return;
+    // Nor can anyone run a chat in a read-only workspace (403).
+    if (this.readOnly()) return;
     if ((!text || !text.trim()) && this.selectedImages().length === 0) return;
 
     if (!this.currentSessionId) {
@@ -1655,6 +1682,7 @@ export class ChatInterfaceComponent
   }
 
   handleGateDecision(submission: ApprovalGateSubmission) {
+    if (this.readOnly()) return;
     const gate = this.visibleApprovalGate() || this.activeApprovalGate();
     if (!gate || !this.currentSessionId || this.isSubmittingGate()) return;
 
@@ -3273,7 +3301,7 @@ export class ChatInterfaceComponent
    */
   canRetry(): boolean {
     if (this.isBusy() || !this.currentSessionId) return false;
-    if (this.isRestoredChat()) return false;
+    if (this.isRestoredChat() || this.readOnly()) return false;
     return (
       this.lastExecutedAction !== null ||
       this.recoverLastActionFromHistory() !== null
@@ -3281,7 +3309,7 @@ export class ChatInterfaceComponent
   }
 
   retryLastAction() {
-    if (this.isBusy() || !this.currentSessionId) {
+    if (this.isBusy() || !this.currentSessionId || this.readOnly()) {
       return;
     }
     const action =

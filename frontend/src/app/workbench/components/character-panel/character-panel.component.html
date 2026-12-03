@@ -35,7 +35,9 @@
 
   @if (disabledReason(); as reason) {
     <p class="cp-notice is-busy" role="status">
-      <mat-icon class="cp-icon-sm">hourglass_top</mat-icon>
+      <mat-icon class="cp-icon-sm">{{
+        readOnly() ? 'visibility' : 'hourglass_top'
+      }}</mat-icon>
       <span>{{ reason }}</span>
     </p>
   }

@@ -121,8 +121,9 @@ export class ProjectSwitcherComponent {
   startRename(event: Event, project: Project): void {
     event.stopPropagation();
     // The save in flight still needs its editor (see `cancelDraft()`), and
-    // a delete in flight may be removing this very project.
-    if (this.busy()) {
+    // a delete in flight may be removing this very project. A read-only
+    // workspace offers no rename at all.
+    if (this.busy() || this.projectState.readOnly()) {
       return;
     }
     this.isCreating.set(false);
@@ -133,8 +134,9 @@ export class ProjectSwitcherComponent {
   startCreate(event: Event): void {
     event.stopPropagation();
     // The save in flight still needs its editor (see `cancelDraft()`), and
-    // a delete in flight must settle first (see `confirmDelete()`).
-    if (this.busy()) {
+    // a delete in flight must settle first (see `confirmDelete()`). A
+    // read-only workspace offers no new project at all.
+    if (this.busy() || this.projectState.readOnly()) {
       return;
     }
     this.editingId.set(null);
@@ -236,8 +238,9 @@ export class ProjectSwitcherComponent {
     // Nor while a save is in flight: a create enters the new project when
     // it lands, and deleting the active project enters the default one, so
     // the two entries would race. The answer would also close the menu, or
-    // move the focus, under the dialog. Nor during another delete.
-    if (this.busy()) {
+    // move the focus, under the dialog. Nor during another delete, nor in a
+    // read-only workspace.
+    if (this.busy() || this.projectState.readOnly()) {
       return;
     }
     const data: ConfirmationDialogData = {

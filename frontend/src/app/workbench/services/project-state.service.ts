@@ -128,9 +128,15 @@ function rememberLastProject(workspaceId: number, projectId: number): void {
  *    flushing the project it leaves.
  * 4. Anything else (fresh visit, workspace switch, stale or foreign id):
  *    enter the workspace's last project, else its default one.
- * 5. The workspace has no project of the caller's, and the backend refuses
- *    to create the default one (a private workspace's VIEWER): the
- *    Workbench is view-only (`viewOnly`), with no active project.
+ * 5. The workspace has no project of the caller's, and they may not create
+ *    the default one (their role is read-only, or the backend refuses it):
+ *    the Workbench is view-only (`viewOnly`), with no active project.
+ *
+ * The Workbench is read-only (`readOnly`) wherever the caller may not write:
+ * their role in the active workspace allows no writes (a private
+ * workspace's VIEWER, the rule of the backend's `authorize_write`), or rule
+ * 5 holds. Their projects, chats, storyboards and timelines still open and
+ * play, but nothing can be created, changed or deleted.
  */
 @Injectable()
 export class ProjectStateService {
@@ -161,6 +167,17 @@ export class ProjectStateService {
       this.viewOnlyWorkspaceId() ===
         this.workspaceStateService.activeWorkspaceId(),
   );
+  /** The caller's role in the active workspace allows no writes. */
+  private readonly roleReadOnly = computed(() =>
+    this.isRoleReadOnly(this.workspaceStateService.activeWorkspaceId()),
+  );
+  /**
+   * True while the caller may not write in the active workspace, by their
+   * role or by rule 5: the Workbench offers nothing that writes. The role is
+   * unknown until the workspace list loads, and does not count meanwhile:
+   * the backend refuses the write anyway.
+   */
+  readonly readOnly = computed(() => this.viewOnly() || this.roleReadOnly());
   /** The caller's personal workspace exists and is not the active one. */
   readonly canOpenPersonalWorkspace = computed(() => {
     const personalId = this.workspaceStateService.personalWorkspaceId();
@@ -512,10 +529,27 @@ export class ProjectStateService {
   }
 
   /**
-   * The workspace's projects. When it has none, the default one is ensured;
-   * a caller the backend refuses it to (403: a private workspace's VIEWER)
-   * gets none, and the workspace is view-only (rule 5). Any other failure
-   * still errors.
+   * The caller's role in the workspace allows no writes: a private
+   * workspace's VIEWER, as the backend's `authorize_write` decides from the
+   * same effective role the workspace list reports. A workspace missing from
+   * the list (not loaded yet) is not read-only.
+   */
+  private isRoleReadOnly(workspaceId: number | null): boolean {
+    const workspace = this.workspaceStateService
+      .workspaces()
+      .find(w => w.id === workspaceId);
+    return (
+      workspace !== undefined &&
+      !this.workspaceStateService.canEditWorkspace(workspace)
+    );
+  }
+
+  /**
+   * The workspace's projects. When it has none, the default one is ensured,
+   * unless the caller's role is read-only (the POST would answer 403) or the
+   * backend refuses it (403: the workspace list has not loaded yet, or the
+   * role changed since it did): they get none, and the workspace is
+   * view-only (rule 5). Any other failure still errors.
    */
   private listProjects(workspaceId: number): Observable<Project[]> {
     if (this.listedWorkspaceId === workspaceId && this.projects().length > 0) {
@@ -525,14 +559,16 @@ export class ProjectStateService {
       switchMap(projects =>
         projects.length > 0
           ? of(projects)
-          : this.projectService.ensureDefault(workspaceId).pipe(
-              map(project => [project]),
-              catchError(error =>
-                isForbidden(error)
-                  ? of<Project[]>([])
-                  : throwError(() => error),
+          : this.isRoleReadOnly(workspaceId)
+            ? of<Project[]>([])
+            : this.projectService.ensureDefault(workspaceId).pipe(
+                map(project => [project]),
+                catchError(error =>
+                  isForbidden(error)
+                    ? of<Project[]>([])
+                    : throwError(() => error),
+                ),
               ),
-            ),
       ),
       tap(projects => {
         this.projects.set(projects);

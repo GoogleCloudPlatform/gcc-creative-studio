@@ -52,6 +52,7 @@ interface ProjectStateStub {
   activeProjectId: WritableSignal<number | null>;
   isReadyFor: jasmine.Spy;
   viewOnly: WritableSignal<boolean>;
+  readOnly: WritableSignal<boolean>;
   canOpenPersonalWorkspace: WritableSignal<boolean>;
   openPersonalWorkspace: jasmine.Spy;
 }
@@ -207,6 +208,7 @@ describe('ChatInterfaceComponent', () => {
       activeProjectId: signal<number | null>(1),
       isReadyFor: jasmine.createSpy('isReadyFor').and.returnValue(true),
       viewOnly: signal(false),
+      readOnly: signal(false),
       canOpenPersonalWorkspace: signal(false),
       openPersonalWorkspace: jasmine.createSpy('openPersonalWorkspace'),
     };
@@ -4414,6 +4416,11 @@ describe('ChatInterfaceComponent', () => {
   // `ProjectStateService` settles it with no active project (rule 5).
   describe('in a view-only workspace', () => {
     let projectState: ProjectStateStub;
+    /** The service's `readOnly` includes `viewOnly`: the stub sets both. */
+    const setViewOnly = (value: boolean) => {
+      projectState.viewOnly.set(value);
+      projectState.readOnly.set(value);
+    };
 
     beforeEach(() => {
       projectState = TestBed.inject(
@@ -4421,7 +4428,7 @@ describe('ChatInterfaceComponent', () => {
       ) as unknown as ProjectStateStub;
       // No project is active: the loader's gate stays closed for good.
       projectState.isReadyFor.and.returnValue(false);
-      projectState.viewOnly.set(true);
+      setViewOnly(true);
       component.isLoadingHistory.set(true);
     });
 
@@ -4454,7 +4461,7 @@ describe('ChatInterfaceComponent', () => {
 
       expect(component.visibleApprovalGate()).toBeNull();
 
-      projectState.viewOnly.set(false);
+      setViewOnly(false);
       expect(component.visibleApprovalGate()?.callId).toBe('call_left');
     });
 
@@ -4475,7 +4482,7 @@ describe('ChatInterfaceComponent', () => {
     });
 
     it('restores the chat once the workspace is no longer view-only', () => {
-      projectState.viewOnly.set(false);
+      setViewOnly(false);
       component.isLoadingHistory.set(false);
 
       fixture.detectChanges();
@@ -4484,6 +4491,102 @@ describe('ChatInterfaceComponent', () => {
       expect(el.querySelector('[data-testid="view-only-banner"]')).toBeNull();
       expect(el.querySelector('textarea[data-chat-input]')).not.toBeNull();
       expect(el.querySelector('button[title="New Chat"]')).not.toBeNull();
+    });
+  });
+
+  // A private workspace's viewer who has projects there
+  // (`ProjectStateService.readOnly`): their chats open and play, but
+  // nothing writes.
+  describe('in a read-only workspace', () => {
+    let projectState: ProjectStateStub;
+
+    beforeEach(() => {
+      projectState = TestBed.inject(
+        ProjectStateService,
+      ) as unknown as ProjectStateStub;
+      projectState.readOnly.set(true);
+      spyOn(router, 'navigate').and.returnValue(Promise.resolve(true));
+      agentChatService.importLegacyTitles.calls.reset();
+    });
+
+    it('opens the chats, with the view-only banner instead of the composer', () => {
+      agentChatService.getSessions.and.returnValue(
+        of([{id: 's1', lastUpdateTime: 1}]),
+      );
+
+      queryParamsSubject.next({sessionId: 's1'});
+      fixture.detectChanges();
+      const el: HTMLElement = fixture.nativeElement;
+
+      expect(component.sessions().map(s => s.id)).toEqual(['s1']);
+      expect(component.chatMessages().length).toBeGreaterThan(0);
+      expect(
+        el.querySelector('[data-testid="view-only-banner"]'),
+      ).not.toBeNull();
+      expect(el.querySelector('textarea[data-chat-input]')).toBeNull();
+      expect(el.querySelector('button[title="New Chat"]')).toBeNull();
+      expect(el.querySelector('button[title="Delete Chat"]')).toBeNull();
+      // A legacy title import writes (PATCH).
+      expect(agentChatService.importLegacyTitles).not.toHaveBeenCalled();
+    });
+
+    it('greets with no "How can I help you today?"', () => {
+      component.startNewChat();
+
+      expect(component.chatMessages()).toEqual([]);
+    });
+
+    it('never sends, decides, retries, restores or deletes', () => {
+      const dialogOpen = spyOn(component['dialog'], 'open');
+      component.currentSessionId = 's1';
+      component['lastExecutedAction'] = {type: 'chat', partsParams: []};
+      component.activeApprovalGate.set({
+        callId: 'call_1',
+        toolName: 'await_storyboard_approval',
+        stage: 'storyboard',
+      });
+      agentChatService.expiredSessions.set([
+        {id: 'old', title: 'Spring launch', expired: true, restorable: true},
+      ]);
+
+      component.sendChatMessage('Make it longer');
+      agentChatService.generateVideoRequest$.next();
+      component.handleGateDecision({decision: 'modify', guidance: 'Shorter'});
+      component.retryLastAction();
+      component.onSessionChange('old');
+      component.deleteChat();
+
+      expect(agentChatService.sendMessage).not.toHaveBeenCalled();
+      expect(agentChatService.createSession).not.toHaveBeenCalled();
+      expect(agentChatService.restoreSession).not.toHaveBeenCalled();
+      expect(dialogOpen).not.toHaveBeenCalled();
+      expect(component.visibleApprovalGate()).toBeNull();
+      expect(component.canRetry()).toBeFalse();
+    });
+
+    it('lists expired chats, but offers none to restore', () => {
+      agentChatService.expiredSessions.set([
+        {id: 'old', title: 'Spring launch', expired: true, restorable: true},
+      ]);
+
+      const [option] = component.dropdownOptions();
+
+      expect(option.badge).toBe('Expired');
+      expect(option.disabled).toBeTrue();
+      expect(option.tooltip).toContain('needs editor access');
+    });
+
+    it('shows a failed run without a Retry button', () => {
+      component.isLoadingHistory.set(false);
+      agentChatService.chatMessages.set([
+        {sender: 'agent', text: 'Agent Execution Failed', isError: true},
+      ]);
+
+      fixture.detectChanges();
+      const el: HTMLElement = fixture.nativeElement;
+
+      expect(el.textContent).toContain('Agent Execution Failed');
+      expect(el.textContent).not.toContain('Retry');
     });
   });
 

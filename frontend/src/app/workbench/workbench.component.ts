@@ -193,6 +193,12 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
 
   // Services
   projectState = inject(ProjectStateService);
+  /**
+   * The caller may not write in the active workspace
+   * (`ProjectStateService.readOnly`): the timeline plays, scrubs, zooms and
+   * exports, but no edit is made or saved.
+   */
+  readonly readOnly = this.projectState.readOnly;
   private sanitizer = inject(DomSanitizer);
   private workbenchService = inject(WorkbenchService);
   private http = inject(HttpClient);
@@ -233,6 +239,14 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
 
   isBrowser: boolean;
   lastSavedText = signal<string>('');
+  /**
+   * The status line: the save, load and render statuses, except "Saved" in
+   * a read-only workspace, where nothing is saved and "View only" shows.
+   */
+  readonly saveStatus = computed(() => {
+    const text = this.lastSavedText();
+    return this.readOnly() && text === 'Saved' ? '' : text;
+  });
   videoAspectRatio = signal<string>('16/9');
 
   private saveSubject = new Subject<void>();
@@ -541,6 +555,7 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
 
   // --- Logic: File Handling ---
   onFileSelected(event: Event) {
+    if (this.readOnly()) return;
     const input = event.target as HTMLInputElement;
     if (!input.files) return;
 
@@ -576,6 +591,7 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
 
   // --- Cloud Media Selection ---
   openMediaSelector() {
+    if (this.readOnly()) return;
     const mimeType = this.activeTab() === 'video' ? 'video/*' : 'audio/*';
     const dialogRef = this.dialog.open(ImageSelectorComponent, {
       width: '90vw',
@@ -1116,6 +1132,7 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
   // --- Logic: Timeline ---
 
   addToTimeline(asset: MediaAsset) {
+    if (this.readOnly()) return;
     const clipsToAdd: TimelineClip[] = [];
     const assetColor = this.getRandomColor();
 
@@ -1188,6 +1205,7 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
 
   deleteAsset(asset: MediaAsset, event: Event) {
     event.stopPropagation();
+    if (this.readOnly()) return;
 
     // Remove from assets list
     this.timelineState.assets.update(prev =>
@@ -1227,7 +1245,7 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
 
   // Start dragging a clip horizontally on the timeline
   startDrag(event: MouseEvent, clip: TimelineClip) {
-    if (this.isTrackLocked(clip.trackIndex)) return;
+    if (this.readOnly() || this.isTrackLocked(clip.trackIndex)) return;
     event.stopPropagation();
     event.preventDefault();
     this.selectClip(clip.id, event);
@@ -1249,7 +1267,7 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
 
   deleteSelectedClip() {
     const id = this.timelineState.selectedClipId();
-    if (!id) return;
+    if (!id || this.readOnly()) return;
     this.timelineState.timelineClips.update(prev =>
       prev.filter(c => c.id !== id),
     );
@@ -1261,7 +1279,7 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
   // --- Split Logic ---
   canSplit(): boolean {
     const id = this.timelineState.selectedClipId();
-    if (!id) return false;
+    if (!id || this.readOnly()) return false;
     const clip = this.timelineState.timelineClips().find(c => c.id === id);
     if (!clip) return false;
     const time = this.timelineState.currentTime();
@@ -1438,7 +1456,8 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
       });
     };
 
-    const shouldSave = this.hasPendingSave || !timelineId;
+    // Read-only: the saved timeline renders as it is (a render is a read).
+    const shouldSave = !this.readOnly() && (this.hasPendingSave || !timelineId);
 
     if (shouldSave) {
       this.isDownloading.set(true);
@@ -1565,7 +1584,7 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
 
   // --- Trimming Logic ---
   startTrim(event: MouseEvent, clip: TimelineClip, type: 'start' | 'end') {
-    if (this.isTrackLocked(clip.trackIndex)) return;
+    if (this.readOnly() || this.isTrackLocked(clip.trackIndex)) return;
     event.stopPropagation();
     event.preventDefault();
     this.trimState = {
@@ -1778,6 +1797,7 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
 
   /** Applies an inspector delta to the selected audio clip and autosaves. */
   onAudioClipAdjust(clipId: string, change: AudioClipAdjustment): void {
+    if (this.readOnly()) return;
     let touched = false;
     this.timelineState.timelineClips.update(prev =>
       prev.map(c => {
@@ -1816,6 +1836,8 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
   }
 
   triggerAutoSave() {
+    // Backstop: a read-only workspace refuses every edit before it gets here.
+    if (this.readOnly()) return;
     this.hasPendingSave = true;
     this.pendingSaveProjectId = this.projectState.activeProjectId();
     this.lastSavedText.set('Saving...');
@@ -2050,6 +2072,7 @@ export class WorkbenchComponent implements OnInit, OnDestroy {
     type: TransitionType;
     duration_seconds: number;
   }) {
+    if (this.readOnly()) return;
     if (event.role === 'in') {
       this.timelineState.transitionIn.set({
         type: event.type,
