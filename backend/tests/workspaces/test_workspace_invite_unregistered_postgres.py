@@ -115,15 +115,14 @@ async def _run_invite_unregistered_and_first_login() -> dict:
                     current_user=owner_model,
                 )
 
-        if invited_ws is None:
-            return {"invited_ws": None}
+        assert invited_ws is not None
 
-        # 2. Simulate the invited user's first OAuth login
+        # 2. Simulate the invited user's first OAuth login (mixed case email)
         async with session_factory() as session:
             user_repo = UserRepository(db=session)
             user_service = UserService(user_repo=user_repo)
             logged_in_user = await user_service.create_user_if_not_exists(
-                email="new.colleague@example.com",
+                email="New.Colleague@example.com",
                 name="New Colleague",
                 picture="https://example.com/avatar.png",
             )
@@ -162,7 +161,7 @@ async def _run_invite_disabled_user() -> HTTPException | None:
                 name="Owner",
             )
             disabled = make_user(
-                email="disabled-colleague@example.com",
+                email="Disabled.Colleague@example.com",
                 roles=[UserRoleEnum.USER],
                 name="Disabled User",
             )
@@ -199,7 +198,7 @@ async def _run_invite_disabled_user() -> HTTPException | None:
                 await ws_service.invite_user_to_workspace(
                     workspace_id=workspace_id,
                     invite_dto=InviteUserDto(
-                        email="disabled-colleague@example.com",
+                        email="disabled.colleague@example.com",
                         role=WorkspaceRoleEnum.VIEWER,
                     ),
                     current_user=owner_model,
@@ -216,7 +215,7 @@ def test_invite_unregistered_user_and_first_login_postgres(postgres_invite_db):
     result = in_worker_thread(
         lambda: asyncio.run(_run_invite_unregistered_and_first_login())
     )
-    assert result.get("invited_ws_id") == result.get("target_workspace_id")
+    assert result["invited_ws_id"] == result["target_workspace_id"]
     assert result["email_sent_to"] == "new.colleague@example.com"
     assert result["logged_in_email"] == "new.colleague@example.com"
     assert result["logged_in_name"] == "New Colleague"

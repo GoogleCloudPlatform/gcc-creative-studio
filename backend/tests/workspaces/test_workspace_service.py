@@ -316,6 +316,49 @@ class TestInviteUserToWorkspace:
         mock_email_service.send_workspace_invitation_email.assert_called_once()
 
     @pytest.mark.anyio
+    async def test_invite_unregistered_user_allowed_by_allowed_emails(
+        self,
+        workspace_service,
+        mock_workspace_repo,
+        mock_user_repo,
+        mock_email_service,
+        mock_user,
+    ):
+        workspace = WorkspaceModel(id=1, name="Test", owner_id=mock_user.id)
+        mock_workspace_repo.get_by_id.return_value = workspace
+        mock_user_repo.get_by_email.return_value = None
+        mock_user_repo.create.return_value = UserModel(
+            id=61,
+            email="partner@external.org",
+            roles=[UserRoleEnum.USER],
+            name="",
+        )
+        updated_workspace = WorkspaceModel(
+            id=1, name="Test", owner_id=mock_user.id
+        )
+        mock_workspace_repo.add_member_to_workspace.return_value = (
+            updated_workspace
+        )
+        invite_dto = InviteUserDto(
+            email="partner@external.org",
+            role=WorkspaceRoleEnum.VIEWER,
+        )
+
+        with (
+            patch.object(
+                config_service, "ALLOWED_EMAILS_STR", "Partner@External.org"
+            ),
+            patch.object(config_service, "ALLOWED_ORGS_STR", "example.com"),
+        ):
+            result = await workspace_service.invite_user_to_workspace(
+                1, invite_dto, mock_user
+            )
+
+        assert result == updated_workspace
+        mock_user_repo.create.assert_awaited_once()
+        mock_email_service.send_workspace_invitation_email.assert_called_once()
+
+    @pytest.mark.anyio
     async def test_invite_unregistered_user_integrity_error_race_uses_winner(
         self,
         workspace_service,
@@ -359,6 +402,10 @@ class TestInviteUserToWorkspace:
         mock_user_repo.db.rollback.assert_awaited_once()
         assert mock_user_repo.get_by_email.call_count == 2
         mock_workspace_repo.add_member_to_workspace.assert_awaited_once()
+        added_member = mock_workspace_repo.add_member_to_workspace.call_args[0][
+            1
+        ]
+        assert added_member.user_id == 77
         mock_email_service.send_workspace_invitation_email.assert_called_once()
 
     @pytest.mark.anyio

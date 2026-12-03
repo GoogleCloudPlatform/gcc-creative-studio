@@ -98,6 +98,31 @@ class TestCreateUserIfNotExists:
         mock_user_repo.create.assert_not_called()
 
     @pytest.mark.anyio
+    async def test_placeholder_user_ignores_whitespace_only_name(
+        self, user_service, mock_user_repo
+    ):
+        placeholder = UserModel(
+            id=100,
+            email="invited2@example.com",
+            roles=[UserRoleEnum.USER],
+            name="",
+            picture="",
+        )
+        mock_user_repo.get_by_email.return_value = placeholder
+
+        result = await user_service.create_user_if_not_exists(
+            email="Invited2@Example.com",
+            name="   ",
+            picture="",
+        )
+
+        assert result == placeholder
+        mock_user_repo.get_by_email.assert_called_once_with(
+            "invited2@example.com", include_deleted=True
+        )
+        mock_user_repo.update.assert_not_called()
+
+    @pytest.mark.anyio
     async def test_user_does_not_exist(
         self, user_service, mock_user_repo, mock_user
     ):
