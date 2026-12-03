@@ -174,6 +174,11 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
   toggleUserInputCollapse(event: MouseEvent): void {
     event.stopPropagation();
     const control = this.workflowForm?.get('userInput.collapsed');
+    if (this.isReadOnly) {
+      control?.setValue(!control.value, {emitEvent: false});
+      setTimeout(() => this.updateEdges(), 0);
+      return;
+    }
     if (control) {
       control.setValue(!control.value);
       control.markAsDirty();
@@ -183,6 +188,10 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     setTimeout(() => this.updateEdges(), 0);
   }
   onStepCollapseChange(): void {
+    if (this.isReadOnly) {
+      setTimeout(() => this.updateEdges(), 0);
+      return;
+    }
     this.workflowForm.markAsDirty();
     this.saveHistoryState();
     setTimeout(() => this.updateEdges(), 0);
@@ -2499,6 +2508,7 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     this.currentExecutionId = runOrExecutionId;
     this.currentExecutionWorkspaceId = null;
     this.isLoading = true;
+    this.snapshotMismatch.set(false);
 
     this.workflowService
       .getRunDetails(this.workflowId, runOrExecutionId)
@@ -2521,6 +2531,7 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
         },
         error: err => {
           console.error('Failed to load run details', err);
+          this.snapshotMismatch.set(false);
           handleErrorSnackbar(this.snackBar, err, 'Load run details');
           this.isLoading = false;
         },

@@ -277,6 +277,7 @@
                       <div
                         warning
                         *ngIf="
+                          !readonly &&
                           inputModes['prompt'] === 'fixed' &&
                           !isVariableUsedInPrompt(variable.name)
                         "

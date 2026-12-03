@@ -171,6 +171,20 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
     fixture.detectChanges();
   });
 
+  it('toggles collapse in read-only mode without dirtying the step form', () => {
+    component.readonly = true;
+    component.stepForm.markAsPristine();
+    const emitSpy = spyOn(component.collapseChange, 'emit');
+    const initialCollapsed = component.isCollapsed;
+
+    component.toggleCollapse(new MouseEvent('click'));
+
+    expect(component.isCollapsed).toBe(!initialCollapsed);
+    expect(component.stepForm.get('collapsed')?.value).toBe(!initialCollapsed);
+    expect(component.stepForm.pristine).toBeTrue();
+    expect(emitSpy).toHaveBeenCalledWith(!initialCollapsed);
+  });
+
   it('should initialize with default generate_image mode', () => {
     expect(component).toBeTruthy();
     expect(component.localConfig.type).toBe('image');
@@ -743,6 +757,50 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       expect(
         fixture.nativeElement.querySelector('[data-port-name="input_images"]'),
       ).toBeNull();
+    });
+
+    describe('read-only mode', () => {
+      it('should keep the whole form disabled when re-initialized while read-only', () => {
+        videoStepForm.get('settings.input_mode')?.setValue('Frames to Video');
+        component.readonly = true;
+        component.ngOnChanges({
+          stepForm: new SimpleChange(null, videoStepForm, false),
+        });
+
+        expect(videoStepForm.disabled).toBeTrue();
+        expect(videoStepForm.get('inputs.prompt')?.disabled).toBeTrue();
+        expect(videoStepForm.get('inputs.start_frame')?.disabled).toBeTrue();
+      });
+
+      it('should disable the form when switching to read-only', () => {
+        component.readonly = true;
+        component.ngOnChanges({readonly: new SimpleChange(false, true, false)});
+
+        expect(videoStepForm.disabled).toBeTrue();
+      });
+
+      it('should re-enable visible inputs but keep hidden ones disabled when leaving read-only', () => {
+        component.readonly = true;
+        component.ngOnChanges({readonly: new SimpleChange(false, true, false)});
+        videoStepForm.enable({emitEvent: false});
+        component.readonly = false;
+        component.ngOnChanges({readonly: new SimpleChange(true, false, false)});
+
+        expect(videoStepForm.get('inputs.prompt')?.enabled).toBeTrue();
+        expect(videoStepForm.get('settings.model')?.enabled).toBeTrue();
+        expect(videoStepForm.get('inputs.input_video')?.disabled).toBeTrue();
+        expect(videoStepForm.get('inputs.source_video')?.disabled).toBeTrue();
+        expect(videoStepForm.get('inputs.start_frame')?.disabled).toBeTrue();
+      });
+
+      it('should leave the editable form enabled on re-initialization', () => {
+        component.ngOnChanges({
+          stepForm: new SimpleChange(null, videoStepForm, false),
+        });
+
+        expect(videoStepForm.get('inputs.prompt')?.enabled).toBeTrue();
+        expect(videoStepForm.get('inputs.input_video')?.disabled).toBeTrue();
+      });
     });
 
     it('should show input_video as disabled with message when video model does not support video references in Ingredients to Video mode', () => {
@@ -2661,6 +2719,68 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
         textComponent.readonly = true;
         textFixture.detectChanges();
         expect(textHostEl.querySelector('.add-variable-form')).toBeNull();
+      });
+
+      function createTextStepWithVariable(): {
+        textFixture: ComponentFixture<GenericStepComponent>;
+        textComponent: GenericStepComponent;
+      } {
+        const fb = TestBed.inject(FormBuilder);
+        const textFixture = TestBed.createComponent(GenericStepComponent);
+        const textComponent = textFixture.componentInstance;
+        textComponent.stepForm = fb.group({
+          stepId: ['text_step_vars_readonly'],
+          type: [NodeTypes.GENERATE_TEXT],
+          status: ['idle'],
+          inputs: fb.group({
+            prompt: ['A landscape'],
+            input_images: [null],
+            input_videos: [null],
+          }),
+          settings: fb.group({
+            model: ['gemini-3-flash-preview'],
+            temperature: [0.7],
+          }),
+          outputs: fb.group({
+            generated_text: [{type: 'text'}],
+          }),
+        });
+        textComponent.config = GENERATE_TEXT_STEP_CONFIG;
+        textComponent.stepIndex = 0;
+        textComponent.readonly = false;
+        textFixture.detectChanges();
+        textComponent.addVariable('weather');
+        textComponent.inputModes['prompt'] = 'fixed';
+        textFixture.detectChanges();
+        return {textFixture, textComponent};
+      }
+
+      it('hides the unused prompt variable warning in readonly mode', () => {
+        const {textFixture, textComponent} = createTextStepWithVariable();
+        const textHostEl = textFixture.nativeElement as HTMLElement;
+        expect(textHostEl.querySelector('.variable-warning')).not.toBeNull();
+
+        textComponent.readonly = true;
+        textFixture.detectChanges();
+        expect(textHostEl.querySelector('.variable-warning')).toBeNull();
+      });
+
+      it('blocks prompt variable mutations in readonly mode', () => {
+        const {textComponent} = createTextStepWithVariable();
+        const promptControl = textComponent.stepForm.get('inputs.prompt');
+        const inputsBefore = JSON.stringify(textComponent.localConfig?.inputs);
+        textComponent.readonly = true;
+
+        textComponent.appendToPrompt('weather');
+        textComponent.removeVariable('weather');
+        textComponent.addVariable('season');
+        textComponent.newVariableName = 'mood';
+        textComponent.addCustomVariable();
+
+        expect(promptControl?.value).toBe('A landscape');
+        expect(JSON.stringify(textComponent.localConfig?.inputs)).toBe(
+          inputsBefore,
+        );
       });
 
       it('blocks toggleInputMode, onInputPortMouseUp, and onOutputPortMouseDown in readonly mode', () => {

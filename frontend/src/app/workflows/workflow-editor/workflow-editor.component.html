@@ -25,6 +25,8 @@
     class="absolute inset-0 z-50"
   ></app-workflow-welcome-view>
 
+  <!-- Top-right overlay: header with the banners stacked beneath it -->
+  <div class="editor-top-right">
   <!-- A. Global Header -->
   <header class="header-section" *ngIf="!showWelcomeView">
     <div class="in-line-wrapper">
@@ -176,7 +178,7 @@
     </div>
   </header>
 
-  <!-- Floating banners, laid out beside the absolute header -->
+  <!-- Floating banners, stacked under the header -->
   <div class="editor-banners" *ngIf="conflictBannerMessage() || snapshotMismatch()">
   <!-- HTTP 409 Runs-in-Flight Conflict Banner -->
   <div
@@ -231,6 +233,7 @@
     >
       <mat-icon>close</mat-icon>
     </button>
+  </div>
   </div>
   </div>
 

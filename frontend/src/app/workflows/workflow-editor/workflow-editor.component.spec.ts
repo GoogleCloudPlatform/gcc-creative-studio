@@ -210,6 +210,40 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
     fixture.detectChanges();
   });
 
+  describe('collapsing nodes in read-only mode', () => {
+    beforeEach(() => {
+      component.readonly.set(true);
+      component.workflowForm.markAsPristine();
+    });
+
+    it('flips the user input collapsed value without dirtying the form or pushing history', fakeAsync(() => {
+      const updateEdgesSpy = spyOn(component as any, 'updateEdges');
+      const control = component.workflowForm.get('userInput.collapsed');
+      const initialValue = !!control?.value;
+      const initialHistoryLength = component.historyStack.length;
+
+      component.toggleUserInputCollapse(new MouseEvent('click'));
+      tick();
+
+      expect(component.isUserInputCollapsed).toBe(!initialValue);
+      expect(component.workflowForm.pristine).toBeTrue();
+      expect(component.historyStack.length).toBe(initialHistoryLength);
+      expect(updateEdgesSpy).toHaveBeenCalled();
+    }));
+
+    it('refreshes edges on step collapse change without dirtying the form or pushing history', fakeAsync(() => {
+      const updateEdgesSpy = spyOn(component as any, 'updateEdges');
+      const initialHistoryLength = component.historyStack.length;
+
+      component.onStepCollapseChange();
+      tick();
+
+      expect(component.workflowForm.pristine).toBeTrue();
+      expect(component.historyStack.length).toBe(initialHistoryLength);
+      expect(updateEdgesSpy).toHaveBeenCalled();
+    }));
+  });
+
   it('should initialize component', () => {
     expect(component).toBeTruthy();
     expect(component.dragSourcePort).toBeNull();
@@ -2881,16 +2915,17 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
         '#workflow-snapshot-mismatch-banner',
       ) as HTMLElement | null;
       expect(banner).not.toBeNull();
-      // Rendered in a floating layer stacked above the absolute header.
+      // Rendered in the right-anchored overlay, stacked under the header.
       const bannerLayer = banner?.closest('.editor-banners') as HTMLElement;
-      const header = hostEl.querySelector('header.header-section');
-      const layerStyle = getComputedStyle(bannerLayer);
-      expect(layerStyle.position).toBe('absolute');
-      // Horizontally centered so it never sits under the top-left switcher.
-      expect(layerStyle.transform).not.toBe('none');
-      expect(Number(layerStyle.zIndex)).toBeGreaterThan(
-        Number(getComputedStyle(header as Element).zIndex),
-      );
+      const header = hostEl.querySelector('header.header-section') as Element;
+      const overlay = bannerLayer.closest('.editor-top-right') as HTMLElement;
+      expect(overlay).not.toBeNull();
+      expect(header.closest('.editor-top-right')).toBe(overlay);
+      expect(getComputedStyle(overlay).position).toBe('absolute');
+      const headerRect = header.getBoundingClientRect();
+      const layerRect = bannerLayer.getBoundingClientRect();
+      expect(layerRect.top).toBeGreaterThanOrEqual(headerRect.bottom);
+      expect(Math.round(layerRect.right)).toBe(Math.round(headerRect.right));
 
       // Dismiss banner -> hidden
       const dismissBtn = hostEl.querySelector(
@@ -2926,6 +2961,32 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       );
       component.onExecutionSelected('run-empty');
       fixture.detectChanges();
+      expect(component.snapshotMismatch()).toBeFalse();
+    });
+
+    it('clears a previous snapshot mismatch when loading the selected run fails', () => {
+      const workflowService = TestBed.inject(WorkflowService);
+      (workflowService.getRunDetails as jasmine.Spy).and.returnValue(
+        throwError(() => new Error('boom')),
+      );
+      component.workflowId = 'wf-1';
+      component.snapshotMismatch.set(true);
+
+      component.onExecutionSelected('run-failing');
+
+      expect(component.snapshotMismatch()).toBeFalse();
+    });
+
+    it('clears a previous snapshot mismatch while the selected run is loading', () => {
+      const workflowService = TestBed.inject(WorkflowService);
+      (workflowService.getRunDetails as jasmine.Spy).and.returnValue(
+        new Subject(),
+      );
+      component.workflowId = 'wf-1';
+      component.snapshotMismatch.set(true);
+
+      component.onExecutionSelected('run-pending');
+
       expect(component.snapshotMismatch()).toBeFalse();
     });
 

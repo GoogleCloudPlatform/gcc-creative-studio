@@ -92,13 +92,28 @@
   box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);
   /* Subtle shadow for depth */
 }
-/* Header Section */
-.header-section {
+/*
+ * Right-anchored overlay holding the header and, directly beneath it, the
+ * banners. Stacking them in one flex column lets the banners follow the
+ * header's variable height instead of overlapping it.
+ */
+.editor-top-right {
   position: absolute;
   top: 24px;
   right: 24px;
-  left: auto;
-  transform: none;
+  z-index: 110;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: calc(100% - 48px);
+  pointer-events: none;
+}
+
+/* Header Section */
+.header-section {
+  position: relative;
+  pointer-events: auto;
   width: auto;
   min-width: 400px;
   max-width: 60vw;
@@ -676,26 +691,15 @@
 }
 
 /*
- * Banners float in the top-left corner, beside the absolutely positioned
- * header (right: 24px, max-width: 60vw, z-index: 100). Kept in normal flow
- * they rendered at the top of the editor, underneath the header, and the
- * canvas below them pushed them out of view. The width cap keeps them from
- * overlapping the header; the z-index keeps them above canvas nodes and the
- * header if the viewport is too narrow for both.
+ * Banners sit under the header inside the right-anchored overlay, right
+ * edges aligned. Only the banner cards capture pointer events.
  */
 .editor-banners {
-  position: absolute;
-  // Centered so it clears the global workspace switcher and avatar pinned
-  // at the top-left of the app shell.
-  top: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 110;
   display: flex;
   flex-direction: column;
   gap: 8px;
   width: max-content;
-  max-width: min(560px, max(280px, calc(100% - 640px)));
+  max-width: min(560px, 100%);
   pointer-events: none;
 
   .snapshot-mismatch-banner {
