@@ -137,7 +137,7 @@ async def upload_upscale(
     mime_type: str | None = Form(None, alias="mimeType"),
     source_asset_id: int | None = Form(None, alias="id"),
     media_item_id: int | None = Form(None, alias="mediaItemId"),
-    gcs_uri: str | None = Form(None, alias="gcsUri"),
+    media_index: int = Form(0, alias="mediaIndex", ge=0),
     original_filename: str | None = Form(None, alias="originalFilename"),
     workspace_id: int = Form(alias="workspaceId"),
     aspect_ratio: AspectRatioEnum | None = Form(None, alias="aspectRatio"),
@@ -157,6 +157,12 @@ async def upload_upscale(
         alias="imagePreservationFactor",
     ),
     folder_id: int | None = Form(None, alias="folderId", gt=0),
+    parent_media_item_id: int | None = Form(
+        None, alias="parent_media_item_id", gt=0
+    ),
+    parent_media_item_id_camel: int | None = Form(
+        None, alias="parentMediaItemId", gt=0
+    ),
     current_user: UserModel = Depends(get_current_user),
     service: ImagenService = Depends(),
     workspace_auth: WorkspaceAuth = Depends(),
@@ -179,36 +185,59 @@ async def upload_upscale(
         if image_preservation_factor is not None
         else image_preservation_factor_camel
     )
+    effective_parent_media_item_id = (
+        parent_media_item_id
+        if parent_media_item_id is not None
+        else parent_media_item_id_camel
+    )
 
     executor = request.app.state.executor
 
-    return await service.start_upload_upscale_job(
-        user=current_user,
-        executor=executor,
-        workspace_id=workspace_id,
-        source_asset_id=source_asset_id,
-        media_item_id_existing=media_item_id,
-        upscale_factor=upscale_factor,
-        aspect_ratio=aspect_ratio,
-        asset_type=asset_type,
-        gcs_uri=gcs_uri,
-        file_bytes=file_bytes,
-        filename=filename,
-        scope=scope,
-        mime_type=mime_type,
-        enhance_input_image=effective_enhance_input_image,
-        image_preservation_factor=effective_image_preservation_factor,
-        folder_id=folder_id,
-    )
+    try:
+        return await service.start_upload_upscale_job(
+            user=current_user,
+            executor=executor,
+            workspace_id=workspace_id,
+            source_asset_id=source_asset_id,
+            media_item_id_existing=media_item_id,
+            media_index=media_index,
+            upscale_factor=upscale_factor,
+            aspect_ratio=aspect_ratio,
+            asset_type=asset_type,
+            file_bytes=file_bytes,
+            filename=filename,
+            scope=scope,
+            mime_type=mime_type,
+            enhance_input_image=effective_enhance_input_image,
+            image_preservation_factor=effective_image_preservation_factor,
+            folder_id=folder_id,
+            parent_media_item_id=effective_parent_media_item_id,
+        )
+    except HTTPException as http_exception:
+        raise http_exception
+    except ValueError as value_error:
+        raise HTTPException(
+            status_code=Status.HTTP_400_BAD_REQUEST,
+            detail=str(value_error),
+        ) from value_error
+    except Exception as e:
+        raise HTTPException(
+            status_code=Status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e),
+        ) from e
 
 
 @router.post("/upscale-image")
 async def upscale_image(
     image_request: UpscaleImagenDto,
+    current_user: UserModel = Depends(get_current_user),
     service: ImagenService = Depends(),
 ) -> ImageGenerationResult | None:
     try:
-        return await service.upscale_image(request_dto=image_request)
+        return await service.upscale_image_for_user(
+            request_dto=image_request,
+            user=current_user,
+        )
     except HTTPException as http_exception:
         raise http_exception
     except ValueError as value_error:

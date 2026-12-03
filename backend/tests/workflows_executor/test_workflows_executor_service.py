@@ -310,7 +310,7 @@ async def test_generate_video(service):
     request.config.brand_guidelines = False
     request.config.resolution = "1K"
     request.config.duration_seconds = 6
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
 
     service.mock_rest_client.post.return_value = Response(200, json={"id": 777})
 
@@ -345,7 +345,7 @@ async def test_generate_vertical_video(service):
     request.config.brand_guidelines = False
     request.config.resolution = "1K"
     request.config.duration_seconds = 8
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
 
     service.mock_rest_client.post.return_value = Response(200, json={"id": 888})
 
@@ -386,7 +386,7 @@ async def test_generate_video_with_multi_reference_videos_and_ignored_audio(
     request.config.resolution = "4K"  # Forced down to 1K for Omni
     request.config.duration_seconds = 8
     request.config.input_mode = "Ingredients to Video"
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
 
     service.mock_rest_client.post.return_value = Response(
         200, json={"id": 1234}
@@ -447,7 +447,7 @@ async def test_generate_video_with_source_asset_video_and_extend_mode(service):
     request.config.resolution = "1K"
     request.config.duration_seconds = 8
     request.config.input_mode = None  # Legacy unset mode infers Extend Video
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
 
     service.mock_rest_client.post.return_value = Response(
         200, json={"id": 5678}
@@ -489,7 +489,7 @@ async def test_generate_video_skips_unsupported_references_for_veo(service):
     request.config.resolution = "1K"
     request.config.duration_seconds = 8
     request.config.input_mode = None
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
 
     service.mock_rest_client.post.return_value = Response(
         200, json={"id": 9999}
@@ -537,7 +537,7 @@ async def test_generate_video_reference_passthrough_by_model(
     request.config.resolution = "1K"
     request.config.duration_seconds = 8
     request.config.input_mode = None
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
 
     service.mock_rest_client.post.return_value = Response(
         200, json={"id": 4321}
@@ -844,7 +844,7 @@ async def test_generate_audio(service):
     request.config.language_code = "en"
     request.config.negative_prompt = None
     request.config.seed = None
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
 
     service.mock_rest_client.post.return_value = Response(200, json={"id": 555})
 
@@ -912,7 +912,7 @@ async def test_execute_image_generate_mode(service):
     request.config.aspect_ratio = "1:1"
     request.config.brand_guidelines = False
     request.config.resolution = "1K"
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
 
     with patch.object(
         service,
@@ -956,7 +956,7 @@ async def test_execute_image_generate_mode_auto_aspect_ratio_fallback(service):
     request.config.aspect_ratio = "auto"
     request.config.brand_guidelines = False
     request.config.resolution = "2K"
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
 
     with patch.object(
         service,
@@ -989,7 +989,7 @@ async def test_execute_image_edit_mode_auto_aspect_ratio_preserved(service):
     request.config.aspect_ratio = "auto"
     request.config.brand_guidelines = False
     request.config.resolution = "4K"
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
 
     with patch.object(
         service,
@@ -1021,7 +1021,7 @@ async def test_execute_image_upscale_mode(service):
     request.config.upscale_factor = "x2"
     request.config.enhance_input_image = False
     request.config.image_preservation_factor = None
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
 
     with patch.object(
         service,
@@ -1043,7 +1043,7 @@ async def test_execute_image_vto_mode(service):
     request.inputs.dress_image = None
     request.inputs.shoes_image = None
     request.config.mode = "virtual_try_on"
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
 
     with patch.object(
         service,
@@ -1260,7 +1260,7 @@ def _image_request() -> MagicMock:
     request.config.aspect_ratio = "1:1"
     request.config.brand_guidelines = False
     request.config.resolution = "1K"
-    request.config.output_folder_id = None
+    request.inputs.output_folder = None
     return request
 
 
@@ -1667,7 +1667,7 @@ async def test_text_without_google_search_sends_no_tools(service):
     assert config.temperature == 0.4
     assert config.top_p == 0.95
     assert config.max_output_tokens == 65535
-    assert len(config.safety_settings) == 4
+    assert config.safety_settings is None
     assert config.response_schema is None
     assert config.response_mime_type is None
     assert config.system_instruction is None
@@ -1874,28 +1874,30 @@ def _image_step_request(
 ) -> ImageStepRequest:
     return ImageStepRequest(
         workspace_id=1,
-        inputs=ImageInputs(**IMAGE_MODE_INPUTS[mode]),
-        config=ImageSettings(mode=mode, output_folder_id=output_folder_id),
+        inputs=ImageInputs(
+            **IMAGE_MODE_INPUTS[mode], output_folder=output_folder_id
+        ),
+        config=ImageSettings(mode=mode),
     )
 
 
 def _video_request(output_folder_id: int | None) -> GenerateVideoRequest:
     return GenerateVideoRequest(
         workspace_id=1,
-        inputs=GenerateVideoInputs(prompt="A running dog"),
-        config=GenerateVideoSettings(
-            model="veo-3.1-generate-001", output_folder_id=output_folder_id
+        inputs=GenerateVideoInputs(
+            prompt="A running dog", output_folder=output_folder_id
         ),
+        config=GenerateVideoSettings(model="veo-3.1-generate-001"),
     )
 
 
 def _audio_request(output_folder_id: int | None) -> GenerateAudioRequest:
     return GenerateAudioRequest(
         workspace_id=1,
-        inputs=GenerateAudioInputs(prompt="Birds chirping"),
-        config=GenerateAudioSettings(
-            model="lyria-002", output_folder_id=output_folder_id
+        inputs=GenerateAudioInputs(
+            prompt="Birds chirping", output_folder=output_folder_id
         ),
+        config=GenerateAudioSettings(model="lyria-002"),
     )
 
 
@@ -1978,3 +1980,155 @@ async def test_rejected_output_folder_is_invalid_input(service):
     assert error.error_category is ErrorCategory.INVALID_INPUT
     assert OUTPUT_FOLDER_NOT_FOUND_DETAIL in error.detail
     service.mock_rest_client.post.assert_awaited_once()
+
+
+@pytest.mark.parametrize("mode", list(IMAGE_MODE_INPUTS))
+def test_image_step_inputs_record_output_folder_when_set(mode):
+    step_inputs = WorkflowsExecutorService._image_step_inputs(
+        _image_step_request(mode, OUTPUT_FOLDER_ID)
+    )
+
+    assert step_inputs["output_folder"] == OUTPUT_FOLDER_ID
+
+
+@pytest.mark.parametrize("mode", list(IMAGE_MODE_INPUTS))
+def test_image_step_inputs_omit_root_output_folder(mode):
+    step_inputs = WorkflowsExecutorService._image_step_inputs(
+        _image_step_request(mode, None)
+    )
+
+    assert "output_folder" not in step_inputs
+
+
+# --- Deleted gallery item while polling ---------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("deleted_key", ["deletedAt", "deleted_at"])
+@pytest.mark.parametrize("status", ["processing", "completed"])
+async def test_poll_job_status_fails_when_item_was_deleted(
+    service, deleted_key, status
+):
+    service.mock_rest_client.get.return_value = Response(
+        200, json={"status": status, deleted_key: "2026-11-17T19:00:00Z"}
+    )
+
+    with patch("asyncio.sleep", AsyncMock()):
+        with pytest.raises(StepError) as exc:
+            await service._poll_job_status(123)
+
+    error = exc.value
+    assert error.status_code == 404
+    assert error.error_category is ErrorCategory.MISSING_RESOURCE
+    assert error.job_terminal is True
+    service.mock_rest_client.get.assert_awaited_once()
+
+
+@pytest.mark.anyio
+async def test_poll_job_status_ignores_null_deleted_at(service):
+    service.mock_rest_client.get.return_value = Response(
+        200, json={"status": "completed", "deletedAt": None}
+    )
+
+    with patch("asyncio.sleep", AsyncMock()):
+        result = await service._poll_job_status(123)
+
+    assert result is True
+
+
+@pytest.mark.anyio
+async def test_deleted_item_during_job_stays_retry_safe(service):
+    service.mock_rest_client.post.return_value = Response(200, json={"id": 9})
+    service.mock_rest_client.get.return_value = Response(
+        200,
+        json={"status": "processing", "deletedAt": "2026-11-17T19:00:00Z"},
+    )
+
+    with patch("asyncio.sleep", AsyncMock()):
+        with pytest.raises(StepError) as exc:
+            await service.execute_image(_image_request(), USER_AUTH)
+
+    error = exc.value
+    assert error.error_category is ErrorCategory.MISSING_RESOURCE
+    assert error.retry_safe is True
+    assert "retry_safe" not in error.to_body()
+
+
+@pytest.mark.anyio
+async def test_text_generation_does_not_disable_safety_filters(service):
+    stream = service.mock_genai_client.models.generate_content_stream
+    stream.return_value = [_text_chunk("Hello")]
+
+    result = await service.generate_text(_text_request())
+
+    assert result == {"generated_text": "Hello"}
+    config = stream.call_args.kwargs["config"]
+    disabled_thresholds = {
+        types.HarmBlockThreshold.OFF,
+        types.HarmBlockThreshold.BLOCK_NONE,
+    }
+    for setting in config.safety_settings or []:
+        assert setting.threshold not in disabled_thresholds
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status_code", "expected_category"),
+    [
+        (401, ErrorCategory.AUTH_EXPIRED),
+        (403, ErrorCategory.FORBIDDEN),
+        (404, ErrorCategory.MISSING_RESOURCE),
+    ],
+)
+async def test_resolve_media_to_parts_fails_closed_on_gallery_error(
+    service, status_code, expected_category
+):
+    service.mock_rest_client.get.return_value = Response(
+        status_code, json={"detail": "Access denied"}
+    )
+
+    with pytest.raises(StepError) as exc:
+        await service._resolve_media_to_parts([123], USER_AUTH)
+
+    assert exc.value.status_code == status_code
+    assert exc.value.error_category is expected_category
+
+
+@pytest.mark.anyio
+async def test_resolve_media_to_parts_fails_closed_on_source_asset_403(
+    service,
+):
+    service.mock_rest_client.get.return_value = Response(
+        403, json={"detail": "Forbidden"}
+    )
+    ref = ReferenceMediaOrAsset(
+        previewUrl="", sourceMediaItem=None, sourceAssetId=456
+    )
+
+    with pytest.raises(StepError) as exc:
+        await service._resolve_media_to_parts([ref], USER_AUTH)
+
+    assert exc.value.status_code == 403
+    assert exc.value.error_category is ErrorCategory.FORBIDDEN
+
+
+@pytest.mark.anyio
+async def test_resolve_media_to_parts_fails_on_out_of_range_index(service):
+    service.mock_rest_client.get.return_value = Response(
+        200,
+        json={"gcsUris": ["gs://bucket/only.png"], "mimeType": "image/png"},
+    )
+    ref = ReferenceMediaOrAsset(
+        previewUrl="",
+        sourceMediaItem={
+            "mediaItemId": 123,
+            "mediaIndex": 2,
+            "role": "input",
+        },
+    )
+
+    with pytest.raises(StepError) as exc:
+        await service._resolve_media_to_parts([ref], USER_AUTH)
+
+    assert exc.value.status_code == 400
+    assert exc.value.error_category is ErrorCategory.INVALID_INPUT

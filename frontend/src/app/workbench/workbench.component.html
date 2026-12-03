@@ -16,10 +16,11 @@
 
 <div class="workbench-container">
   <!-- Beta Label Row -->
-  <div class="flex justify-end w-full">
+  <div class="flex justify-end gap-[10px] items-center w-full mb-2">
+    <app-project-switcher></app-project-switcher>
     <div
-      matTooltip="This is currently under development, it does not save content so use at your own risk, make sure to download your work before you leave this page!"
-      class="beta-label mb-2"
+      matTooltip="Beta: this feature is still under active development and may change. Your projects, chats and timelines are saved automatically."
+      class="beta-label"
     >
       BETA
     </div>
@@ -49,8 +50,9 @@
         <div
           class="flex-1 overflow-y-auto grid grid-cols-2 gap-3 content-start custom-scrollbar"
         >
-          <!-- "Add New" Card (Cloud Media Selector) -->
+          <!-- "Add New" Card (Cloud Media Selector): none when read-only -->
           <div
+            *ngIf="!readOnly()"
             (click)="openMediaSelector()"
             class="aspect-square border-2 border-dashed border-gray-700 rounded-xl flex flex-col items-center justify-center text-gray-500 gap-2 cursor-pointer hover:border-blue-500 hover:text-blue-400 transition-colors relative group bg-[#151517]"
           >
@@ -66,6 +68,7 @@
           <div
             *ngFor="let asset of filteredAssets()"
             (click)="addToTimeline(asset)"
+            [class.pointer-events-none]="readOnly()"
             class="group relative aspect-square bg-black rounded-xl overflow-hidden border border-white/5 cursor-pointer hover:ring-2 hover:ring-blue-500/50 transition-all"
           >
             <img
@@ -119,6 +122,7 @@
 
             <!-- Delete Button (Hover) -->
             <button
+              *ngIf="!readOnly()"
               (click)="deleteAsset(asset, $event)"
               class="absolute top-2 right-2 flex bg-red-500/80 hover:bg-red-600 rounded-full p-1.5 opacity-0 group-hover:opacity-100 transition-all hover:scale-110 shadow-lg"
               title="Delete Asset"
@@ -168,6 +172,7 @@
           </div>
           <!-- Functional Upload Button -->
           <studio-button variant="primary" size="small" shape="circle"
+            *ngIf="!readOnly()"
             mat-button
             (click)="openMediaSelector()"
             matTooltip="Upload Media"
@@ -718,7 +723,7 @@
               <studio-button variant="primary" size="small" shape="circle"
                 mat-button
                 (click)="deleteSelectedClip()"
-                [disabled]="!timelineState.selectedClipId()"
+                [disabled]="readOnly() || !timelineState.selectedClipId()"
                 
               >
                 <mat-icon class="!w-5 !h-5">delete</mat-icon>
@@ -732,7 +737,7 @@
           *ngIf="selectedAudioClip() as audioClip"
           class="w-full max-w-[108rem]"
           [clip]="audioClip"
-          [disabled]="isTrackLocked(audioClip.trackIndex)"
+          [disabled]="readOnly() || isTrackLocked(audioClip.trackIndex)"
           (clipChange)="onAudioClipAdjust(audioClip.id, $event)"
           (closed)="clearClipSelection()"
         ></app-audio-clip-inspector>
@@ -742,19 +747,29 @@
           class="glass-bg-effect min-h-[12rem] max-w-[108rem] w-fit min-w-[100%] md:w-[100%] flex-1 flex flex-col items-end p-2 rounded-2xl backdrop-blur-[50px] relative"
         >
           <div class="flex flex-row items-center gap-4">
-            <!-- Last Saved Status -->
-            <div *ngIf="lastSavedText()" class="flex items-center gap-1 text-white/40 text-xs select-none">
-              <mat-icon *ngIf="lastSavedText() === 'Saving...'"
+            <!-- Read-only: nothing is saved, so "View only" replaces "Saved" -->
+            <div *ngIf="readOnly()" data-testid="workbench-view-only"
+              class="flex items-center gap-1 text-white/40 text-xs select-none"
+              title="View-only access: you can play and export, but not edit">
+              <mat-icon class="!w-3.5 !h-3.5 !text-[14px] flex items-center justify-center">visibility</mat-icon>
+              <span>View only</span>
+            </div>
+            <!-- Last Saved Status (also the load and render statuses) -->
+            <div *ngIf="saveStatus()" class="flex items-center gap-1 text-white/40 text-xs select-none">
+              <mat-icon *ngIf="saveStatus() === 'Saving...'"
                 class="!w-3.5 !h-3.5 !text-[14px] flex items-center justify-center animate-spin">sync</mat-icon>
-              <mat-icon *ngIf="lastSavedText() === 'Saved'"
+              <mat-icon *ngIf="saveStatus() === 'Saved'"
                 class="!w-3.5 !h-3.5 !text-[14px] flex items-center justify-center">cloud_done</mat-icon>
-              <span>{{ lastSavedText() }}</span>
+              <span>{{ saveStatus() }}</span>
             </div>
 
+            <!-- Read-only: only a saved timeline renders (nothing is saved first) -->
             <studio-button variant="cta" size="small" mat-raised-button
               (click)="downloadVideo()"
               [disabled]="
-                timelineState.timelineClips().length === 0 || isDownloading()
+                timelineState.timelineClips().length === 0 ||
+                isDownloading() ||
+                (readOnly() && !timelineState.loadedTimelineId())
               "
             >
               <mat-icon *ngIf="!isDownloading()">download</mat-icon>
@@ -804,7 +819,11 @@
               </div>
               <!-- Audio Control (Dynamic) -->
               <div
-                *ngFor="let track of timelineState.audioTracks(); let i = index"
+                *ngFor="
+                  let track of timelineState.audioTracks();
+                  let i = index;
+                  trackBy: trackByIndex
+                "
                 class="h-14 flex items-center px-3 gap-6 mt-2"
               >
                 <mat-icon
@@ -898,11 +917,11 @@
                       </div>
 
                       <!-- Trim Handles for video -->
-                      <div *ngIf="timelineState.selectedClipId() === clip.id"
+                      <div *ngIf="timelineState.selectedClipId() === clip.id && !readOnly()"
                         class="absolute left-0 top-[35%] bottom-[35%] w-2 bg-white/80 cursor-ew-resize rounded-full transform -translate-x-1/2"
                         (mousedown)="startTrim($event, clip, 'start')">
                       </div>
-                      <div *ngIf="timelineState.selectedClipId() === clip.id"
+                      <div *ngIf="timelineState.selectedClipId() === clip.id && !readOnly()"
                         class="absolute right-0 top-[35%] bottom-[35%] w-2 bg-white/80 cursor-ew-resize rounded-full transform translate-x-1/2"
                         (mousedown)="startTrim($event, clip, 'end')">
                       </div>
@@ -914,6 +933,7 @@
                       [left]="-12"
                       [transition]="timelineState.transitionIn() || null"
                       [role]="'in'"
+                      [disabled]="readOnly()"
                       (transitionChange)="onTransitionChange($event)"
                     ></app-transition-indicator>
 
@@ -924,6 +944,7 @@
                         [transitionIndex]="idx"
                         [transition]="timelineState.transitions()[idx] || null"
                         [role]="'middle'"
+                        [disabled]="readOnly()"
                         (transitionChange)="onTransitionChange($event)"
                       ></app-transition-indicator>
                     </ng-container>
@@ -933,6 +954,7 @@
                       [left]="getLastVideoClipEndTime() * timelineState.pixelsPerSecond() - 12"
                       [transition]="timelineState.transitionOut() || null"
                       [role]="'out'"
+                      [disabled]="readOnly()"
                       (transitionChange)="onTransitionChange($event)"
                     ></app-transition-indicator>
                   </div>
@@ -941,7 +963,8 @@
                   <div
                     *ngFor="
                       let track of timelineState.audioTracks();
-                      let i = index
+                      let i = index;
+                      trackBy: trackByIndex
                     "
                     class="h-14 mt-2 relative w-full"
                   >
@@ -1008,10 +1031,10 @@
                       </div>
 
                       <!-- Trim Handles for Audio -->
-                      <div *ngIf="timelineState.selectedClipId() === clip.id"
+                      <div *ngIf="timelineState.selectedClipId() === clip.id && !readOnly()"
                         class="absolute left-0 top-0 bottom-0 w-1.5 bg-white/80 cursor-ew-resize"
                         (mousedown)="startTrim($event, clip, 'start')"></div>
-                      <div *ngIf="timelineState.selectedClipId() === clip.id"
+                      <div *ngIf="timelineState.selectedClipId() === clip.id && !readOnly()"
                         class="absolute right-0 top-0 bottom-0 w-1.5 bg-white/80 cursor-ew-resize"
                         (mousedown)="startTrim($event, clip, 'end')"></div>
                       </div>

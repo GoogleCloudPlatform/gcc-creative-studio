@@ -48,6 +48,7 @@ def fixture_mock_service():
     service.start_vto_generation_job = AsyncMock()
     service.start_upload_upscale_job = AsyncMock()
     service.upscale_image = AsyncMock()
+    service.upscale_image_for_user = AsyncMock()
     return service
 
 
@@ -55,6 +56,7 @@ def fixture_mock_service():
 def fixture_mock_workspace_auth():
     auth = AsyncMock()
     auth.authorize = AsyncMock()
+    auth.authorize_write = AsyncMock()
     return auth
 
 
@@ -102,7 +104,6 @@ def test_generate_images_success(client, mock_service, mock_workspace_auth):
 
 
 def test_generate_images_vto_success(client, mock_service, mock_workspace_auth):
-    _ = mock_workspace_auth
     mock_response = MediaItemResponse(
         id=222,
         workspace_id=1,
@@ -127,10 +128,10 @@ def test_generate_images_vto_success(client, mock_service, mock_workspace_auth):
 
     assert response.status_code == 200
     assert response.json()["id"] == 222
+    mock_workspace_auth.authorize.assert_called_once()
 
 
 def test_upload_upscale_success(client, mock_service, mock_workspace_auth):
-    _ = mock_workspace_auth
     mock_response = MediaItemResponse(
         id=333,
         workspace_id=1,
@@ -156,6 +157,7 @@ def test_upload_upscale_success(client, mock_service, mock_workspace_auth):
 
     assert response.status_code == 200
     assert response.json()["id"] == 333
+    mock_workspace_auth.authorize.assert_called_once()
     mock_service.start_upload_upscale_job.assert_called_once()
     kwargs = mock_service.start_upload_upscale_job.call_args.kwargs
     assert kwargs["enhance_input_image"] is True
@@ -310,7 +312,7 @@ def test_upscale_image_api_success(client, mock_service):
             presigned_url="",
         ),
     )
-    mock_service.upscale_image.return_value = mock_result
+    mock_service.upscale_image_for_user.return_value = mock_result
 
     payload = {"user_image": "gs://b/i.png", "upscale_factor": "x2"}
 
@@ -397,7 +399,7 @@ def test_generate_images_vto_http_exception(client, mock_service):
 def test_upscale_image_api_http_exception(client, mock_service):
     from fastapi import HTTPException
 
-    mock_service.upscale_image.side_effect = HTTPException(
+    mock_service.upscale_image_for_user.side_effect = HTTPException(
         status_code=400,
         detail="Upscale Failed",
     )
@@ -435,14 +437,127 @@ def test_generate_images_vto_general_exception(client, mock_service):
 
 
 def test_upscale_image_api_value_error(client, mock_service):
-    mock_service.upscale_image.side_effect = ValueError("Upscale Invalid")
+    mock_service.upscale_image_for_user.side_effect = ValueError(
+        "Upscale Invalid"
+    )
     payload = {"user_image": "gs://b/i.png", "upscale_factor": "x2"}
     response = client.post("/api/images/upscale-image", json=payload)
     assert response.status_code == 400
 
 
 def test_upscale_image_api_general_exception(client, mock_service):
-    mock_service.upscale_image.side_effect = Exception("Upscale Crash")
+    mock_service.upscale_image_for_user.side_effect = Exception("Upscale Crash")
     payload = {"user_image": "gs://b/i.png", "upscale_factor": "x2"}
     response = client.post("/api/images/upscale-image", json=payload)
     assert response.status_code == 500
+
+
+def test_generation_routes_reject_unauthorized_403(
+    client, mock_service, mock_workspace_auth
+):
+    from fastapi import HTTPException
+
+    mock_workspace_auth.authorize.side_effect = HTTPException(
+        status_code=403, detail="Forbidden workspace access"
+    )
+    assert (
+        client.post(
+            "/api/images/generate-images", json=GENERATE_IMAGES_PAYLOAD
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/images/generate-images-for-vto", json=VTO_PAYLOAD
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/images/upload-upscale",
+            files={"file": ("test.png", b"x", "image/png")},
+            data={"workspaceId": "1"},
+        ).status_code
+        == 403
+    )
+    mock_service.start_image_generation_job.assert_not_called()
+    mock_service.start_vto_generation_job.assert_not_called()
+    mock_service.start_upload_upscale_job.assert_not_called()
+
+
+def test_upload_upscale_passes_parent_media_item_id(client, mock_service):
+    mock_service.start_upload_upscale_job.return_value = (
+        _processing_image_response(338)
+    )
+    files = {"file": ("test.png", b"fake_bytes", "image/png")}
+    data = {"workspaceId": "1", "parentMediaItemId": "91"}
+
+    response = client.post("/api/images/upload-upscale", files=files, data=data)
+
+    assert response.status_code == 200
+    kwargs = mock_service.start_upload_upscale_job.call_args.kwargs
+    assert kwargs["parent_media_item_id"] == 91
+
+
+def test_upscale_image_controller_passes_current_user(
+    client, mock_service, mock_user
+):
+    mock_service.upscale_image_for_user.return_value = ImageGenerationResult(
+        enhanced_prompt="",
+        rai_filtered_reason="",
+        image=CustomImagenResult(
+            gcs_uri="gs://b/u.png",
+            encoded_image="",
+            mime_type=MimeTypeEnum.IMAGE_PNG,
+            presigned_url="",
+        ),
+    )
+
+    response = client.post(
+        "/api/images/upscale-image",
+        json={"user_image": "gs://b/i.png", "upscale_factor": "x2"},
+    )
+
+    assert response.status_code == 200
+    call_kwargs = mock_service.upscale_image_for_user.call_args.kwargs
+    assert call_kwargs["user"] == mock_user
+    assert call_kwargs["request_dto"].user_image == "gs://b/i.png"
+
+
+def test_upload_upscale_maps_value_error_to_400(client, mock_service):
+    mock_service.start_upload_upscale_job.side_effect = ValueError(
+        "Invalid upscale request"
+    )
+
+    response = client.post(
+        "/api/images/upload-upscale",
+        data={"workspaceId": "1", "id": "99"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Invalid upscale request"
+    mock_service.start_upload_upscale_job.assert_awaited_once()
+
+
+def test_upload_upscale_http_exception_and_500_mapping(client, mock_service):
+    from fastapi import HTTPException
+
+    mock_service.start_upload_upscale_job.side_effect = HTTPException(
+        status_code=404, detail="Source asset 99 not found"
+    )
+    res_404 = client.post(
+        "/api/images/upload-upscale",
+        data={"workspaceId": "1", "id": "99"},
+    )
+    assert res_404.status_code == 404
+    assert res_404.json()["detail"] == "Source asset 99 not found"
+
+    mock_service.start_upload_upscale_job.side_effect = RuntimeError(
+        "Unexpected upscale failure"
+    )
+    res_500 = client.post(
+        "/api/images/upload-upscale",
+        data={"workspaceId": "1", "id": "99"},
+    )
+    assert res_500.status_code == 500
+    assert "Unexpected upscale failure" in res_500.json()["detail"]

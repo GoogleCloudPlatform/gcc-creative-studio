@@ -14,6 +14,7 @@
 """Tests for Imagen Service."""
 
 
+import datetime
 import io
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -28,6 +29,7 @@ from src.common.schema.media_item_model import (
     MediaItemModel,
     MimeTypeEnum,
 )
+from src.galleries.revision_lineage import RevisionLineage
 from src.images.dto.create_imagen_dto import CreateImagenDto
 from src.images.dto.upscale_imagen_dto import UpscaleImagenDto
 from src.images.dto.vto_dto import VtoDto, VtoInputLink, VtoSourceMediaItemLink
@@ -38,7 +40,9 @@ from src.images.imagen_service import (
     _process_vto_in_background,
     gemini_generate_image,
 )
+from src.source_assets.schema.source_asset_model import AssetScopeEnum
 from src.users.user_model import UserModel
+from src.workspaces.generation_workspace import GenerationContext
 
 
 @pytest.fixture(name="mock_media_repo")
@@ -141,7 +145,6 @@ def _start_imagen_job(imagen_service, job, user, executor, folder_id):
         user=user,
         executor=executor,
         workspace_id=1,
-        gcs_uri="gs://input/original.png",
         mime_type="image/png",
         file_bytes=b"fake_bytes",
         folder_id=folder_id,
@@ -150,6 +153,39 @@ def _start_imagen_job(imagen_service, job, user, executor, folder_id):
 
 class TestImagenServiceMethods:
     """Tests for ImagenService wrapper methods."""
+
+    @pytest.fixture(autouse=True)
+    def _mock_generation_workspace(self):
+        personal_ws = MagicMock(id=1, scope="personal")
+        with (
+            patch(
+                "src.workspaces.generation_workspace.WorkspaceRepository"
+            ) as repo_cls,
+            patch(
+                "src.workspaces.generation_workspace.WorkspaceAuth"
+            ) as auth_cls,
+            patch(
+                "src.workspaces.generation_workspace.resolve_output_folder_id",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value=None),
+            ) as ensure_refs,
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(None, None, 1, None)
+                ),
+            ),
+        ):
+            repo_cls.return_value.ensure_personal_workspace = AsyncMock(
+                return_value=personal_ws
+            )
+            auth_cls.return_value.authorize = AsyncMock(
+                return_value=personal_ws
+            )
+            yield repo_cls, auth_cls, ensure_refs
 
     @pytest.mark.anyio
     async def test_start_upload_upscale_job_success(
@@ -182,7 +218,6 @@ class TestImagenServiceMethods:
             user=sample_user,
             executor=mock_executor,
             workspace_id=1,
-            gcs_uri="gs://input/original.png",
             mime_type="image/png",
             file_bytes=b"fake_bytes",  # pass bytes to bypass validation GCS check
         )
@@ -195,7 +230,7 @@ class TestImagenServiceMethods:
     @pytest.mark.anyio
     async def test_upscale_image_gemini_success(self, imagen_service):
         request_dto = UpscaleImagenDto(
-            user_image="gs://bucket/input.png",
+            user_image="gs://test-bucket/input.png",
             upscale_factor="x4",
             generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
         )
@@ -209,13 +244,13 @@ class TestImagenServiceMethods:
             ),
         ):
             mock_gen_img = MagicMock()
-            mock_gen_img.image.gcs_uri = "gs://bucket/upscaled.png"
+            mock_gen_img.image.gcs_uri = "gs://test-bucket/upscaled.png"
             mock_gemini_gen.return_value = (mock_gen_img, None)
 
             result = await imagen_service.upscale_image(request_dto)
 
             assert result is not None
-            assert result.image.gcs_uri == "gs://bucket/upscaled.png"
+            assert result.image.gcs_uri == "gs://test-bucket/upscaled.png"
             # Verify prompt contains default preservation
             called_prompt = mock_gemini_gen.call_args.kwargs["prompt"]
             assert "Faithfully preserve the exact composition" in called_prompt
@@ -225,7 +260,7 @@ class TestImagenServiceMethods:
         self, imagen_service
     ):
         request_dto = UpscaleImagenDto(
-            user_image="gs://bucket/input.png",
+            user_image="gs://test-bucket/input.png",
             upscale_factor="x2",
             enhance_input_image=True,
             image_preservation_factor=0.9,
@@ -241,7 +276,7 @@ class TestImagenServiceMethods:
             ),
         ):
             mock_gen_img = MagicMock()
-            mock_gen_img.image.gcs_uri = "gs://bucket/upscaled.png"
+            mock_gen_img.image.gcs_uri = "gs://test-bucket/upscaled.png"
             mock_gemini_gen.return_value = (mock_gen_img, None)
 
             result = await imagen_service.upscale_image(request_dto)
@@ -258,7 +293,7 @@ class TestImagenServiceMethods:
     ):
         # Test balanced preservation
         request_dto_balanced = UpscaleImagenDto(
-            user_image="gs://bucket/input.png",
+            user_image="gs://test-bucket/input.png",
             upscale_factor="x2",
             image_preservation_factor=0.5,
             generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
@@ -272,7 +307,7 @@ class TestImagenServiceMethods:
             ),
         ):
             mock_gen_img = MagicMock()
-            mock_gen_img.image.gcs_uri = "gs://bucket/upscaled.png"
+            mock_gen_img.image.gcs_uri = "gs://test-bucket/upscaled.png"
             mock_gemini_gen.return_value = (mock_gen_img, None)
 
             await imagen_service.upscale_image(request_dto_balanced)
@@ -282,7 +317,7 @@ class TestImagenServiceMethods:
 
         # Test creative preservation
         request_dto_creative = UpscaleImagenDto(
-            user_image="gs://bucket/input.png",
+            user_image="gs://test-bucket/input.png",
             upscale_factor="x2",
             image_preservation_factor=0.2,
             generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
@@ -296,7 +331,7 @@ class TestImagenServiceMethods:
             ),
         ):
             mock_gen_img = MagicMock()
-            mock_gen_img.image.gcs_uri = "gs://bucket/upscaled.png"
+            mock_gen_img.image.gcs_uri = "gs://test-bucket/upscaled.png"
             mock_gemini_gen.return_value = (mock_gen_img, None)
 
             await imagen_service.upscale_image(request_dto_creative)
@@ -328,7 +363,7 @@ class TestImagenServiceMethods:
         )
 
         request_dto = UpscaleImagenDto(
-            user_image="gs://bucket/input.png",
+            user_image="gs://test-bucket/input.png",
             upscale_factor="x4",
             generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
         )
@@ -342,7 +377,7 @@ class TestImagenServiceMethods:
             ),
         ):
             mock_gen = MagicMock()
-            mock_gen.image.gcs_uri = "gs://bucket/gemini_images/raw.png"
+            mock_gen.image.gcs_uri = "gs://test-bucket/gemini_images/raw.png"
             mock_gemini_gen.return_value = (mock_gen, None)
 
             result = await imagen_service.upscale_image(request_dto)
@@ -393,7 +428,7 @@ class TestImagenServiceMethods:
             ),
         ):
             mock_gen = MagicMock()
-            mock_gen.image.gcs_uri = "gs://bucket/gemini_images/raw.png"
+            mock_gen.image.gcs_uri = "gs://test-bucket/gemini_images/raw.png"
             mock_gemini_gen.return_value = (mock_gen, None)
 
             result = await imagen_service.upscale_image(request_dto)
@@ -404,7 +439,7 @@ class TestImagenServiceMethods:
     @pytest.mark.anyio
     async def test_upscale_image_gemini_failure(self, imagen_service):
         request_dto = UpscaleImagenDto(
-            user_image="gs://bucket/input.png",
+            user_image="gs://test-bucket/input.png",
             upscale_factor="x2",
             generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
         )
@@ -424,6 +459,37 @@ class TestImagenServiceMethods:
                 match="Image upscaling generation failed or returned no data",
             ):
                 await imagen_service.upscale_image(request_dto)
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        "bad_user_image",
+        [
+            "gs://other-bucket/secret.png",
+            "gs://test-bucket-evil/secret.png",
+            " gs://other-bucket/secret.png",
+            "GS://other-bucket/secret.png",
+            "gs://test-bucket/",
+            "gs://test-bucket",
+            "not-valid-base64!!!",
+        ],
+    )
+    async def test_upscale_image_rejects_disallowed_or_malformed_user_image(
+        self, imagen_service, bad_user_image
+    ):
+        request_dto = UpscaleImagenDto(
+            user_image=bad_user_image,
+            upscale_factor="x2",
+            generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        )
+
+        with patch(
+            "src.images.imagen_service.gemini_generate_image"
+        ) as mock_gemini_gen:
+            with pytest.raises(ValueError):
+                await imagen_service.upscale_image(request_dto)
+
+        imagen_service.gcs_service.download_bytes_from_gcs.assert_not_called()
+        mock_gemini_gen.assert_not_called()
 
     @pytest.mark.anyio
     async def test_start_image_generation_job_success(
@@ -499,7 +565,6 @@ class TestImagenServiceMethods:
                     source_asset_id=101,
                     upscale_factor="x4",
                     mime_type="image/png",
-                    gcs_uri="",
                 )
 
             assert exc_info.value.status_code == 400
@@ -543,7 +608,6 @@ class TestImagenServiceMethods:
             media_item_id_existing=111,
             upscale_factor="x4",
             mime_type="image/png",
-            gcs_uri="",
         )
 
         assert response is not None
@@ -605,7 +669,7 @@ class TestImagenServiceMethods:
         mock_executor = MagicMock()
 
         with patch(
-            "src.images.imagen_service.resolve_output_folder_id",
+            "src.workspaces.generation_workspace.resolve_output_folder_id",
             AsyncMock(return_value=RESOLVED_FOLDER_ID),
         ) as resolver:
             response = await _start_imagen_job(
@@ -633,7 +697,7 @@ class TestImagenServiceMethods:
 
         with (
             patch(
-                "src.images.imagen_service.resolve_output_folder_id",
+                "src.workspaces.generation_workspace.resolve_output_folder_id",
                 AsyncMock(
                     side_effect=HTTPException(
                         status_code=422, detail="Folder not found"
@@ -649,6 +713,78 @@ class TestImagenServiceMethods:
         assert exc_info.value.status_code == 422
         mock_media_repo.create.assert_not_called()
         mock_executor.submit.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_shared_workspace_routes_to_personal_and_guards_refs(
+        self,
+        _mock_generation_workspace,
+        imagen_service,
+        mock_media_repo,
+        sample_user,
+    ):
+        repo_cls, auth_cls, ensure_refs = _mock_generation_workspace
+        shared_ws = MagicMock(id=30, scope="private")
+        personal_ws = MagicMock(id=10, scope="personal")
+        auth_cls.return_value.authorize.return_value = shared_ws
+        repo_cls.return_value.ensure_personal_workspace.return_value = (
+            personal_ws
+        )
+        mock_media_repo.create.side_effect = _assign_placeholder_id
+        mock_executor = MagicMock()
+
+        response = await imagen_service.start_image_generation_job(
+            request_dto=CreateImagenDto(
+                workspace_id=30,
+                prompt="Brand shot",
+                source_asset_ids=[5],
+                reference_video={"id": 88, "type": "media_item", "index": 0},
+            ),
+            user=sample_user,
+            executor=mock_executor,
+        )
+
+        ensure_refs.assert_awaited_once_with(
+            mock_media_repo.db,
+            sample_user,
+            media_item_ids=[88],
+            source_asset_ids=[5],
+        )
+        assert response.workspace_id == 10
+        submitted_dto = mock_executor.submit.call_args.kwargs["request_dto"]
+        assert submitted_dto.workspace_id == 10
+        assert submitted_dto.context_workspace_id == 30
+
+        vto_response = await imagen_service.start_vto_generation_job(
+            request_dto=VtoDto(
+                workspace_id=30,
+                context_workspace_id=30,
+                person_image={"source_asset_id": 11},
+                top_image={
+                    "source_media_item": {"media_item_id": 12, "media_index": 0}
+                },
+            ),
+            user=sample_user,
+            executor=mock_executor,
+        )
+        assert vto_response.workspace_id == 10
+        vto_worker_dto = mock_executor.submit.call_args.kwargs["request_dto"]
+        assert vto_worker_dto.workspace_id == 10
+        assert vto_worker_dto.context_workspace_id == 30
+
+        ensure_refs.side_effect = HTTPException(status_code=403, detail="Nope")
+        mock_media_repo.create.reset_mock()
+        with pytest.raises(HTTPException) as exc_info:
+            await imagen_service.start_vto_generation_job(
+                request_dto=VtoDto(
+                    workspace_id=30,
+                    person_image={"source_asset_id": 999},
+                    top_image={"source_asset_id": 998},
+                ),
+                user=sample_user,
+                executor=mock_executor,
+            )
+        assert exc_info.value.status_code == 403
+        mock_media_repo.create.assert_not_called()
 
     @pytest.mark.anyio
     async def test_get_media_item_with_presigned_urls_success(
@@ -964,7 +1100,7 @@ def test_process_image_in_background_sync_gemini_image_to_image(
 
             # Mock source media item fetch
             source_item = MediaItemModel(
-                workspace_id=99,
+                workspace_id=1,
                 user_email="admin@test.com",
                 model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
                 prompt="Source",
@@ -1048,6 +1184,130 @@ def test_gemini_generate_image_auto_aspect_ratio(mock_gcs_service):
     assert config.image_config.aspect_ratio is None
 
 
+def test_gemini_generate_image_skips_thought_images_for_high_res(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    thought_img_part = types.Part(
+        thought=True,
+        inline_data=types.Blob(data=b"draft-1k-bytes", mime_type="image/png"),
+    )
+    thought_text_part = types.Part(thought=True, text="Drafting layout")
+    final_img_part = types.Part(
+        thought=False,
+        inline_data=types.Blob(data=b"final-4k-bytes", mime_type="image/png"),
+    )
+    response = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(
+                    role="model",
+                    parts=[thought_img_part, thought_text_part, final_img_part],
+                )
+            )
+        ]
+    )
+    mock_client.models.generate_content.return_value = response
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/final-4k.png"
+
+    image_obj, _ = gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt="High resolution studio product photo",
+        model=GenerationModelEnum.GEMINI_3_PRO_IMAGE,
+        bucket_name="bucket",
+        resolution="4K",
+    )
+
+    assert image_obj is not None
+    assert image_obj.image.gcs_uri == "gs://bucket/final-4k.png"
+    mock_gcs_service.store_to_gcs.assert_called_once()
+    assert (
+        mock_gcs_service.store_to_gcs.call_args.kwargs["contents"]
+        == b"final-4k-bytes"
+    )
+    config = mock_client.models.generate_content.call_args.kwargs["config"]
+    assert config.image_config.image_size == "4K"
+
+
+def test_gemini_generate_image_returns_none_when_only_thought_images(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    thought_img_part = types.Part(
+        thought=True,
+        inline_data=types.Blob(data=b"draft-1k-bytes", mime_type="image/png"),
+    )
+    response = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(role="model", parts=[thought_img_part])
+            )
+        ]
+    )
+    mock_client.models.generate_content.return_value = response
+
+    image_obj, grounding = gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt="Only thought draft",
+        model=GenerationModelEnum.GEMINI_3_PRO_IMAGE,
+        bucket_name="bucket",
+        resolution="2K",
+    )
+
+    assert image_obj is None
+    assert grounding is None
+    mock_gcs_service.store_to_gcs.assert_not_called()
+
+
+def test_gemini_generate_image_prefers_last_non_thought_image(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    first_part = types.Part(
+        inline_data=types.Blob(data=b"first-bytes", mime_type="image/png"),
+    )
+    final_part = types.Part(
+        inline_data=types.Blob(data=b"final-2k-bytes", mime_type="image/jpeg"),
+    )
+    response = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(
+                    role="model", parts=[first_part, final_part]
+                )
+            )
+        ]
+    )
+    mock_client.models.generate_content.return_value = response
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/final-2k.jpg"
+
+    image_obj, _ = gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt="Multi-part response",
+        model=GenerationModelEnum.GEMINI_3_PRO_IMAGE,
+        bucket_name="bucket",
+        resolution="2K",
+    )
+
+    assert image_obj is not None
+    assert image_obj.image.gcs_uri == "gs://bucket/final-2k.jpg"
+    assert image_obj.image.mime_type == "image/jpeg"
+    mock_gcs_service.store_to_gcs.assert_called_once()
+    assert (
+        mock_gcs_service.store_to_gcs.call_args.kwargs["contents"]
+        == b"final-2k-bytes"
+    )
+
+
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
@@ -1103,10 +1363,14 @@ def test_process_vto_in_background_sync(
         # Setup source asset mock returns for get_by_id
         person_asset = MagicMock()
         person_asset.id = 101
+        person_asset.workspace_id = 1
+        person_asset.deleted_at = None
         person_asset.gcs_uri = "gs://bucket/person.png"
 
         top_asset = MagicMock()
         top_asset.id = 102
+        top_asset.workspace_id = 1
+        top_asset.deleted_at = None
         top_asset.gcs_uri = "gs://bucket/garment.png"
 
         def get_by_id_side_effect(asset_id):
@@ -1192,6 +1456,9 @@ def test_process_upload_upscale_in_background_sync(
         # Mock existing asset return for Case 2
         existing_asset = MagicMock()
         existing_asset.id = 301
+        existing_asset.workspace_id = 1
+        existing_asset.deleted_at = None
+        existing_asset.scope = "private"
         existing_asset.gcs_uri = "gs://bucket/original.png"
         mock_sa_repo.get_by_id.return_value = existing_asset
 
@@ -1267,6 +1534,9 @@ def test_process_upload_upscale_in_background_metadata_uses_configured_model(
 
         existing_asset = MagicMock()
         existing_asset.id = 301
+        existing_asset.workspace_id = 1
+        existing_asset.deleted_at = None
+        existing_asset.scope = "private"
         existing_asset.gcs_uri = "gs://bucket/original.png"
         existing_asset.titles = None
         existing_asset.descriptions = None
@@ -1431,6 +1701,8 @@ def test_process_vto_in_background_sync_media_item(
         # Setup media item return for person_image
         parent_item = MagicMock()
         parent_item.id = 111
+        parent_item.workspace_id = 1
+        parent_item.deleted_at = None
         parent_item.gcs_uris = ["gs://bucket/person_gen.png"]
 
         # Make get_by_id return parent_item if id matches 111
@@ -1444,6 +1716,8 @@ def test_process_vto_in_background_sync_media_item(
         # Setup source asset return for top clothing
         top_asset = MagicMock()
         top_asset.id = 102
+        top_asset.workspace_id = 1
+        top_asset.deleted_at = None
         top_asset.gcs_uri = "gs://bucket/garment.png"
         mock_sa_repo.get_by_id.return_value = top_asset
 
@@ -1527,6 +1801,8 @@ def test_process_image_in_background_sync_edit_image(
         # Setup source asset return for the input
         asset = MagicMock()
         asset.id = 101
+        asset.workspace_id = 1
+        asset.deleted_at = None
         asset.gcs_uri = "gs://bucket/input.png"
         asset.mime_type = "image/png"
         mock_sa_repo.get_by_id.return_value = asset
@@ -2570,3 +2846,1830 @@ def test_process_image_in_background_sync_video_ref_media_item_youtube_resolved(
                 reference_parts[0].file_data.file_uri
                 == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
             )
+
+
+@patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
+@patch("src.images.imagen_service.WorkerDatabase")
+@patch("src.multimodal.gemini_service.GeminiModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.init")
+def test_process_image_in_background_applies_brand_guidelines_without_enhance_prompt(
+    mock_genai_init,
+    mock_gemini_model_init,
+    mock_worker_db_class,
+    mock_thumb_is,
+    imagen_service,
+    mock_media_repo,
+    sample_user,
+):
+    import asyncio
+    from src.workspaces.generation_workspace import GenerationContext
+
+    mock_thumb_is.return_value = "gs://bucket/thumb_0.png"
+    job_dto = CreateImagenDto(
+        workspace_id=20,
+        prompt="A modern desk lamp",
+        use_brand_guidelines=True,
+        enhance_prompt=False,
+        metadata_generation_model=None,
+    )
+    mock_media_repo.create.side_effect = _assign_placeholder_id
+    mock_executor = MagicMock()
+    ctx_mock = AsyncMock(return_value=GenerationContext(10, 20, None))
+    lin_mock = AsyncMock(return_value=RevisionLineage(None, None, 1, None))
+    with patch.multiple(
+        "src.images.imagen_service",
+        ensure_can_reference_inputs=AsyncMock(),
+        resolve_generation_context=ctx_mock,
+        resolve_revision_lineage=lin_mock,
+    ):
+        asyncio.run(
+            imagen_service.start_image_generation_job(
+                request_dto=job_dto, user=sample_user, executor=mock_executor
+            )
+        )
+    placeholder = mock_media_repo.create.call_args.args[0]
+    assert placeholder.original_prompt == "A modern desk lamp"
+    assert placeholder.prompt is None
+    dto = mock_executor.submit.call_args.kwargs["request_dto"]
+
+    mock_db_context = AsyncMock()
+    mock_worker_db_class.return_value.__aenter__.return_value = MagicMock(
+        return_value=mock_db_context
+    )
+    mock_genai_init.return_value = MagicMock()
+    mock_gemini_model_init.return_value = MagicMock()
+
+    mock_guideline = MagicMock(
+        visual_style_summary="Warm cinematic editorial lighting",
+        tone_of_voice_summary="Confident minimalist",
+    )
+    mock_brand_repo = AsyncMock()
+    mock_brand_repo.query.return_value = MagicMock(data=[mock_guideline])
+
+    with (
+        patch("src.images.imagen_service.MediaRepository") as mock_media_cls,
+        patch("src.images.imagen_service.SourceAssetRepository"),
+        patch("src.images.imagen_service.UserRepository"),
+        patch(
+            "src.brand_guidelines.repository.brand_guideline_repository.BrandGuidelineRepository",
+            return_value=mock_brand_repo,
+        ),
+        patch("src.images.imagen_service.GcsService") as mock_gcs_cls,
+        patch("src.images.imagen_service.IamSignerCredentials"),
+        patch(
+            "src.images.imagen_service.gemini_generate_image"
+        ) as mock_gemini_gen,
+        patch(
+            "src.multimodal.gemini_service.GeminiService.generate_structured_prompt"
+        ) as mock_structured,
+    ):
+        mock_media_repo = AsyncMock()
+        mock_media_cls.return_value = mock_media_repo
+
+        mock_gcs = MagicMock()
+        mock_gcs.bucket_name = "test-bucket"
+        mock_gcs_cls.return_value = mock_gcs
+
+        mock_result = MagicMock()
+        mock_result.image.gcs_uri = "gs://bucket/output_0.png"
+        mock_result.image.mime_type = MimeTypeEnum.IMAGE_PNG
+        mock_gemini_gen.return_value = (mock_result, None)
+
+        _process_image_in_background(
+            media_item_id=126,
+            request_dto=dto,
+            current_user=sample_user,
+        )
+
+    assert mock_worker_db_class.called
+    mock_structured.assert_not_called()
+    mock_brand_repo.query.assert_awaited_once()
+    assert mock_brand_repo.query.call_args.kwargs["workspace_id"] == 20
+    assert mock_brand_repo.query.call_args.args[0].workspace_id == 20
+
+    assert "original_prompt" not in mock_media_repo.update.call_args.args[1]
+    gen_prompt = mock_gemini_gen.call_args.kwargs["prompt"]
+    saved_prompt = mock_media_repo.update.call_args.args[1]["prompt"]
+    for actual in (gen_prompt, saved_prompt):
+        assert actual.startswith(
+            "Follow these brand guidelines when generating:"
+        )
+        assert "Warm cinematic editorial lighting" in actual
+        assert "Confident minimalist" in actual
+        assert actual.endswith("\n---\n\nA modern desk lamp")
+
+
+def test_process_image_in_background_skips_brand_guidelines_for_gemini_i2i(
+    sample_user,
+):
+    dto = CreateImagenDto(
+        workspace_id=10,
+        prompt="Edit shirt",
+        use_brand_guidelines=True,
+        enhance_prompt=False,
+        metadata_generation_model=None,
+        source_asset_ids=[1],
+    )
+    db_cls = MagicMock()
+    db_cls.return_value.__aenter__.return_value = MagicMock(
+        return_value=AsyncMock()
+    )
+    brand_repo, media_repo = AsyncMock(), AsyncMock()
+    sa_item = MagicMock(
+        workspace_id=10,
+        deleted_at=None,
+        asset_type=None,
+        external_url=None,
+        gcs_uri="gs://b/s.png",
+        mime_type=MimeTypeEnum.IMAGE_PNG,
+    )
+    res = MagicMock()
+    res.image.gcs_uri = "gs://b/o.png"
+    res.image.mime_type = MimeTypeEnum.IMAGE_PNG
+    gen = MagicMock(return_value=(res, None))
+    bg_path = "src.brand_guidelines.repository.brand_guideline_repository.BrandGuidelineRepository"
+    with (
+        patch.multiple(
+            "src.images.imagen_service",
+            WorkerDatabase=db_cls,
+            GenAIModelSetup=MagicMock(),
+            MediaRepository=MagicMock(return_value=media_repo),
+            SourceAssetRepository=MagicMock(
+                return_value=AsyncMock(
+                    get_by_id=AsyncMock(return_value=sa_item)
+                )
+            ),
+            UserRepository=MagicMock(),
+            GcsService=MagicMock(return_value=MagicMock(bucket_name="b")),
+            IamSignerCredentials=MagicMock(),
+            generate_image_thumbnail_from_gcs=MagicMock(
+                return_value="gs://b/t.png"
+            ),
+            gemini_generate_image=gen,
+        ),
+        patch("src.multimodal.gemini_service.GeminiModelSetup.init"),
+        patch(bg_path, return_value=brand_repo),
+    ):
+        _process_image_in_background(
+            media_item_id=127, request_dto=dto, current_user=sample_user
+        )
+    assert db_cls.called
+    brand_repo.query.assert_not_called()
+    assert gen.call_args.kwargs["prompt"] == "Edit shirt"
+    assert media_repo.update.call_args.args[1]["prompt"] == "Edit shirt"
+
+
+class TestImagenServiceRevisionLineage:
+    """Behavioral tests for revision lineage wiring across image generation jobs."""
+
+    @staticmethod
+    def _build_placeholder(
+        item_id: int, workspace_id: int = 10
+    ) -> MediaItemModel:
+        return MediaItemModel(
+            id=item_id,
+            workspace_id=workspace_id,
+            user_id=1,
+            user_email="test@example.com",
+            mime_type=MimeTypeEnum.IMAGE_PNG,
+            model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
+            aspect_ratio="1:1",
+            gcs_uris=[],
+            original_gcs_uris=[],
+        )
+
+    @pytest.mark.anyio
+    async def test_generate_image_persists_revision_lineage_and_inherited_folder(
+        self, imagen_service, mock_media_repo, sample_user
+    ):
+        from src.workspaces.generation_workspace import GenerationContext
+
+        captured_models: list[MediaItemModel] = []
+
+        async def _create(item: MediaItemModel) -> MediaItemModel:
+            captured_models.append(item)
+            item.id = 502
+            return item
+
+        mock_media_repo.create.side_effect = _create
+        mock_executor = MagicMock()
+        dto = CreateImagenDto(
+            workspace_id=30,
+            prompt="Refine lighting",
+            generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
+            parent_media_item_id=500,
+        )
+
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value=None),
+            ) as ensure_refs,
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 30, 88)),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(
+                        revision_root_id=400,
+                        revision_parent_id=500,
+                        revision_number=3,
+                        inherited_folder_id=77,
+                    )
+                ),
+            ) as mock_lineage,
+        ):
+            res = await imagen_service.start_image_generation_job(
+                request_dto=dto,
+                user=sample_user,
+                executor=mock_executor,
+            )
+
+        assert res.id == 502
+        assert ensure_refs.await_args.kwargs["media_item_ids"] == [500]
+        assert mock_lineage.await_args.kwargs["explicit_parent_id"] == 500
+        saved = captured_models[0]
+        assert saved.workspace_id == 10
+        assert saved.folder_id == 77
+        assert saved.revision_root_id == 400
+        assert saved.revision_parent_id == 500
+        assert saved.revision_number == 3
+
+    @pytest.mark.anyio
+    async def test_upload_upscale_falls_back_to_existing_media_id_for_lineage(
+        self, imagen_service, mock_media_repo, sample_user
+    ):
+        from src.workspaces.generation_workspace import GenerationContext
+
+        captured_models: list[MediaItemModel] = []
+        existing = MagicMock(id=210, gcs_uris=["gs://bucket/src.png"])
+        mock_media_repo.get_by_id.return_value = existing
+
+        async def _create(item: MediaItemModel) -> MediaItemModel:
+            captured_models.append(item)
+            item.id = 211
+            return item
+
+        mock_media_repo.create.side_effect = _create
+        mock_executor = MagicMock()
+
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value=None),
+            ) as ensure_refs,
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(
+                        revision_root_id=200,
+                        revision_parent_id=210,
+                        revision_number=2,
+                        inherited_folder_id=19,
+                    )
+                ),
+            ) as mock_lineage,
+        ):
+            res = await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=mock_executor,
+                workspace_id=10,
+                mime_type="image/png",
+                file_bytes=b"fake_bytes",
+                media_item_id_existing=210,
+            )
+
+        assert res.id == 211
+        assert ensure_refs.await_args.kwargs["media_item_ids"] == [210]
+        assert mock_lineage.await_args.kwargs["explicit_parent_id"] == 210
+        assert captured_models[0].revision_root_id == 200
+        assert captured_models[0].revision_number == 2
+        assert captured_models[0].folder_id == 19
+
+    @pytest.mark.anyio
+    async def test_vto_persists_lineage_from_person_media_item(
+        self, imagen_service, mock_media_repo, sample_user
+    ):
+        from src.workspaces.generation_workspace import GenerationContext
+
+        captured_models: list[MediaItemModel] = []
+
+        async def _create(item: MediaItemModel) -> MediaItemModel:
+            captured_models.append(item)
+            item.id = 602
+            return item
+
+        mock_media_repo.create.side_effect = _create
+        mock_executor = MagicMock()
+        dto = VtoDto(
+            workspace_id=10,
+            person_image=VtoInputLink(
+                source_media_item=VtoSourceMediaItemLink(
+                    media_item_id=600, media_index=0
+                )
+            ),
+            top_image=VtoInputLink(source_asset_id=102),
+            parent_media_item_id=601,
+        )
+
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value=None),
+            ) as ensure_refs,
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, 5)),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(
+                        revision_root_id=600,
+                        revision_parent_id=601,
+                        revision_number=2,
+                        inherited_folder_id=5,
+                    )
+                ),
+            ) as mock_lineage,
+        ):
+            res = await imagen_service.start_vto_generation_job(
+                request_dto=dto,
+                user=sample_user,
+                executor=mock_executor,
+            )
+
+        assert res.id == 602
+        assert sorted(ensure_refs.await_args.kwargs["media_item_ids"]) == [
+            600,
+            601,
+        ]
+        assert mock_lineage.await_args.kwargs["explicit_parent_id"] == 601
+        assert (
+            mock_lineage.await_args.kwargs["source_media_items"][
+                0
+            ].media_item_id
+            == 600
+        )
+        assert captured_models[0].revision_root_id == 600
+        assert captured_models[0].revision_number == 2
+
+    @pytest.mark.anyio
+    async def test_upload_upscale_validates_gcs_pixels_before_locking_lineage(
+        self, imagen_service, mock_media_repo, mock_gcs_service, sample_user
+    ):
+        from src.workspaces.generation_workspace import GenerationContext
+
+        buf = io.BytesIO()
+        PILImage.new("RGB", (4000, 4000)).save(buf, format="PNG")
+        mock_gcs_service.download_bytes_from_gcs.return_value = buf.getvalue()
+        mock_media_repo.get_by_id.return_value = MagicMock(
+            id=210, gcs_uris=["gs://bucket/huge.png"]
+        )
+        mock_executor = MagicMock()
+
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(),
+            ) as mock_lineage,
+        ):
+            with pytest.raises(HTTPException) as exc:
+                await imagen_service.start_upload_upscale_job(
+                    user=sample_user,
+                    executor=mock_executor,
+                    workspace_id=10,
+                    mime_type="image/png",
+                    media_item_id_existing=210,
+                    upscale_factor="x4",
+                )
+
+        assert exc.value.status_code == 400
+        mock_gcs_service.download_bytes_from_gcs.assert_called_once_with(
+            "gs://bucket/huge.png"
+        )
+        mock_lineage.assert_not_awaited()
+
+    @pytest.mark.anyio
+    async def test_authorize_and_prepare_generation_target_resolves_lineage(
+        self, imagen_service, mock_media_repo, sample_user
+    ):
+        from src.common.schema.media_item_model import SourceMediaItemLink
+        from src.galleries.revision_lineage import RevisionLineage
+        from src.workspaces.generation_workspace import GenerationContext
+
+        links = [
+            SourceMediaItemLink(
+                media_item_id=501, media_index=0, role=AssetRoleEnum.INPUT
+            )
+        ]
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value=None),
+            ) as mock_refs,
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, 8)),
+            ) as mock_ctx,
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(
+                        revision_root_id=500,
+                        revision_parent_id=501,
+                        revision_number=2,
+                        inherited_folder_id=4,
+                    )
+                ),
+            ) as mock_lin,
+        ):
+            auth_ctx = await imagen_service._authorize_generation_target(
+                user=sample_user,
+                workspace_id=10,
+                folder_id=None,
+                media_ids=[501],
+                asset_ids=[12],
+            )
+            ctx, lin, eff_folder = (
+                await imagen_service._prepare_generation_target(
+                    user=sample_user,
+                    workspace_id=10,
+                    folder_id=None,
+                    media_ids=[501],
+                    asset_ids=[12],
+                    explicit_parent_id=501,
+                    source_media_items=links,
+                )
+            )
+
+        assert auth_ctx == ctx == GenerationContext(10, 10, 8)
+        assert lin.revision_root_id == 500
+        assert eff_folder == 4
+        assert mock_refs.await_count == 2
+        assert mock_ctx.await_count == 2
+        mock_lin.assert_awaited_once()
+
+
+class TestImagenWorkersRejectUnauthorizedReferences:
+    """Background image, VTO, and upscale workers must reject cross-tenant or deleted refs."""
+
+    @staticmethod
+    def _mock_db():
+        db_cls = MagicMock()
+        db_cls.return_value.__aenter__.return_value = MagicMock(
+            return_value=AsyncMock()
+        )
+        return db_cls
+
+    def test_image_worker_rejects_cross_workspace_source_media_item(
+        self, sample_user
+    ):
+        from src.common.schema.media_item_model import SourceMediaItemLink
+
+        dto = CreateImagenDto(
+            workspace_id=10,
+            prompt="Use private image",
+            metadata_generation_model=None,
+            source_media_items=[
+                SourceMediaItemLink(
+                    media_item_id=888, media_index=0, role=AssetRoleEnum.INPUT
+                )
+            ],
+        )
+        foreign_item = MediaItemModel(
+            id=888,
+            workspace_id=99,
+            user_email="victim@example.com",
+            model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
+            mime_type=MimeTypeEnum.IMAGE_PNG,
+            aspect_ratio=AspectRatioEnum.RATIO_1_1,
+            gcs_uris=["gs://b/secret.png"],
+        )
+        media_repo = AsyncMock()
+        media_repo.get_by_id = AsyncMock(return_value=foreign_item)
+        gen = MagicMock()
+        with (
+            patch.multiple(
+                "src.images.imagen_service",
+                WorkerDatabase=self._mock_db(),
+                GenAIModelSetup=MagicMock(),
+                MediaRepository=MagicMock(return_value=media_repo),
+                SourceAssetRepository=MagicMock(return_value=AsyncMock()),
+                UserRepository=MagicMock(),
+                GcsService=MagicMock(),
+                IamSignerCredentials=MagicMock(),
+                gemini_generate_image=gen,
+            ),
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(side_effect=HTTPException(403, detail="Denied")),
+            ),
+        ):
+            _process_image_in_background(
+                media_item_id=1201, request_dto=dto, current_user=sample_user
+            )
+
+        gen.assert_not_called()
+        update_payload = media_repo.update.call_args.args[1]
+        assert update_payload["status"] == JobStatusEnum.FAILED
+        assert "source_media_items" not in update_payload
+
+    def test_image_worker_rejects_cross_workspace_source_asset(
+        self, sample_user
+    ):
+        dto = CreateImagenDto(
+            workspace_id=10,
+            prompt="Use private asset",
+            metadata_generation_model=None,
+            source_asset_ids=[777],
+        )
+        foreign_asset = MagicMock(
+            id=777,
+            workspace_id=99,
+            scope="private",
+            deleted_at=None,
+            asset_type=None,
+            external_url=None,
+            gcs_uri="gs://b/secret.png",
+            mime_type=MimeTypeEnum.IMAGE_PNG,
+        )
+        media_repo = AsyncMock()
+        sa_repo = AsyncMock(get_by_id=AsyncMock(return_value=foreign_asset))
+        gen = MagicMock()
+        with (
+            patch.multiple(
+                "src.images.imagen_service",
+                WorkerDatabase=self._mock_db(),
+                GenAIModelSetup=MagicMock(),
+                MediaRepository=MagicMock(return_value=media_repo),
+                SourceAssetRepository=MagicMock(return_value=sa_repo),
+                UserRepository=MagicMock(),
+                GcsService=MagicMock(),
+                IamSignerCredentials=MagicMock(),
+                gemini_generate_image=gen,
+            ),
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(side_effect=HTTPException(403, detail="Denied")),
+            ),
+        ):
+            _process_image_in_background(
+                media_item_id=1202, request_dto=dto, current_user=sample_user
+            )
+
+        gen.assert_not_called()
+        assert media_repo.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+    def test_vto_worker_rejects_cross_workspace_inputs(self, sample_user):
+        dto = VtoDto(
+            workspace_id=10,
+            person_image=VtoInputLink(
+                source_media_item=VtoSourceMediaItemLink(
+                    media_item_id=888, media_index=0
+                )
+            ),
+            top_image=VtoInputLink(source_asset_id=777),
+        )
+        foreign_item = MediaItemModel(
+            id=888,
+            workspace_id=99,
+            user_email="victim@example.com",
+            model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
+            mime_type=MimeTypeEnum.IMAGE_PNG,
+            aspect_ratio=AspectRatioEnum.RATIO_1_1,
+            gcs_uris=["gs://b/secret_person.png"],
+        )
+        media_repo = AsyncMock()
+        media_repo.get_by_id = AsyncMock(return_value=foreign_item)
+        gcs = MagicMock()
+        client = MagicMock()
+        with (
+            patch.multiple(
+                "src.images.imagen_service",
+                WorkerDatabase=self._mock_db(),
+                GenAIModelSetup=MagicMock(init=MagicMock(return_value=client)),
+                MediaRepository=MagicMock(return_value=media_repo),
+                SourceAssetRepository=MagicMock(return_value=AsyncMock()),
+                GcsService=MagicMock(return_value=gcs),
+                IamSignerCredentials=MagicMock(),
+            ),
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(side_effect=HTTPException(403, detail="Denied")),
+            ),
+        ):
+            _process_vto_in_background(
+                media_item_id=1203, request_dto=dto, current_user=sample_user
+            )
+
+        gcs.download_bytes_from_gcs.assert_not_called()
+        client.models.recontext_image.assert_not_called()
+        assert media_repo.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+    def test_upload_upscale_worker_rejects_cross_workspace_source_asset(
+        self, sample_user
+    ):
+        foreign_asset = MagicMock(
+            id=777,
+            workspace_id=99,
+            scope="private",
+            deleted_at=None,
+            gcs_uri="gs://b/secret.png",
+            titles=None,
+            descriptions=None,
+            original_filename="secret.png",
+        )
+        media_repo = AsyncMock()
+        sa_repo = AsyncMock(get_by_id=AsyncMock(return_value=foreign_asset))
+        imagen_inst = AsyncMock()
+        with (
+            patch.multiple(
+                "src.images.imagen_service",
+                WorkerDatabase=self._mock_db(),
+                MediaRepository=MagicMock(return_value=media_repo),
+                SourceAssetRepository=MagicMock(return_value=sa_repo),
+                ImagenService=MagicMock(return_value=imagen_inst),
+                GcsService=MagicMock(),
+                IamSignerCredentials=MagicMock(),
+                GeminiService=MagicMock(),
+            ),
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(side_effect=HTTPException(403, detail="Denied")),
+            ),
+        ):
+            _process_upload_upscale_in_background(
+                media_item_id=1204,
+                workspace_id=10,
+                user=sample_user,
+                gcs_uri="",
+                file_bytes=None,
+                filename=None,
+                upscale_factor="x4",
+                aspect_ratio=None,
+                source_asset_id="777",
+            )
+
+        imagen_inst.upscale_image.assert_not_called()
+        assert media_repo.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+    def test_image_worker_rejects_soft_deleted_and_cross_workspace_video_ref(
+        self, sample_user
+    ):
+        import datetime
+        from src.common.base_dto import AssetReferenceDto
+
+        dto = CreateImagenDto(
+            workspace_id=10,
+            prompt="Use cross-workspace ref video",
+            metadata_generation_model=None,
+            reference_video=AssetReferenceDto(
+                id=900, type="media_item", index=0
+            ),
+        )
+        foreign_video = MediaItemModel(
+            id=900,
+            workspace_id=99,
+            user_email="victim@example.com",
+            model=GenerationModelEnum.VEO_3_QUALITY,
+            mime_type=MimeTypeEnum.VIDEO_MP4,
+            aspect_ratio=AspectRatioEnum.RATIO_16_9,
+            gcs_uris=["gs://b/secret.mp4"],
+        )
+        media_repo = AsyncMock(get_by_id=AsyncMock(return_value=foreign_video))
+        gen = MagicMock()
+        with (
+            patch.multiple(
+                "src.images.imagen_service",
+                WorkerDatabase=self._mock_db(),
+                GenAIModelSetup=MagicMock(),
+                MediaRepository=MagicMock(return_value=media_repo),
+                SourceAssetRepository=MagicMock(return_value=AsyncMock()),
+                UserRepository=MagicMock(),
+                GcsService=MagicMock(),
+                IamSignerCredentials=MagicMock(),
+                gemini_generate_image=gen,
+            ),
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(side_effect=HTTPException(403, detail="Denied")),
+            ),
+        ):
+            _process_image_in_background(
+                media_item_id=1205, request_dto=dto, current_user=sample_user
+            )
+
+        gen.assert_not_called()
+        assert media_repo.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+        deleted_dto = CreateImagenDto(
+            workspace_id=10,
+            prompt="Use deleted asset",
+            metadata_generation_model=None,
+            source_asset_ids=[778],
+        )
+        deleted_asset = MagicMock(
+            id=778,
+            workspace_id=10,
+            scope="private",
+            deleted_at=datetime.datetime(
+                2025, 1, 1, tzinfo=datetime.timezone.utc
+            ),
+            gcs_uri="gs://b/deleted.png",
+        )
+        media_repo_2 = AsyncMock()
+        sa_repo_2 = AsyncMock(get_by_id=AsyncMock(return_value=deleted_asset))
+        with patch.multiple(
+            "src.images.imagen_service",
+            WorkerDatabase=self._mock_db(),
+            GenAIModelSetup=MagicMock(),
+            MediaRepository=MagicMock(return_value=media_repo_2),
+            SourceAssetRepository=MagicMock(return_value=sa_repo_2),
+            UserRepository=MagicMock(),
+            GcsService=MagicMock(),
+            IamSignerCredentials=MagicMock(),
+            gemini_generate_image=gen,
+        ):
+            _process_image_in_background(
+                media_item_id=1206,
+                request_dto=deleted_dto,
+                current_user=sample_user,
+            )
+
+        gen.assert_not_called()
+        assert media_repo_2.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+    def test_vto_worker_allows_system_asset_and_authorized_shared_media(
+        self, sample_user
+    ):
+        dto = VtoDto(
+            workspace_id=10,
+            context_workspace_id=30,
+            person_image=VtoInputLink(
+                source_media_item=VtoSourceMediaItemLink(
+                    media_item_id=501, media_index=0
+                )
+            ),
+            top_image=VtoInputLink(source_asset_id=502),
+        )
+        shared_person = MediaItemModel(
+            id=501,
+            workspace_id=40,
+            user_email="colleague@example.com",
+            model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
+            mime_type=MimeTypeEnum.IMAGE_PNG,
+            aspect_ratio=AspectRatioEnum.RATIO_1_1,
+            gcs_uris=["gs://b/shared_person.png"],
+        )
+        system_top = MagicMock(
+            id=502,
+            workspace_id=999,
+            scope="system",
+            deleted_at=None,
+            gcs_uri="gs://b/system_top.png",
+        )
+        media_repo = AsyncMock(get_by_id=AsyncMock(return_value=shared_person))
+        sa_repo = AsyncMock(get_by_id=AsyncMock(return_value=system_top))
+        gcs = MagicMock(bucket_name="test-bucket")
+        gcs.download_bytes_from_gcs.return_value = b"fake_bytes"
+        gcs.store_to_gcs.return_value = "gs://bucket/vto_ok.png"
+        mock_gen_img = MagicMock()
+        mock_gen_img.image.image_bytes = b"out_bytes"
+        mock_gen_img.image.mime_type = MimeTypeEnum.IMAGE_PNG
+        client = MagicMock()
+        client.models.recontext_image.return_value = MagicMock(
+            generated_images=[mock_gen_img]
+        )
+        with (
+            patch.multiple(
+                "src.images.imagen_service",
+                WorkerDatabase=self._mock_db(),
+                GenAIModelSetup=MagicMock(init=MagicMock(return_value=client)),
+                MediaRepository=MagicMock(return_value=media_repo),
+                SourceAssetRepository=MagicMock(return_value=sa_repo),
+                GcsService=MagicMock(return_value=gcs),
+                IamSignerCredentials=MagicMock(),
+                generate_image_thumbnail_from_gcs=MagicMock(
+                    return_value="gs://bucket/vto_thumb.png"
+                ),
+            ),
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(return_value=None),
+            ) as mock_auth,
+        ):
+            _process_vto_in_background(
+                media_item_id=1207, request_dto=dto, current_user=sample_user
+            )
+
+        mock_auth.assert_awaited_once_with(40, sample_user)
+        assert media_repo.update.call_args.args[1]["status"] == (
+            JobStatusEnum.COMPLETED
+        )
+
+    def test_upload_upscale_worker_rejects_cross_workspace_media_item(
+        self, sample_user
+    ):
+        foreign_media = MediaItemModel(
+            id=889,
+            workspace_id=99,
+            user_email="victim@example.com",
+            model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
+            mime_type=MimeTypeEnum.IMAGE_PNG,
+            aspect_ratio=AspectRatioEnum.RATIO_1_1,
+            gcs_uris=["gs://b/secret.png"],
+        )
+        media_repo = AsyncMock(get_by_id=AsyncMock(return_value=foreign_media))
+        imagen_inst = AsyncMock()
+        with (
+            patch.multiple(
+                "src.images.imagen_service",
+                WorkerDatabase=self._mock_db(),
+                MediaRepository=MagicMock(return_value=media_repo),
+                SourceAssetRepository=MagicMock(return_value=AsyncMock()),
+                ImagenService=MagicMock(return_value=imagen_inst),
+                GcsService=MagicMock(),
+                IamSignerCredentials=MagicMock(),
+                GeminiService=MagicMock(),
+            ),
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(side_effect=HTTPException(403, detail="Denied")),
+            ),
+        ):
+            _process_upload_upscale_in_background(
+                media_item_id=1208,
+                workspace_id=10,
+                user=sample_user,
+                gcs_uri="",
+                file_bytes=None,
+                filename=None,
+                upscale_factor="x4",
+                aspect_ratio=None,
+                media_item_id_existing=889,
+            )
+
+        imagen_inst.upscale_image.assert_not_called()
+        assert media_repo.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+    @pytest.mark.anyio
+    async def test_start_upload_upscale_rejects_non_positive_source_asset_id(
+        self, imagen_service, mock_media_repo, sample_user
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=MagicMock(),
+                workspace_id=10,
+                mime_type="image/png",
+                source_asset_id=0,
+            )
+        assert exc_info.value.status_code == 400
+        assert "Invalid source asset id" in exc_info.value.detail
+        mock_media_repo.create.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_start_upload_upscale_requires_a_file_or_reference(
+        self, imagen_service, mock_media_repo, sample_user
+    ):
+        mock_executor = MagicMock()
+        with pytest.raises(HTTPException) as exc_info:
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=mock_executor,
+                workspace_id=10,
+                mime_type="image/png",
+                file_bytes=None,
+                source_asset_id=None,
+                media_item_id_existing=None,
+            )
+        assert exc_info.value.status_code == 400
+        mock_media_repo.create.assert_not_called()
+        mock_executor.submit.assert_not_called()
+
+    def test_upload_upscale_worker_rejects_raw_gcs_uri_without_reference(
+        self, sample_user
+    ):
+        media_repo = AsyncMock()
+        imagen_inst = AsyncMock()
+        with patch.multiple(
+            "src.images.imagen_service",
+            WorkerDatabase=self._mock_db(),
+            MediaRepository=MagicMock(return_value=media_repo),
+            SourceAssetRepository=MagicMock(return_value=AsyncMock()),
+            ImagenService=MagicMock(return_value=imagen_inst),
+            GcsService=MagicMock(),
+            IamSignerCredentials=MagicMock(),
+            GeminiService=MagicMock(),
+        ):
+            _process_upload_upscale_in_background(
+                media_item_id=1209,
+                workspace_id=10,
+                user=sample_user,
+                gcs_uri="gs://victim-bucket/secret.png",
+                file_bytes=None,
+                filename=None,
+                upscale_factor="x4",
+                aspect_ratio=None,
+                source_asset_id=0,
+                media_item_id_existing=None,
+            )
+        imagen_inst.upscale_image.assert_not_called()
+        assert media_repo.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+    def test_upload_upscale_worker_allows_system_asset_and_coerces_str_id(
+        self, sample_user
+    ):
+        system_asset = MagicMock(
+            id=777,
+            workspace_id=999,
+            scope="system",
+            deleted_at=None,
+            gcs_uri="gs://b/system.png",
+            titles=["System asset"],
+            descriptions=["Authorized system image"],
+            original_filename="system.png",
+        )
+        media_repo = AsyncMock()
+        sa_repo = AsyncMock(get_by_id=AsyncMock(return_value=system_asset))
+        imagen_inst = AsyncMock()
+        upscale_img = MagicMock(gcs_uri="gs://b/upscaled.png")
+        imagen_inst.upscale_image.return_value = MagicMock(image=upscale_img)
+        with patch.multiple(
+            "src.images.imagen_service",
+            WorkerDatabase=self._mock_db(),
+            MediaRepository=MagicMock(return_value=media_repo),
+            SourceAssetRepository=MagicMock(return_value=sa_repo),
+            ImagenService=MagicMock(return_value=imagen_inst),
+            GcsService=MagicMock(),
+            IamSignerCredentials=MagicMock(),
+            GeminiService=MagicMock(),
+            generate_image_thumbnail_from_gcs=MagicMock(
+                return_value="gs://b/thumb.png"
+            ),
+        ):
+            _process_upload_upscale_in_background(
+                media_item_id=1210,
+                workspace_id=10,
+                user=sample_user,
+                gcs_uri="gs://attacker/override.png",
+                file_bytes=None,
+                filename=None,
+                upscale_factor="x4",
+                aspect_ratio=None,
+                source_asset_id="777",
+            )
+
+        sa_repo.get_by_id.assert_awaited_once_with(777)
+        upscale_dto = imagen_inst.upscale_image.call_args.args[0]
+        assert upscale_dto.user_image == "gs://b/system.png"
+        assert media_repo.update.call_args.args[1]["status"] == (
+            JobStatusEnum.COMPLETED
+        )
+
+    def test_upload_upscale_worker_rejects_deleted_references(
+        self, sample_user
+    ):
+        import datetime
+
+        deleted_asset = MagicMock(
+            id=779,
+            workspace_id=10,
+            scope="private",
+            deleted_at=datetime.datetime(
+                2025, 1, 1, tzinfo=datetime.timezone.utc
+            ),
+            gcs_uri="gs://b/deleted.png",
+        )
+        media_repo = AsyncMock()
+        sa_repo = AsyncMock(get_by_id=AsyncMock(return_value=deleted_asset))
+        imagen_inst = AsyncMock()
+        with patch.multiple(
+            "src.images.imagen_service",
+            WorkerDatabase=self._mock_db(),
+            MediaRepository=MagicMock(return_value=media_repo),
+            SourceAssetRepository=MagicMock(return_value=sa_repo),
+            ImagenService=MagicMock(return_value=imagen_inst),
+            GcsService=MagicMock(),
+            IamSignerCredentials=MagicMock(),
+            GeminiService=MagicMock(),
+        ):
+            _process_upload_upscale_in_background(
+                media_item_id=1211,
+                workspace_id=10,
+                user=sample_user,
+                gcs_uri="",
+                file_bytes=None,
+                filename=None,
+                upscale_factor="x4",
+                aspect_ratio=None,
+                source_asset_id=779,
+            )
+        imagen_inst.upscale_image.assert_not_called()
+        assert media_repo.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+        deleted_media = MagicMock(
+            id=890,
+            workspace_id=10,
+            deleted_at=datetime.datetime(
+                2025, 1, 1, tzinfo=datetime.timezone.utc
+            ),
+            gcs_uris=["gs://b/deleted_media.png"],
+        )
+        media_repo_2 = AsyncMock(
+            get_by_id=AsyncMock(return_value=deleted_media)
+        )
+        imagen_inst_2 = AsyncMock()
+        with patch.multiple(
+            "src.images.imagen_service",
+            WorkerDatabase=self._mock_db(),
+            MediaRepository=MagicMock(return_value=media_repo_2),
+            SourceAssetRepository=MagicMock(return_value=AsyncMock()),
+            ImagenService=MagicMock(return_value=imagen_inst_2),
+            GcsService=MagicMock(),
+            IamSignerCredentials=MagicMock(),
+            GeminiService=MagicMock(),
+        ):
+            _process_upload_upscale_in_background(
+                media_item_id=1212,
+                workspace_id=10,
+                user=sample_user,
+                gcs_uri="",
+                file_bytes=None,
+                filename=None,
+                upscale_factor="x4",
+                aspect_ratio=None,
+                media_item_id_existing=890,
+            )
+        imagen_inst_2.upscale_image.assert_not_called()
+        assert media_repo_2.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+    def test_vto_worker_rejects_foreign_asset_and_deleted_media_ref(
+        self, sample_user
+    ):
+        import datetime
+        from src.images.dto.vto_dto import VtoDto, VtoInputLink
+
+        dto_asset = VtoDto(
+            workspace_id=10,
+            person_image=VtoInputLink(
+                source_media_item=VtoSourceMediaItemLink(
+                    media_item_id=510, media_index=0
+                )
+            ),
+            top_image=VtoInputLink(source_asset_id=511),
+        )
+        local_person = MediaItemModel(
+            id=510,
+            workspace_id=10,
+            user_email="test@example.com",
+            model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
+            mime_type=MimeTypeEnum.IMAGE_PNG,
+            aspect_ratio=AspectRatioEnum.RATIO_1_1,
+            gcs_uris=["gs://b/local_person.png"],
+        )
+        foreign_top = MagicMock(
+            id=511,
+            workspace_id=99,
+            scope="private",
+            deleted_at=None,
+            gcs_uri="gs://b/foreign_top.png",
+        )
+        media_repo = AsyncMock(get_by_id=AsyncMock(return_value=local_person))
+        sa_repo = AsyncMock(get_by_id=AsyncMock(return_value=foreign_top))
+        client = MagicMock()
+        with (
+            patch.multiple(
+                "src.images.imagen_service",
+                WorkerDatabase=self._mock_db(),
+                GenAIModelSetup=MagicMock(init=MagicMock(return_value=client)),
+                MediaRepository=MagicMock(return_value=media_repo),
+                SourceAssetRepository=MagicMock(return_value=sa_repo),
+                GcsService=MagicMock(),
+                IamSignerCredentials=MagicMock(),
+            ),
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(side_effect=HTTPException(403, detail="Denied")),
+            ),
+        ):
+            _process_vto_in_background(
+                media_item_id=1213,
+                request_dto=dto_asset,
+                current_user=sample_user,
+            )
+        client.models.recontext_image.assert_not_called()
+        assert media_repo.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+        dto_deleted = VtoDto(
+            workspace_id=10,
+            person_image=VtoInputLink(
+                source_media_item=VtoSourceMediaItemLink(
+                    media_item_id=512, media_index=0
+                )
+            ),
+            top_image=VtoInputLink(source_asset_id=511),
+        )
+        deleted_person = MagicMock(
+            id=512,
+            workspace_id=10,
+            deleted_at=datetime.datetime(
+                2025, 1, 1, tzinfo=datetime.timezone.utc
+            ),
+            gcs_uris=["gs://b/deleted_person.png"],
+        )
+        media_repo_2 = AsyncMock(
+            get_by_id=AsyncMock(return_value=deleted_person)
+        )
+        client_2 = MagicMock()
+        with patch.multiple(
+            "src.images.imagen_service",
+            WorkerDatabase=self._mock_db(),
+            GenAIModelSetup=MagicMock(init=MagicMock(return_value=client_2)),
+            MediaRepository=MagicMock(return_value=media_repo_2),
+            SourceAssetRepository=MagicMock(return_value=AsyncMock()),
+            GcsService=MagicMock(),
+            IamSignerCredentials=MagicMock(),
+        ):
+            _process_vto_in_background(
+                media_item_id=1214,
+                request_dto=dto_deleted,
+                current_user=sample_user,
+            )
+        client_2.models.recontext_image.assert_not_called()
+        assert media_repo_2.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+    def test_image_worker_rejects_deleted_media_item_and_foreign_ref_video_asset(
+        self, sample_user
+    ):
+        import datetime
+        from src.common.base_dto import AssetReferenceDto
+        from src.common.schema.media_item_model import SourceMediaItemLink
+
+        dto_deleted = CreateImagenDto(
+            workspace_id=10,
+            prompt="Deleted source media",
+            metadata_generation_model=None,
+            source_media_items=[
+                SourceMediaItemLink(
+                    media_item_id=891, media_index=0, role=AssetRoleEnum.INPUT
+                )
+            ],
+        )
+        deleted_item = MagicMock(
+            id=891,
+            workspace_id=10,
+            deleted_at=datetime.datetime(
+                2025, 1, 1, tzinfo=datetime.timezone.utc
+            ),
+            gcs_uris=["gs://b/deleted.png"],
+        )
+        media_repo = AsyncMock(get_by_id=AsyncMock(return_value=deleted_item))
+        gen = MagicMock()
+        with patch.multiple(
+            "src.images.imagen_service",
+            WorkerDatabase=self._mock_db(),
+            GenAIModelSetup=MagicMock(),
+            MediaRepository=MagicMock(return_value=media_repo),
+            SourceAssetRepository=MagicMock(return_value=AsyncMock()),
+            UserRepository=MagicMock(),
+            GcsService=MagicMock(),
+            IamSignerCredentials=MagicMock(),
+            gemini_generate_image=gen,
+        ):
+            _process_image_in_background(
+                media_item_id=1215,
+                request_dto=dto_deleted,
+                current_user=sample_user,
+            )
+        gen.assert_not_called()
+        assert media_repo.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+        dto_ref_asset = CreateImagenDto(
+            workspace_id=10,
+            prompt="Cross-workspace ref video asset",
+            metadata_generation_model=None,
+            reference_video=AssetReferenceDto(
+                id=901, type="source_asset", index=0
+            ),
+        )
+        foreign_video_asset = MagicMock(
+            id=901,
+            workspace_id=99,
+            scope="private",
+            deleted_at=None,
+            gcs_uri="gs://b/foreign.mp4",
+            mime_type=MimeTypeEnum.VIDEO_MP4,
+        )
+        media_repo_2 = AsyncMock()
+        sa_repo_2 = AsyncMock(
+            get_by_id=AsyncMock(return_value=foreign_video_asset)
+        )
+        gen_2 = MagicMock()
+        with (
+            patch.multiple(
+                "src.images.imagen_service",
+                WorkerDatabase=self._mock_db(),
+                GenAIModelSetup=MagicMock(),
+                MediaRepository=MagicMock(return_value=media_repo_2),
+                SourceAssetRepository=MagicMock(return_value=sa_repo_2),
+                UserRepository=MagicMock(),
+                GcsService=MagicMock(),
+                IamSignerCredentials=MagicMock(),
+                gemini_generate_image=gen_2,
+            ),
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(side_effect=HTTPException(403, detail="Denied")),
+            ),
+        ):
+            _process_image_in_background(
+                media_item_id=1216,
+                request_dto=dto_ref_asset,
+                current_user=sample_user,
+            )
+        gen_2.assert_not_called()
+        assert media_repo_2.update.call_args.args[1]["status"] == (
+            JobStatusEnum.FAILED
+        )
+
+
+class TestUpscaleSecurity:
+    """Tests enforcing tenant and ownership authorization on Imagen upscale paths."""
+
+    @pytest.mark.anyio
+    async def test_start_upload_upscale_job_enforces_real_reference_auth(
+        self,
+        imagen_service,
+        mock_media_repo,
+        mock_source_asset_repo,
+        mock_gcs_service,
+        sample_user,
+    ):
+        mock_media_repo.create.side_effect = _assign_placeholder_id
+        mock_gcs_service.download_bytes_from_gcs.return_value = None
+        mock_source_asset_repo.get_by_id.return_value = MagicMock(
+            id=101,
+            workspace_id=10,
+            deleted_at=None,
+            gcs_uri="gs://test-bucket/legit.png",
+        )
+        mock_executor = MagicMock()
+
+        # 1. Verify exact asset_ids / media_item_ids forwarded to ensure_can_reference_inputs
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value={10}),
+            ) as mock_refs,
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(None, None, 1, None)
+                ),
+            ),
+        ):
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=mock_executor,
+                workspace_id=10,
+                mime_type="image/png",
+                source_asset_id=101,
+                media_item_id_existing=202,
+                parent_media_item_id=303,
+            )
+        mock_refs.assert_awaited_once_with(
+            mock_media_repo.db,
+            sample_user,
+            media_item_ids=[202, 303],
+            source_asset_ids=[101],
+        )
+
+        # 2. Exercise real ensure_can_reference_inputs: foreign SourceAsset -> 403
+        mock_media_repo.create.reset_mock()
+        mock_executor.submit.reset_mock()
+        foreign_asset_res = MagicMock()
+        foreign_asset_res.all.return_value = [
+            (999, AssetScopeEnum.PRIVATE.value)
+        ]
+        mock_media_repo.db.execute = AsyncMock(return_value=foreign_asset_res)
+        with (
+            patch(
+                "src.workspaces.generation_workspace.WorkspaceAuth.authorize",
+                new=AsyncMock(
+                    side_effect=HTTPException(
+                        status_code=403, detail="Forbidden"
+                    )
+                ),
+            ) as mock_ws_auth_asset,
+            pytest.raises(HTTPException) as exc_asset,
+        ):
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=mock_executor,
+                workspace_id=10,
+                mime_type="image/png",
+                source_asset_id=101,
+            )
+        assert exc_asset.value.status_code == 403
+        mock_ws_auth_asset.assert_awaited_once_with(999, sample_user)
+        mock_media_repo.create.assert_not_called()
+        mock_executor.submit.assert_not_called()
+
+        # 3. Exercise real ensure_can_reference_inputs: foreign MediaItem -> 403
+        foreign_media_res = MagicMock()
+        foreign_media_res.all.return_value = [(999,)]
+        mock_media_repo.db.execute = AsyncMock(return_value=foreign_media_res)
+        with (
+            patch(
+                "src.workspaces.generation_workspace.WorkspaceAuth.authorize",
+                new=AsyncMock(
+                    side_effect=HTTPException(
+                        status_code=403, detail="Forbidden"
+                    )
+                ),
+            ) as mock_ws_auth_media,
+            pytest.raises(HTTPException) as exc_media,
+        ):
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=mock_executor,
+                workspace_id=10,
+                mime_type="image/png",
+                media_item_id_existing=202,
+            )
+        assert exc_media.value.status_code == 403
+        mock_ws_auth_media.assert_awaited_once_with(999, sample_user)
+        mock_media_repo.create.assert_not_called()
+        mock_executor.submit.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_start_upload_upscale_job_never_forwards_gcs_uri(
+        self,
+        imagen_service,
+        mock_media_repo,
+        mock_source_asset_repo,
+        mock_gcs_service,
+        sample_user,
+    ):
+        asset = MagicMock(
+            id=101,
+            workspace_id=10,
+            deleted_at=None,
+            gcs_uri="gs://test-bucket/legit.png",
+        )
+        mock_source_asset_repo.get_by_id.return_value = asset
+        mock_gcs_service.download_bytes_from_gcs.return_value = None
+        mock_media_repo.create.side_effect = _assign_placeholder_id
+        mock_executor = MagicMock()
+
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value={10}),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(None, None, 1, None)
+                ),
+            ),
+        ):
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=mock_executor,
+                workspace_id=10,
+                mime_type="image/png",
+                source_asset_id=101,
+            )
+
+        submit_kwargs = mock_executor.submit.call_args.kwargs
+        assert submit_kwargs["gcs_uri"] is None
+        assert submit_kwargs["source_asset_id"] == 101
+
+    @pytest.mark.anyio
+    async def test_upscale_image_rejects_foreign_bucket_and_unauthorized_gcs_uri(
+        self, imagen_service, mock_media_repo, sample_user
+    ):
+        imagen_service.gcs_service.bucket_name = "app-bucket"
+
+        # 1. Foreign bucket rejected
+        with pytest.raises(HTTPException) as exc_foreign:
+            await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(user_image="gs://victim-bucket/secret.png"),
+                user=sample_user,
+            )
+        assert exc_foreign.value.status_code == 403
+
+        # 2. HTTP/HTTPS SSRF URI rejected
+        with pytest.raises(ValueError, match="HTTP/HTTPS"):
+            await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(user_image="https://example.com/secret.png"),
+                user=sample_user,
+            )
+
+        # 3. Invalid base64 never falls back to gcs_uri
+        with pytest.raises(ValueError, match="Invalid base64"):
+            await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(user_image="not-valid-base64!"),
+                user=sample_user,
+            )
+
+        # 4. In-bucket GCS URI belonging to unauthorized workspace rejected
+        asset_res = MagicMock()
+        asset_res.all.return_value = [(999, "private")]
+        media_res = MagicMock()
+        media_res.all.return_value = []
+        mock_media_repo.db.execute = AsyncMock(
+            side_effect=[asset_res, media_res]
+        )
+        with (
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(
+                    side_effect=HTTPException(
+                        status_code=403, detail="Forbidden"
+                    )
+                ),
+            ),
+            pytest.raises(HTTPException) as exc_unauth,
+        ):
+            await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(
+                    user_image="gs://app-bucket/private/secret.png"
+                ),
+                user=sample_user,
+            )
+        assert exc_unauth.value.status_code == 403
+
+        # 5. Soft-deleted or untracked GCS URI rejected
+        empty_res_1 = MagicMock()
+        empty_res_1.all.return_value = []
+        empty_res_2 = MagicMock()
+        empty_res_2.all.return_value = []
+        mock_media_repo.db.execute = AsyncMock(
+            side_effect=[empty_res_1, empty_res_2]
+        )
+        with pytest.raises(HTTPException) as exc_untracked:
+            await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(
+                    user_image="gs://app-bucket/brand-guidelines/secret.pdf"
+                ),
+                user=sample_user,
+            )
+        assert exc_untracked.value.status_code == 403
+
+        # 6. Path traversal, query, fragment, backslash, control-char, double-slash, and empty-path URIs rejected
+        for bad_uri in (
+            "gs://app-bucket/dir/../secret.png",
+            "gs://app-bucket/dir/img.png?alt=media",
+            "gs://app-bucket/dir/img.png#frag",
+            "gs://app-bucket/dir\\img.png",
+            "gs://app-bucket/dir/\x00img.png",
+            "gs://app-bucket/dir//img.png",
+            "gs://app-bucket/",
+        ):
+            with pytest.raises(HTTPException) as exc_bad_path:
+                await imagen_service.upscale_image_for_user(
+                    UpscaleImagenDto(user_image=bad_uri),
+                    user=sample_user,
+                )
+            assert exc_bad_path.value.status_code == 400
+
+        # 7. Uppercase GS://, whitespace/empty input, null workspace_id, unconfigured bucket
+        with pytest.raises(ValueError, match="lowercase gs://"):
+            await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(user_image="GS://app-bucket/img.png"),
+                user=sample_user,
+            )
+        with pytest.raises(ValueError, match="Image input is required"):
+            await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(user_image="   "),
+                user=sample_user,
+            )
+
+        null_ws_asset = MagicMock()
+        null_ws_asset.all.return_value = [(None, "private")]
+        null_ws_media = MagicMock()
+        null_ws_media.all.return_value = []
+        mock_media_repo.db.execute = AsyncMock(
+            side_effect=[null_ws_asset, null_ws_media]
+        )
+        with pytest.raises(HTTPException) as exc_null_ws:
+            await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(user_image="gs://app-bucket/null-ws.png"),
+                user=sample_user,
+            )
+        assert exc_null_ws.value.status_code == 403
+
+        imagen_service.gcs_service.bucket_name = ""
+        with pytest.raises(HTTPException) as exc_nobucket:
+            await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(user_image="gs://app-bucket/any.png"),
+                user=sample_user,
+            )
+        assert exc_nobucket.value.status_code == 500
+
+    @pytest.mark.anyio
+    async def test_upscale_image_allows_authorized_media_and_system_asset(
+        self, imagen_service, mock_media_repo, sample_user
+    ):
+        imagen_service.gcs_service.bucket_name = "app-bucket"
+
+        # 1. SYSTEM SourceAsset allowed without WorkspaceAuth
+        sys_asset_res = MagicMock()
+        sys_asset_res.all.return_value = [(99, AssetScopeEnum.SYSTEM.value)]
+        mock_media_repo.db.execute = AsyncMock(return_value=sys_asset_res)
+
+        with (
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(),
+            ) as mock_ws_auth,
+            patch(
+                "src.images.imagen_service.gemini_generate_image"
+            ) as mock_gen,
+            patch(
+                "src.images.imagen_service.GenAIModelSetup.get_global_client"
+            ),
+        ):
+            mock_img = MagicMock()
+            mock_img.image.gcs_uri = "gs://app-bucket/upscaled_sys.png"
+            mock_gen.return_value = (mock_img, None)
+
+            res = await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(user_image="gs://app-bucket/sys/model.png"),
+                user=sample_user,
+            )
+            assert res.image.gcs_uri == "gs://app-bucket/upscaled_sys.png"
+            mock_ws_auth.assert_not_awaited()
+
+        # 2. Multi-workspace fallback: first workspace (10) denied, second (999) authorized -> allowed
+        asset_res = MagicMock()
+        asset_res.all.return_value = [(999, AssetScopeEnum.PRIVATE.value)]
+        media_res = MagicMock()
+        media_res.all.return_value = [(10,)]
+        mock_media_repo.db.execute = AsyncMock(
+            side_effect=[asset_res, media_res]
+        )
+        with (
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(
+                    side_effect=[
+                        HTTPException(status_code=403, detail="Forbidden"),
+                        MagicMock(id=999),
+                    ]
+                ),
+            ) as mock_ws_auth,
+            patch(
+                "src.images.imagen_service.gemini_generate_image"
+            ) as mock_gen,
+            patch(
+                "src.images.imagen_service.GenAIModelSetup.get_global_client"
+            ),
+        ):
+            mock_img = MagicMock()
+            mock_img.image.gcs_uri = "gs://app-bucket/upscaled_media.png"
+            mock_gen.return_value = (mock_img, None)
+
+            res_media = await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(user_image="gs://app-bucket/media/item.png"),
+                user=sample_user,
+            )
+            assert (
+                res_media.image.gcs_uri == "gs://app-bucket/upscaled_media.png"
+            )
+            assert mock_ws_auth.await_args_list == [
+                ((10, sample_user), {}),
+                ((999, sample_user), {}),
+            ]
+
+        # 3. Valid base64 payload allowed through upscale_image_for_user
+        import base64
+
+        valid_b64 = base64.b64encode(b"fake_png_bytes").decode("ascii")
+        with (
+            patch(
+                "src.images.imagen_service.gemini_generate_image"
+            ) as mock_gen,
+            patch(
+                "src.images.imagen_service.GenAIModelSetup.get_global_client"
+            ),
+        ):
+            mock_img = MagicMock()
+            mock_img.image.gcs_uri = "gs://app-bucket/upscaled_b64.png"
+            mock_gen.return_value = (mock_img, None)
+            res_b64 = await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(user_image=valid_b64),
+                user=sample_user,
+            )
+            assert res_b64.image.gcs_uri == "gs://app-bucket/upscaled_b64.png"
+
+    @pytest.mark.anyio
+    async def test_start_upload_upscale_job_rejects_deleted_and_invalid_ids(
+        self,
+        imagen_service,
+        mock_source_asset_repo,
+        mock_media_repo,
+        sample_user,
+    ):
+        mock_executor = MagicMock()
+
+        # 1. Non-positive source_asset_id / media_item_id_existing rejected with 400 (even with file_bytes)
+        for kwargs in (
+            {"media_item_id_existing": -1},
+            {"media_item_id_existing": 0},
+            {"source_asset_id": 101, "media_item_id_existing": -1},
+            {"file_bytes": b"png", "media_item_id_existing": -1},
+            {"file_bytes": b"png", "source_asset_id": 0},
+        ):
+            with pytest.raises(HTTPException) as exc_bad_id:
+                await imagen_service.start_upload_upscale_job(
+                    user=sample_user,
+                    executor=mock_executor,
+                    workspace_id=10,
+                    mime_type="image/png",
+                    **kwargs,
+                )
+            assert exc_bad_id.value.status_code == 400
+
+        # 2. Soft-deleted SourceAsset rejected with 404
+        mock_source_asset_repo.get_by_id.return_value = MagicMock(
+            id=101,
+            workspace_id=10,
+            deleted_at=datetime.datetime.now(datetime.UTC),
+            gcs_uri="gs://app-bucket/deleted.png",
+        )
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value=set()),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            pytest.raises(HTTPException) as exc_del_asset,
+        ):
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=mock_executor,
+                workspace_id=10,
+                mime_type="image/png",
+                source_asset_id=101,
+            )
+        assert exc_del_asset.value.status_code == 404
+
+        # 3. Soft-deleted MediaItem rejected with 404
+        mock_media_repo.get_by_id.return_value = MagicMock(
+            id=202,
+            workspace_id=10,
+            deleted_at=datetime.datetime.now(datetime.UTC),
+            gcs_uris=["gs://app-bucket/deleted_media.png"],
+        )
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value=set()),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            pytest.raises(HTTPException) as exc_del_media,
+        ):
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=mock_executor,
+                workspace_id=10,
+                mime_type="image/png",
+                media_item_id_existing=202,
+            )
+        assert exc_del_media.value.status_code == 404
+
+    @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
+    @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
+    @patch("src.database.WorkerDatabase")
+    def test_upload_upscale_worker_allows_authorized_cross_workspace_media(
+        self,
+        mock_worker_db_class,
+        mock_thumb_mu,
+        mock_thumb_is,
+        sample_user,
+    ):
+        _ = (mock_thumb_mu, mock_thumb_is)
+        mock_db_context = AsyncMock()
+        mock_db_factory = MagicMock(return_value=mock_db_context)
+        mock_worker_db_class.return_value.__aenter__.return_value = (
+            mock_db_factory
+        )
+
+        with (
+            patch(
+                "src.images.imagen_service.MediaRepository",
+            ) as mock_media_repo_class,
+            patch(
+                "src.images.imagen_service.SourceAssetRepository",
+            ) as mock_source_asset_repo_class,
+            patch(
+                "src.images.imagen_service.ImagenService",
+            ) as mock_imagen_service_class,
+            patch(
+                "src.images.imagen_service.GcsService",
+            ),
+            patch(
+                "src.images.imagen_service.IamSignerCredentials",
+            ),
+            patch(
+                "src.images.imagen_service.GeminiService",
+            ),
+            patch(
+                "src.workspaces.workspace_auth_guard.WorkspaceAuth.authorize",
+                new=AsyncMock(return_value=MagicMock(id=99)),
+            ) as mock_ws_auth,
+        ):
+            mock_media_repo = AsyncMock()
+            mock_media_repo.get_by_id.return_value = MagicMock(
+                id=403,
+                workspace_id=99,
+                deleted_at=None,
+                gcs_uris=["gs://bucket/shared_media.png"],
+                original_gcs_uris=[],
+                titles=["Shared"],
+                descriptions=["Shared desc"],
+            )
+            mock_media_repo_class.return_value = mock_media_repo
+            mock_source_asset_repo_class.return_value = AsyncMock()
+            mock_imagen_inst = AsyncMock()
+            mock_imagen_inst.upscale_image.return_value = MagicMock(
+                image=MagicMock(gcs_uri="gs://bucket/upscaled_shared.png")
+            )
+            mock_imagen_service_class.return_value = mock_imagen_inst
+
+            _process_upload_upscale_in_background(
+                media_item_id=707,
+                workspace_id=10,
+                user=sample_user,
+                gcs_uri=None,
+                file_bytes=None,
+                filename=None,
+                upscale_factor="x4",
+                aspect_ratio=None,
+                media_item_id_existing=403,
+            )
+
+        mock_ws_auth.assert_awaited_once_with(99, sample_user)
+        mock_imagen_inst.upscale_image.assert_awaited_once()
+        assert mock_media_repo.update.call_args.args[0] == 707
+        update_payload = mock_media_repo.update.call_args.args[1]
+        assert update_payload["status"] == JobStatusEnum.COMPLETED
+        assert update_payload["gcs_uris"] == ["gs://bucket/upscaled_shared.png"]
+        assert update_payload["source_media_items"][0]["media_item_id"] == 403

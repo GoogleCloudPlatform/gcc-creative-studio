@@ -60,6 +60,7 @@ from src.workflows_executor.step_errors import (
     backend_error,
     invalid_input_error,
     job_failed_error,
+    job_item_deleted_error,
     step_in_progress_error,
     to_step_error,
 )
@@ -593,6 +594,11 @@ class WorkflowsExecutorService:
 
         while True:
             data = await self._fetch_job_status(url, headers, media_id)
+            if data and (data.get("deletedAt") or data.get("deleted_at")):
+                logger.warning(
+                    "Polled job %s: gallery item was deleted.", media_id
+                )
+                raise job_item_deleted_error()
             status = data.get("status") if data else None
             if status == "completed":
                 return True
@@ -611,6 +617,41 @@ class WorkflowsExecutorService:
                 )
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
+    async def _fetch_media_record(
+        self,
+        url: str,
+        headers: dict[str, str],
+        label: str,
+    ) -> dict[str, Any]:
+        """Fetches a gallery item or source asset, failing closed on errors."""
+        try:
+            response = await self.rest_client.get(url, headers=headers)
+        except StepError:
+            raise
+        except Exception as exc:
+            raise to_step_error(exc) from exc
+        if response.status_code != 200:
+            raise backend_error(
+                response.status_code,
+                response.text,
+                f"Failed to fetch {label}",
+            )
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise StepError(
+                502,
+                ErrorCategory.INTERNAL,
+                f"Invalid JSON when fetching {label}.",
+            ) from exc
+        if not isinstance(data, dict):
+            raise StepError(
+                502,
+                ErrorCategory.INTERNAL,
+                f"Unexpected response shape when fetching {label}.",
+            )
+        return data
+
     async def _resolve_media_to_parts(
         self,
         inputs,
@@ -620,68 +661,54 @@ class WorkflowsExecutorService:
         parts = []
         media_items, asset_ids = self._normalize_asset_inputs(inputs)
 
-        headers = {"Authorization": authorization} if authorization else {}
+        headers = self._auth_headers(authorization)
 
         # Resolve Media Items
         for item in media_items:
             media_id = item["media_item_id"]
             index = item["media_index"]
-            try:
-                url = f"{self.backend_url}/api/gallery/item/{media_id}"
-                response = await self.rest_client.get(url, headers=headers)
-                if response.status_code == 200:
-                    data = response.json()
-                    gcs_uris = data.get("gcsUris") or data.get("gcs_uris") or []
-                    mime_type = (
-                        data.get("mimeType")
-                        or data.get("mime_type")
-                        or "image/png"
-                    )
-                    if 0 <= index < len(gcs_uris):
-                        uri = gcs_uris[index]
-                        logger.info(
-                            f"Adding part from URI: {uri}, mime_type: {mime_type}",
-                        )
-                        parts.append(
-                            types.Part.from_uri(
-                                file_uri=uri, mime_type=mime_type
-                            ),
-                        )
-                    else:
-                        logger.warning(
-                            f"Index {index} out of range for gcs_uris: {gcs_uris}",
-                        )
-                else:
-                    logger.warning(
-                        f"Failed to fetch gallery item {media_id}: {response.text}",
-                    )
-            except Exception as e:
-                logger.error(f"Error resolving media item {media_id}: {e}")
+            url = f"{self.backend_url}/api/gallery/item/{media_id}"
+            data = await self._fetch_media_record(
+                url, headers, f"gallery item {media_id}"
+            )
+            gcs_uris = data.get("gcsUris") or data.get("gcs_uris") or []
+            mime_type = (
+                data.get("mimeType") or data.get("mime_type") or "image/png"
+            )
+            if not (0 <= index < len(gcs_uris)):
+                raise invalid_input_error(
+                    f"Media index {index} out of range for gallery item "
+                    f"{media_id}."
+                )
+            uri = gcs_uris[index]
+            logger.info(
+                "Adding part from URI: %s, mime_type: %s",
+                uri,
+                mime_type,
+            )
+            parts.append(
+                types.Part.from_uri(file_uri=uri, mime_type=mime_type),
+            )
 
         # Resolve Source Assets
         for asset_id in asset_ids:
             logger.info("Resolving source asset %s", asset_id)
-            try:
-                url = f"{self.backend_url}/api/source_assets/{asset_id}"
-                response = await self.rest_client.get(url, headers=headers)
-                logger.info("Source asset status: %s", response.status_code)
-                if response.status_code == 200:
-                    data = response.json()
-                    gcs_uri = data.get("gcsUri") or data.get("gcs_uri")
-                    mime_type = (
-                        data.get("mimeType")
-                        or data.get("mime_type")
-                        or "image/jpeg"
-                    )
-                    if gcs_uri:
-                        logger.info("Adding part from URI: %s", gcs_uri)
-                        parts.append(
-                            types.Part.from_uri(
-                                file_uri=gcs_uri, mime_type=mime_type
-                            ),
-                        )
-            except Exception as e:
-                logger.error(f"Error resolving source asset {asset_id}: {e}")
+            url = f"{self.backend_url}/api/source_assets/{asset_id}"
+            data = await self._fetch_media_record(
+                url, headers, f"source asset {asset_id}"
+            )
+            gcs_uri = data.get("gcsUri") or data.get("gcs_uri")
+            mime_type = (
+                data.get("mimeType") or data.get("mime_type") or "image/jpeg"
+            )
+            if not gcs_uri:
+                raise invalid_input_error(
+                    f"Source asset {asset_id} has no GCS URI."
+                )
+            logger.info("Adding part from URI: %s", gcs_uri)
+            parts.append(
+                types.Part.from_uri(file_uri=gcs_uri, mime_type=mime_type),
+            )
         logger.info("Resolved media parts: %s", parts)
         return parts
 
@@ -753,24 +780,6 @@ class WorkflowsExecutorService:
             temperature=request.config.temperature,
             top_p=0.95,
             max_output_tokens=65535,
-            safety_settings=[
-                types.SafetySetting(
-                    category=types.HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-                    threshold=types.HarmBlockThreshold.OFF,
-                ),
-                types.SafetySetting(
-                    category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-                    threshold=types.HarmBlockThreshold.OFF,
-                ),
-                types.SafetySetting(
-                    category=types.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-                    threshold=types.HarmBlockThreshold.OFF,
-                ),
-                types.SafetySetting(
-                    category=types.HarmCategory.HARM_CATEGORY_HARASSMENT,
-                    threshold=types.HarmBlockThreshold.OFF,
-                ),
-            ],
             tools=tools,
         )
 
@@ -849,8 +858,9 @@ class WorkflowsExecutorService:
     ) -> None:
         """Adds the node's output folder to a JSON generation body.
 
-        The key is omitted for the root folder (``None``), so root runs send
-        exactly the same body as before the setting existed.
+        The folder comes from the step's ``output_folder`` input. The key is
+        omitted for the root folder (``None``), so root runs send exactly the
+        same body as runs without an output folder.
         """
         if output_folder_id is not None:
             body["folder_id"] = output_folder_id
@@ -1156,7 +1166,7 @@ class WorkflowsExecutorService:
             "number_of_media": 1,
             "duration_seconds": duration_seconds,
         }
-        self._add_output_folder(body, request.config.output_folder_id)
+        self._add_output_folder(body, request.inputs.output_folder)
 
         # Creates the job and polls it for completion.
         video_id = await self._submit_job(
@@ -1400,7 +1410,7 @@ class WorkflowsExecutorService:
             "language_code": request.config.language_code,
             "negative_prompt": request.config.negative_prompt,
             "seed": request.config.seed,
-            "folder_id": request.config.output_folder_id,
+            "folder_id": request.inputs.output_folder,
         }
 
         # Filter None values to let DTO defaults take over if needed
@@ -1488,7 +1498,7 @@ class WorkflowsExecutorService:
     ) -> StepOutputs:
         logger.info("Execute unified image step, mode: %s", request.config.mode)
         mode = request.config.mode or "generate_image"
-        output_folder_id = request.config.output_folder_id
+        output_folder_id = request.inputs.output_folder
 
         if mode == "generate_image":
             if not request.inputs.prompt:
@@ -1630,7 +1640,7 @@ class WorkflowsExecutorService:
             )
             step_inputs.update(
                 mode="folder",
-                folder_id=folder.id,
+                folder=folder.id,
                 folder_name=folder.name,
                 item_type=request.config.item_type,
             )
@@ -1661,7 +1671,8 @@ class WorkflowsExecutorService:
         not_found = StepError(
             422, ErrorCategory.INVALID_INPUT, FOLDER_NOT_FOUND_DETAIL
         )
-        if request.config.folder_id is None:
+        folder_id = request.inputs.folder
+        if folder_id is None:
             raise StepError(
                 422,
                 ErrorCategory.INVALID_INPUT,
@@ -1670,9 +1681,7 @@ class WorkflowsExecutorService:
         await WorkflowsExecutorService._authorize_loop_workspace(
             request, user, workspace_auth, denied=not_found
         )
-        folder = await folder_repository.get_folder_by_id(
-            request.config.folder_id
-        )
+        folder = await folder_repository.get_folder_by_id(folder_id)
         if folder is None or folder.workspace_id != request.workspace_id:
             raise not_found
         return folder
@@ -1758,7 +1767,42 @@ class WorkflowsExecutorService:
             ],
             mime_type_prefix=item_type,
         )
-        missing_count = len(requested - found)
+        missing = requested - found
+        if missing:
+            ws_map = (
+                await gallery_repository.lookup_linked_loop_item_workspaces(
+                    media_item_ids=[
+                        item_id
+                        for kind, item_id in missing
+                        if kind == LOOP_MEDIA_ITEM
+                    ],
+                    source_asset_ids=[
+                        item_id
+                        for kind, item_id in missing
+                        if kind == LOOP_SOURCE_ASSET
+                    ],
+                    mime_type_prefix=item_type,
+                )
+            )
+            if missing.issubset(ws_map.keys()):
+                checked_ws: set[int] = {request.workspace_id}
+                try:
+                    for key in missing:
+                        ws_id = ws_map[key]
+                        if ws_id not in checked_ws:
+                            await workspace_auth.authorize(
+                                workspace_id=ws_id, user=user
+                            )
+                            checked_ws.add(ws_id)
+                    missing = set()
+                except HTTPException as error:
+                    logger.warning(
+                        "Loop step %s cross-workspace linked item denied: %s",
+                        request.step_id,
+                        error.status_code,
+                    )
+
+        missing_count = len(missing)
         if missing_count:
             logger.warning(
                 "Loop step %s of run %s: %s of %s linked items are not "

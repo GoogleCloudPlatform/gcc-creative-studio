@@ -54,6 +54,8 @@ export class TransitionIndicatorComponent {
   @Input() transitionIndex?: number;
   @Input() transition: Transition | null = null;
   @Input() role: 'in' | 'out' | 'middle' = 'middle';
+  /** Shows the transition without offering to edit it (read-only). */
+  @Input() disabled = false;
   @Output() transitionChange = new EventEmitter<{
     role: 'in' | 'out' | 'middle';
     index?: number;
@@ -136,6 +138,7 @@ export class TransitionIndicatorComponent {
   }
 
   openModal() {
+    if (this.disabled) return;
     this.selectedType = this.transition
       ? this.transition.type
       : TransitionType.NONE;

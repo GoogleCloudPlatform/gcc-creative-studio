@@ -88,7 +88,11 @@ SERVICE_METHODS = [method for _, method, _ in ROUTES]
 
 
 def _build_client(
-    service, repository=None, *, authenticated: bool = True
+    service,
+    repository=None,
+    *,
+    authenticated: bool = True,
+    user: UserModel = USER,
 ) -> tuple[FastAPI, TestClient]:
     app = FastAPI()
     app.include_router(router)
@@ -102,7 +106,7 @@ def _build_client(
         repository if repository is not None else MagicMock()
     )
     if authenticated:
-        app.dependency_overrides[get_current_user] = lambda: USER
+        app.dependency_overrides[get_current_user] = lambda: user
     return app, TestClient(app, raise_server_exceptions=False)
 
 
@@ -506,8 +510,8 @@ def test_resolve_loop_items_route_wires_guard_and_dependencies():
             **CONTEXT,
             "step_id": "loop_1",
             "workspace_id": 1,
-            "inputs": {},
-            "config": {"mode": "folder", "folder_id": 42, "item_type": "image"},
+            "inputs": {"folder": 42},
+            "config": {"mode": "folder", "item_type": "image"},
         },
         headers={"Authorization": AUTH},
     )
@@ -516,7 +520,7 @@ def test_resolve_loop_items_route_wires_guard_and_dependencies():
     assert response.json()["total_iterations"] == 0
     request = service.resolve_loop_items.await_args.args[0]
     kwargs = service.resolve_loop_items.await_args.kwargs
-    assert request.config.folder_id == 42
+    assert request.inputs.folder == 42
     assert kwargs["user"] == USER
     assert kwargs["folder_repository"] is folder_repository
     assert kwargs["gallery_repository"] is gallery_repository
@@ -608,3 +612,187 @@ def test_resolve_loop_items_rejects_invalid_linked_body(fake_service, body):
 
     assert response.status_code == 422
     assert response.json()["error_category"] == "INVALID_INPUT"
+
+
+@pytest.mark.parametrize("folder", ["42", True, 0, -1, 1.5])
+def test_resolve_loop_items_rejects_non_strict_folder(fake_service, folder):
+    _, client = _build_client(fake_service)
+
+    response = client.post(
+        f"{PREFIX}/resolve-loop-items",
+        json={
+            **CONTEXT,
+            "step_id": "loop_1",
+            "workspace_id": 1,
+            "inputs": {"folder": folder},
+            "config": {"mode": "folder", "item_type": "image"},
+        },
+        headers={"Authorization": AUTH},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error_category"] == "INVALID_INPUT"
+
+
+@pytest.mark.parametrize("role", [UserRoleEnum.CREATOR, UserRoleEnum.WORKFLOWS])
+@pytest.mark.parametrize(("path", "method", "body"), ROUTES)
+def test_routes_require_authorized_role(fake_service, path, method, body, role):
+    disallowed_user = UserModel(
+        id=2,
+        email="disallowed@example.com",
+        roles=[role],
+        name="Disallowed User",
+    )
+    _, client = _build_client(fake_service, user=disallowed_user)
+
+    response = client.post(
+        f"{PREFIX}/{path}", json=body, headers={"Authorization": AUTH}
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "error_category": "FORBIDDEN",
+        "detail": "You do not have sufficient permissions to perform this action.",
+    }
+    getattr(fake_service, method).assert_not_awaited()
+
+
+@pytest.mark.parametrize("role", [UserRoleEnum.USER, UserRoleEnum.ADMIN])
+def test_generate_text_allows_authorized_roles(fake_service, role):
+    allowed_user = UserModel(
+        id=3,
+        email="allowed@example.com",
+        roles=[role],
+        name="Allowed User",
+    )
+    _, client = _build_client(fake_service, user=allowed_user)
+
+    response = client.post(
+        f"{PREFIX}/generate_text",
+        json=ROUTES[0][2],
+        headers={"Authorization": AUTH},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+    fake_service.generate_text.assert_awaited_once()
+
+
+def test_checkpoint_and_finished_require_authorized_role(fake_service):
+    creator_only = UserModel(
+        id=2,
+        email="creator@example.com",
+        roles=[UserRoleEnum.CREATOR],
+        name="Creator User",
+    )
+    _, client = _build_client(fake_service, user=creator_only)
+
+    checkpoint_resp = client.get(
+        f"{PREFIX}/runs/run-1/checkpoint",
+        headers={"Authorization": AUTH},
+    )
+    finished_resp = client.post(
+        f"{PREFIX}/runs/run-1/finished",
+        json={"execution_id": "exec-1", "status": "SUCCEEDED"},
+        headers={"Authorization": AUTH},
+    )
+
+    assert checkpoint_resp.status_code == 403
+    assert checkpoint_resp.json()["error_category"] == "FORBIDDEN"
+    assert finished_resp.status_code == 403
+    assert finished_resp.json()["error_category"] == "FORBIDDEN"
+
+
+def test_resolve_loop_items_requires_authentication_and_authorized_role():
+    from src.folders.repository.folder_repository import FolderRepository
+    from src.galleries.repository.unified_gallery_repository import (
+        UnifiedGalleryRepository,
+    )
+    from src.workspaces.workspace_auth_guard import WorkspaceAuth
+
+    service = MagicMock()
+    service.resolve_loop_items = AsyncMock(return_value={"items": []})
+    body = {
+        **CONTEXT,
+        "step_id": "loop_1",
+        "workspace_id": 1,
+        "inputs": {"folder": 42},
+        "config": {"mode": "folder", "item_type": "image"},
+    }
+
+    unauth_app, unauth_client = _build_client(service, authenticated=False)
+    for dep in (FolderRepository, UnifiedGalleryRepository, WorkspaceAuth):
+        unauth_app.dependency_overrides[dep] = lambda: MagicMock()
+    unauth_resp = unauth_client.post(f"{PREFIX}/resolve-loop-items", json=body)
+    assert unauth_resp.status_code == 401
+    assert unauth_resp.json()["error_category"] == "AUTH_EXPIRED"
+
+    creator_only = UserModel(
+        id=2,
+        email="creator@example.com",
+        roles=[UserRoleEnum.CREATOR],
+        name="Creator User",
+    )
+    forb_app, forb_client = _build_client(service, user=creator_only)
+    for dep in (FolderRepository, UnifiedGalleryRepository, WorkspaceAuth):
+        forb_app.dependency_overrides[dep] = lambda: MagicMock()
+    forb_resp = forb_client.post(
+        f"{PREFIX}/resolve-loop-items",
+        json=body,
+        headers={"Authorization": AUTH},
+    )
+    assert forb_resp.status_code == 403
+    assert forb_resp.json()["error_category"] == "FORBIDDEN"
+    service.resolve_loop_items.assert_not_awaited()
+
+
+def test_generate_text_enforces_workspace_auth_when_workspace_id_present(
+    fake_service,
+):
+    from fastapi import HTTPException
+    from src.workspaces.workspace_auth_guard import WorkspaceAuth
+
+    workspace_auth = MagicMock()
+    workspace_auth.authorize = AsyncMock(
+        side_effect=HTTPException(
+            status_code=403, detail="Not a member of this workspace."
+        )
+    )
+    app, client = _build_client(fake_service)
+    app.dependency_overrides[WorkspaceAuth] = lambda: workspace_auth
+
+    response = client.post(
+        f"{PREFIX}/generate_text",
+        json={**ROUTES[0][2], "workspace_id": 99},
+        headers={"Authorization": AUTH},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error_category"] == "FORBIDDEN"
+    workspace_auth.authorize.assert_awaited_once_with(
+        workspace_id=99, user=USER
+    )
+    fake_service.generate_text.assert_not_awaited()
+
+
+def test_generate_text_forwards_x_user_authorization_precedence(fake_service):
+    from src.workspaces.workspace_auth_guard import WorkspaceAuth
+
+    workspace_auth = MagicMock()
+    workspace_auth.authorize = AsyncMock()
+    app, client = _build_client(fake_service)
+    app.dependency_overrides[WorkspaceAuth] = lambda: workspace_auth
+
+    response = client.post(
+        f"{PREFIX}/generate_text",
+        json={**ROUTES[0][2], "workspace_id": 1},
+        headers={
+            "Authorization": AUTH,
+            "X-User-Authorization": "agent-token-xyz",
+        },
+    )
+
+    assert response.status_code == 200
+    workspace_auth.authorize.assert_awaited_once_with(workspace_id=1, user=USER)
+    _, forwarded_auth = fake_service.generate_text.await_args.args
+    assert forwarded_auth == "Bearer agent-token-xyz"

@@ -14,7 +14,8 @@
  limitations under the License.
 -->
 
-<div class="transition-indicator-container absolute z-40 flex items-center justify-center cursor-pointer"
+<div class="transition-indicator-container absolute z-40 flex items-center justify-center"
+  [class.cursor-pointer]="!disabled"
   [style.left.px]="left" style="width: 24px; height: 24px; top: calc(50% - 12px);"
   (mousedown)="$event.stopPropagation()" (click)="$event.stopPropagation(); openModal()">
   <div

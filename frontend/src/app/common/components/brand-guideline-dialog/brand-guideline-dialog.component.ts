@@ -39,6 +39,8 @@ export class BrandGuidelineDialogComponent {
   fileName: string | null = null;
   isToneOfVoiceExpanded = false;
   isVisualStyleExpanded = false;
+  toneOfVoicePreview = '';
+  visualStylePreview = '';
 
   constructor(
     public dialogRef: MatDialogRef<BrandGuidelineDialogComponent>,
@@ -47,10 +49,41 @@ export class BrandGuidelineDialogComponent {
     private snackBar: MatSnackBar,
   ) {
     this.isEditing = !!this.data.guideline;
+    this.toneOfVoicePreview = this.getCollapsedPreview(
+      this.data.guideline?.toneOfVoiceSummary,
+    );
+    this.visualStylePreview = this.getCollapsedPreview(
+      this.data.guideline?.visualStyleSummary,
+    );
     this.form = this.fb.group({
       name: ['', [Validators.required, Validators.minLength(3)]],
       file: [null, Validators.required],
     });
+  }
+
+  getCollapsedPreview(markdown: string | null | undefined): string {
+    if (!markdown) return '';
+    return markdown
+      .replace(/^```[^\n]*$/gm, '')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
+      .replace(/^[ \t]*>[ \t]?/gm, '')
+      .replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, '')
+      .replace(/^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?$/gm, '')
+      .replace(/^[ \t]*(?:[-*+]|\d+\.)[ \t]+/gm, '')
+      .replace(/`([^`\n]+)`/g, '$1')
+      .replace(/~~([^~\n]+)~~/g, '$1')
+      .replace(/\*\*(\S(?:[^*\n]*\S)?)\*\*/g, '$1')
+      .replace(/(?<!\*)\*(\S(?:[^*\n]*\S)?)\*(?!\*)/g, '$1')
+      .replace(/\*\*(\S(?:[^*\n]*\S)?)\*\*/g, '$1')
+      .replace(/\*(\S(?:[^*\n]*\S)?)\*/g, '$1')
+      .replace(/(^|[\s(])__([^\n]+?)__(?=[\s).,!?:;]|$)/g, '$1$2')
+      .replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,!?:;]|$)/g, '$1$2')
+      .replace(/\|/g, ' ')
+      .replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   onFileSelected(event: Event): void {
@@ -82,14 +115,17 @@ export class BrandGuidelineDialogComponent {
   }
 
   onUpload(): void {
+    if (!this.data.canEdit) return;
     this.dialogRef.close(this.form.value);
   }
 
   onDelete(): void {
+    if (!this.data.canEdit) return;
     this.dialogRef.close({delete: true});
   }
 
   replaceGuideline(): void {
+    if (!this.data.canEdit) return;
     this.isEditing = false;
   }
 

@@ -16,18 +16,19 @@ name: Backend Quality
 
 on:
   pull_request:
-    types: [opened, synchronize]
-    branches:
-      - main
-      - develop
-      - test
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'backend/**'
+      - '.github/workflows/backend-tests.yml'
+
+permissions: {}
 
 jobs:
   test:
     name: Lint & Test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     services:
       postgres:
         image: postgres:15-alpine
@@ -46,6 +47,7 @@ jobs:
     env:
       PROJECT_ID: 'dummy-project-id'
       ENVIRONMENT: 'local'
+      REQUIRE_POSTGRES_TESTS: '1'
       DATABASE_URL: 'postgresql+asyncpg://studio_user:studio_password@localhost:5432/creative_studio'
       DB_HOST: 'localhost'
       DB_PORT: '5432'
@@ -57,15 +59,15 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
     - name: Set up Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
       with:
         python-version: '3.12'
 
     - name: Set up uv
-      uses: astral-sh/setup-uv@v5
+      uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
       with:
         enable-cache: true
         cache-dependency-glob: "backend/uv.lock"

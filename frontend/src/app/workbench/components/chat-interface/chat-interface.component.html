@@ -19,6 +19,7 @@
     <h5 class="text-lg font-semibold">Izumi Agent</h5>
     <button
       mat-icon-button
+      *ngIf="!readOnly()"
       (click)="startNewChat()"
       class="text-gray-500 hover:text-gray-700"
       title="New Chat"
@@ -41,9 +42,10 @@
     [class.opacity-60]="isSessionLocked()"
     [attr.aria-busy]="isSessionLocked()"
     [title]="isSessionLocked() ? 'Loading conversation…' : ''"
-    *ngIf="sessions().length > 0"
+    *ngIf="sessions().length > 0 || expiredSessions().length > 0"
   >
     <studio-dropdown
+      #sessionPicker
       [options]="dropdownOptions()"
       [value]="currentSessionId"
       (valueChange)="onSessionChange($event)"
@@ -53,6 +55,7 @@
     ></studio-dropdown>
     <button
       mat-icon-button
+      *ngIf="!readOnly()"
       (click)="deleteChat()"
       [disabled]="isSessionLocked()"
       class="text-red-500 hover:text-red-700"
@@ -92,7 +95,10 @@
           </span>
         </div>
         <p class="text-xs text-neutral-200 leading-relaxed">{{ msg.text }}</p>
-        <div class="flex justify-end pt-1" *ngIf="isRetryableError(msg)">
+        <div
+          class="flex justify-end pt-1"
+          *ngIf="isRetryableError(msg) && !readOnly()"
+        >
           <span
             [matTooltip]="
               canRetry()
@@ -224,19 +230,19 @@
         {{ msg.timestamp | date: 'shortTime' }}
       </div>
     </div>
-    <div *ngIf="isLoadingHistory()" class="chat-bubble agent">
+    <div *ngIf="isLoadingHistory() && !viewOnly()" class="chat-bubble agent">
       <div class="text-sm text-gray-400">Loading history...</div>
     </div>
-    <div *ngIf="isTyping()" class="chat-bubble agent">
+    <div *ngIf="isTyping() && !viewOnly()" class="chat-bubble agent">
       <div class="typing-indicator">
         <span></span><span></span><span></span>
       </div>
     </div>
   </div>
 
-  <!-- Selected Images Preview -->
+  <!-- Selected Images Preview (the composer's: hidden with it when view-only) -->
   <div
-    *ngIf="selectedImages().length > 0"
+    *ngIf="selectedImages().length > 0 && !readOnly()"
     class="flex gap-2 pt-4 px-2 overflow-x-auto pb-2"
   >
     <div
@@ -274,10 +280,90 @@
     ></app-approval-gate>
   </div>
 
-  <!-- Chat Input -->
+  <!-- Restored Chat Banner: Izumi cannot continue a restored chat -->
   <div
     class="mt-2 flex flex-col gap-2"
-    *ngIf="!agentUnavailable() && !visibleApprovalGate()"
+    *ngIf="
+      isRestoredChat() && !agentUnavailable() && !isSessionLocked() && !readOnly()
+    "
+    data-testid="restored-chat-banner"
+  >
+    <div
+      class="bg-gray-800 border border-indigo-500/60 rounded-2xl px-4 py-3 flex items-start gap-3"
+    >
+      <mat-icon class="text-indigo-400 shrink-0">history</mat-icon>
+      <div class="text-sm text-gray-200 flex-1">
+        <p class="font-semibold text-white">Restored chat</p>
+        <p class="opacity-80">
+          Its storyboard and timeline are back, but its messages are gone and
+          Izumi does not remember it. Edit them by hand, or start a new chat to
+          keep working with Izumi.
+        </p>
+      </div>
+    </div>
+    <div class="flex justify-end">
+      <studio-button
+        variant="primary"
+        size="small"
+        shape="pill"
+        data-testid="restored-chat-new-chat"
+        (click)="startNewChat()"
+      >
+        <span class="flex items-center gap-1">
+          <mat-icon class="!w-4 !h-4 !text-[16px] leading-4"
+            >add_comment</mat-icon
+          >
+          New chat
+        </span>
+      </studio-button>
+    </div>
+  </div>
+
+  <!-- View-only Banner: the caller may not write in this workspace (a private
+       workspace's viewer) -->
+  <div
+    class="mt-2 flex flex-col gap-2"
+    *ngIf="readOnly()"
+    data-testid="view-only-banner"
+  >
+    <div
+      class="bg-gray-800 border border-sky-500/60 rounded-2xl px-4 py-3 flex items-start gap-3"
+    >
+      <mat-icon class="text-sky-400 shrink-0">visibility</mat-icon>
+      <div class="text-sm text-gray-200 flex-1">
+        <p class="font-semibold text-white">View-only access</p>
+        <p class="opacity-80">
+          You can view this workspace, but you can't chat with Izumi or make
+          changes in it. Ask an owner or admin for editor access, or work in
+          My Workspace.
+        </p>
+      </div>
+    </div>
+    <div class="flex justify-end" *ngIf="canOpenPersonalWorkspace()">
+      <studio-button
+        variant="primary"
+        size="small"
+        shape="pill"
+        data-testid="view-only-open-personal"
+        (click)="openPersonalWorkspace()"
+      >
+        <span class="flex items-center gap-1">
+          <mat-icon class="!w-4 !h-4 !text-[16px] leading-4">person</mat-icon>
+          Open My Workspace
+        </span>
+      </studio-button>
+    </div>
+  </div>
+
+  <!-- Chat Input (a loaded restored chat shows its banner instead) -->
+  <div
+    class="mt-2 flex flex-col gap-2"
+    *ngIf="
+      !readOnly() &&
+      !agentUnavailable() &&
+      !visibleApprovalGate() &&
+      (!isRestoredChat() || isSessionLocked())
+    "
   >
     <div
       class="flex gap-2 bg-gray-800 border border-gray-700 rounded-2xl px-3 py-2 focus-within:border-blue-500 flex items-center"

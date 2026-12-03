@@ -15,6 +15,7 @@
 
 from fastapi import status
 import asyncio
+import datetime
 import json
 import logging
 import time
@@ -32,6 +33,7 @@ from src.projects.project_repository import StoryboardRepository
 from src.projects.project_service import ProjectService
 from src.workspaces.workspace_auth_guard import WorkspaceAuth
 from src.agents.agent_repository import AgentRepository
+from src.agents.agent_session_repository import AgentSessionRepository
 from src.agents.local_adk_client import LocalAdkAgentClient
 from src.agents.agent_dtos import (
     ChatRequestDto,
@@ -56,9 +58,14 @@ from src.agents.storyboard_state import (
     build_storyboard_delta,
 )
 from src.projects.dto.project_dto import StoryboardResponse
+from src.common.secret_redaction import (
+    REDACTED,
+    install_secret_redaction,
+    redact_secrets,
+)
 from src.database import async_session_local
 
-logger = logging.getLogger(__name__)
+logger = install_secret_redaction(logging.getLogger(__name__))
 
 # Initialize Vertex AI SDK
 vertexai.init(
@@ -88,6 +95,19 @@ ACTIVE_RUN_TTL_SECONDS = 30 * 60
 AGENT_BUSY_DETAIL = (
     "Izumi is still working on the previous step in this conversation. "
     "Wait for it to finish before sending another message."
+)
+RESTORED_CHAT_DETAIL = (
+    "This chat was restored after it expired: Izumi does not remember the "
+    "conversation and cannot continue it. Start a new chat to work with Izumi."
+)
+BUSY_CHAT_DELETE_DETAIL = (
+    "Izumi is still working in this chat. Wait for it to finish before "
+    "deleting the chat."
+)
+DELETE_CHAT_FAILED_DETAIL = "Could not delete the chat. Try again."
+CHAT_IN_OTHER_WORKSPACE_DETAIL = "The chat belongs to another workspace."
+STORYBOARD_IN_OTHER_WORKSPACE_DETAIL = (
+    "The storyboard belongs to another workspace."
 )
 _active_runs: dict[str, float] = {}
 
@@ -169,6 +189,257 @@ def safe_cast(val, to_type, default=None):
         return default
 
 
+# Session-state keys holding the end user's bearer token: ``create_session``
+# and ``chat`` store it so the agent can call Creative Studio on the user's
+# behalf. It must never travel back to a browser.
+_BUILTIN_SECRET_STATE_KEYS = frozenset({"user_auth_token"})
+_BUILTIN_SECRET_DICT_KEYS_LOWER = frozenset(
+    {
+        "authorization",
+        "x-user-authorization",
+        "user_auth_header",
+        "user_auth_token",
+    }
+)
+
+
+def _secret_state_keys() -> frozenset[str]:
+    configured = (config_service.AGENT_ENGINE_USER_AUTH_TOKEN_KEY or "").strip()
+    if configured:
+        return _BUILTIN_SECRET_STATE_KEYS | {configured}
+    return _BUILTIN_SECRET_STATE_KEYS
+
+
+def _extra_redaction_keys() -> tuple[str, ...]:
+    configured = (config_service.AGENT_ENGINE_USER_AUTH_TOKEN_KEY or "").strip()
+    if configured and configured.lower() not in _BUILTIN_SECRET_DICT_KEYS_LOWER:
+        return (configured,)
+    return ()
+
+
+def _secret_dict_keys_lower() -> frozenset[str]:
+    extra = _extra_redaction_keys()
+    if not extra:
+        return _BUILTIN_SECRET_DICT_KEYS_LOWER
+    return _BUILTIN_SECRET_DICT_KEYS_LOWER | {k.lower() for k in extra}
+
+
+def _without_secrets(values: dict) -> dict:
+    """``values`` minus the bearer-token keys."""
+    secret_keys = _secret_state_keys()
+    return {k: v for k, v in values.items() if k not in secret_keys}
+
+
+def _redact_json_value(
+    value: Any,
+    *,
+    extra_keys: tuple[str, ...],
+    secret_keys_lower: frozenset[str],
+) -> Any:
+    """Recursively redacts secret keys and token patterns in JSON-like values."""
+    if isinstance(value, str):
+        return redact_secrets(value, extra_keys=extra_keys)
+    if isinstance(value, (list, tuple)):
+        redacted_items = [
+            _redact_json_value(
+                item,
+                extra_keys=extra_keys,
+                secret_keys_lower=secret_keys_lower,
+            )
+            for item in value
+        ]
+        return (
+            tuple(redacted_items)
+            if isinstance(value, tuple)
+            else redacted_items
+        )
+    if isinstance(value, dict):
+        return {
+            k: (
+                REDACTED
+                if isinstance(k, str) and k.lower() in secret_keys_lower
+                else _redact_json_value(
+                    v,
+                    extra_keys=extra_keys,
+                    secret_keys_lower=secret_keys_lower,
+                )
+            )
+            for k, v in value.items()
+        }
+    return value
+
+
+def _redact_event(event: Any) -> Any:
+    """Drops bearer-token state deltas and redacts nested secrets in an event."""
+    extra_keys = _extra_redaction_keys()
+    secret_keys_lower = _secret_dict_keys_lower()
+    if not isinstance(event, dict):
+        return _redact_json_value(
+            event,
+            extra_keys=extra_keys,
+            secret_keys_lower=secret_keys_lower,
+        )
+    actions = event.get("actions")
+    base_event = event
+    if isinstance(actions, dict):
+        redacted_actions = {
+            key: (
+                _without_secrets(value)
+                if key in ("state_delta", "stateDelta")
+                and isinstance(value, dict)
+                else value
+            )
+            for key, value in actions.items()
+        }
+        base_event = {**event, "actions": redacted_actions}
+    return _redact_json_value(
+        base_event,
+        extra_keys=extra_keys,
+        secret_keys_lower=secret_keys_lower,
+    )
+
+
+def _serialize_and_redact_chunk(chunk: Any, chunk_count: int) -> str:
+    """Serializes a streamed agent chunk and strips secret payloads."""
+    extra_keys = _extra_redaction_keys()
+    if isinstance(chunk, str):
+        try:
+            parsed = json.loads(chunk)
+        except (ValueError, TypeError):
+            return redact_secrets(chunk, extra_keys=extra_keys)
+        return json.dumps(_redact_event(parsed))
+    try:
+        if isinstance(chunk, dict):
+            return json.dumps(_redact_event(chunk))
+        if hasattr(  # hygiene: allow-dynamic-attr (Agent Engine SDK chunk polymorphism)
+            chunk, "model_dump"
+        ):
+            return json.dumps(_redact_event(chunk.model_dump()))
+        if hasattr(  # hygiene: allow-dynamic-attr (Agent Engine SDK chunk polymorphism)
+            chunk, "to_dict"
+        ):
+            return json.dumps(_redact_event(chunk.to_dict()))
+        return json.dumps(redact_secrets(str(chunk), extra_keys=extra_keys))
+    except Exception as parse_err:  # pylint: disable=broad-exception-caught
+        logger.warning(
+            "[Agent Stream] Failed standard JSON parse/dump for chunk #%s, "
+            "falling back: %s",
+            chunk_count,
+            redact_secrets(str(parse_err), extra_keys=extra_keys),
+        )
+        return json.dumps(redact_secrets(str(chunk), extra_keys=extra_keys))
+
+
+def _redact_raw_sse_event(raw: str) -> str:
+    """Applies ``_redact_event`` and token redaction to persisted SSE payloads."""
+    if not isinstance(raw, str):
+        return raw
+    extra_keys = _extra_redaction_keys()
+    if not raw.startswith("data: "):
+        redacted_raw = redact_secrets(raw, extra_keys=extra_keys)
+        return raw if redacted_raw == raw else redacted_raw
+    body = raw[len("data: ") :]
+    stripped = body.rstrip("\r\n")
+    if not stripped or stripped == "[DONE]":
+        return raw
+    suffix = body[len(stripped) :]
+    try:
+        parsed = json.loads(stripped)
+    except (ValueError, TypeError):
+        redacted_body = redact_secrets(stripped, extra_keys=extra_keys)
+        return (
+            raw
+            if redacted_body == stripped
+            else f"data: {redacted_body}{suffix}"
+        )
+    redacted = _redact_event(parsed)
+    if redacted == parsed:
+        return raw
+    return f"data: {json.dumps(redacted)}{suffix}"
+
+
+def _session_owner_id(session: Any) -> str | None:
+    """The user id the agent backend files a session under, if it has one."""
+    if isinstance(session, dict):
+        owner = session.get("user_id") or session.get("userId")
+    else:
+        owner = getattr(session, "user_id", None) or getattr(
+            session, "userId", None
+        )
+    if isinstance(owner, bool) or not isinstance(owner, (str, int)):
+        return None
+    return str(owner) or None
+
+
+def _session_workspace_id(session: Any) -> Any:
+    """The ``workspace_id`` a session's state names, as stored, if any."""
+    if isinstance(session, dict):
+        state = session.get("session_state") or session.get("state")
+    else:
+        state = getattr(session, "session_state", None) or getattr(
+            session, "state", None
+        )
+    return state.get("workspace_id") if isinstance(state, dict) else None
+
+
+def _is_session_not_found(error: Exception) -> bool:
+    """True for the agent backend's "this session does not exist" errors.
+
+    The status code decides when the error carries one (``google.genai``'s
+    ``APIError`` and ``google.api_core``'s ``NotFound`` expose an int
+    ``code``); the message is only the fallback for errors without one.
+    That fallback never matches a bare "404": the local ADK client returns,
+    rather than raises, on a 404, so in a code-less error those digits are a
+    port (``:4040``), an id or a trace. Matching them would take an outage
+    for a deleted session.
+    """
+    code = getattr(error, "code", None)
+    if isinstance(code, int) and not isinstance(code, bool):
+        return code == 404
+    message = str(error).lower()
+    return "not found" in message
+
+
+def _listed_activity(
+    sessions: List[SessionResponseDto],
+) -> dict[str, datetime.datetime]:
+    """Each listed chat's last activity, as the agent backend reports it.
+
+    ``lastUpdateTime`` is in seconds (see ``_map_session_to_dto``). An
+    unusable value is skipped: it must never fail the listing.
+    """
+    activity: dict[str, datetime.datetime] = {}
+    for dto in sessions:
+        seconds = dto.lastUpdateTime
+        if not isinstance(seconds, (int, float)) or seconds <= 0:
+            continue
+        try:
+            activity[dto.id] = datetime.datetime.fromtimestamp(
+                seconds, tz=datetime.timezone.utc
+            )
+        except (OverflowError, OSError, ValueError):
+            continue
+    return activity
+
+
+# A project delete removes its chats this many at a time.
+_SESSION_DELETE_CONCURRENCY = 4
+
+
+class ForeignSessionError(HTTPException):
+    """A chat filed under another user: always answered with a 403.
+
+    A subclass, so the best-effort session-detail path (which logs and
+    swallows most errors) can re-raise it.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this chat.",
+        )
+
+
 class AgentService:
     def __init__(
         self,
@@ -177,12 +448,14 @@ class AgentService:
         storyboard_repo: StoryboardRepository = Depends(),
         workspace_auth: WorkspaceAuth = Depends(),
         project_service: ProjectService = Depends(),
+        agent_session_repo: AgentSessionRepository = Depends(),
     ):
         self.agent_repo = agent_repo
         self.workspace_service = workspace_service
         self.storyboard_repo = storyboard_repo
         self.workspace_auth = workspace_auth
         self.project_service = project_service
+        self.agent_session_repo = agent_session_repo
         # ENVIRONMENT=local (or USE_LOCAL_IZUMI_AGENT=true) routes the agent
         # chat to the Izumi container started from
         # genmedia-izumi-agent/demos/backend/ads_x/docker-compose.yml.
@@ -319,7 +592,9 @@ class AgentService:
     # --- Session backend helpers -------------------------------------------
     # Each helper hides whether sessions live in Vertex AI Agent Engine (the
     # default) or in the local Izumi container (ENVIRONMENT=local). The Vertex
-    # branches are the original inline calls, kept verbatim.
+    # branches are the original inline calls, kept verbatim, except that
+    # ``_sessions_delete`` runs in a worker thread: a project delete issues
+    # one per chat, and the Vertex client is synchronous.
 
     async def _sessions_list(
         self, agent_name: str, app_name: str, user_id: str
@@ -362,8 +637,9 @@ class AgentService:
                 app_name, user_id, session_id
             )
             return
-        self.client.agent_engines.sessions.delete(
-            name=f"{agent_name}/sessions/{session_id}"
+        await asyncio.to_thread(
+            self.client.agent_engines.sessions.delete,
+            name=f"{agent_name}/sessions/{session_id}",
         )
 
     async def _events_list(
@@ -402,8 +678,6 @@ class AgentService:
                 app_name, user_id, session_id, state_delta
             )
             return
-        import datetime
-
         self.client.agent_engines.sessions.events.append(
             name=f"{agent_name}/sessions/{session_id}",
             author="system",
@@ -411,6 +685,101 @@ class AgentService:
             timestamp=datetime.datetime.now(datetime.timezone.utc),
             config={"actions": {"state_delta": state_delta}},
         )
+
+    @staticmethod
+    def _ensure_session_owner(session: Any, user_id: str) -> None:
+        """Refuses a session the agent backend files under another user.
+
+        Agent Engine addresses sessions as ``{agent}/sessions/{id}`` with no
+        user scoping, so whoever knew an id could read another user's chat
+        (state, events, the stored bearer token) or write into it. The local
+        ADK API is user-scoped, so this never fires there.
+        """
+        owner = _session_owner_id(session)
+        if owner is not None and owner != user_id:
+            raise ForeignSessionError()
+
+    @staticmethod
+    def _ensure_chat_workspace(
+        chat_workspace_id: Any, workspace_id: int | None
+    ) -> None:
+        """Refuses (400) a ``workspace_id`` other than the chat's own.
+
+        Like ``restore_session``. Nothing to compare when either is unknown.
+        Session state is JSON, so the chat's id may come back as a string
+        or a float; a value that is not a number matches no workspace.
+        """
+        if workspace_id is None or chat_workspace_id is None:
+            return
+        if safe_cast(chat_workspace_id, int) != workspace_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=CHAT_IN_OTHER_WORKSPACE_DETAIL,
+            )
+
+    async def _get_session_or_none(
+        self, agent_name: str, app_name: str, user_id: str, session_id: str
+    ) -> Any:
+        """The session, or ``None`` when the agent backend does not know it.
+
+        Any other failure raises: no authorization decision is taken on a
+        session that could not be read.
+        """
+        try:
+            return await self._sessions_get(
+                agent_name, app_name, user_id, session_id
+            )
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            if _is_session_not_found(e):
+                return None
+            logger.error("Could not read session %s: %s", session_id, e)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Could not verify the chat. Try again.",
+            ) from e
+
+    async def _ensure_chat_owner(
+        self,
+        app_name: str,
+        user_id: str,
+        session_id: str,
+        workspace_id: int | None = None,
+    ) -> Any:
+        """Refuses to run a foreign chat (403), or in another workspace (400).
+
+        ``chat()`` appends the caller's bearer token to the session before
+        the agent validates the run's user, and Agent Engine addresses
+        ``{agent}/sessions/{id}`` with no user scoping: without this check,
+        a known id let a caller plant their token in someone else's chat.
+        The registry answers for every chat created or listed here (one
+        indexed lookup); only an unregistered chat costs a session read. An
+        unknown session passes: the run itself then fails. Returns the
+        chat's registry row, or None for an unregistered chat.
+
+        ``workspace_id`` (the caller's) must then name the chat's workspace:
+        the registry row's or, for an unregistered chat, the one its session
+        state names (``_ensure_chat_workspace``). Without that, a member
+        removed from a private workspace kept running its chats by naming a
+        workspace they can still use, and a run told another workspace filed
+        its storyboards and timelines there while the chat stayed in its
+        own. ``chat()`` authorizes the chat's workspace.
+        """
+        row = await self.agent_session_repo.get(session_id)
+        if row is not None:
+            if str(row.user_id) != user_id:
+                raise ForeignSessionError()
+            self._ensure_chat_workspace(row.workspace_id, workspace_id)
+            return row
+        agent_name = self._get_validated_agent_name(app_name)
+        session = await self._get_session_or_none(
+            agent_name, app_name, user_id, session_id
+        )
+        if session is not None:
+            self._ensure_session_owner(session, user_id)
+            self._ensure_chat_workspace(
+                _session_workspace_id(session), workspace_id
+            )
+        return None
 
     def _map_session_to_dto(
         self,
@@ -456,6 +825,7 @@ class AgentService:
                 mapped_events.append(sanitize_serializable(e))
             else:
                 mapped_events.append(str(e))
+        mapped_events = [_redact_event(e) for e in mapped_events]
 
         if isinstance(session, dict):
             s_state = session.get("session_state") or session.get("state", {})
@@ -481,7 +851,11 @@ class AgentService:
                     or fallback_user_id
                     or ""
                 ),
-                state=s_state if isinstance(s_state, dict) else {},
+                state=(
+                    _without_secrets(s_state)
+                    if isinstance(s_state, dict)
+                    else {}
+                ),
                 lastUpdateTime=(
                     s_time if isinstance(s_time, (int, float)) else None
                 ),
@@ -512,7 +886,7 @@ class AgentService:
         s_state = getattr(session, "session_state", None) or getattr(
             session, "state", {}
         )
-        s_state = s_state if isinstance(s_state, dict) else {}
+        s_state = _without_secrets(s_state) if isinstance(s_state, dict) else {}
 
         s_time = getattr(session, "update_time", None) or getattr(
             session, "last_update_time", None
@@ -536,8 +910,22 @@ class AgentService:
         request: Request,
         workspace_id: int | None = None,
         appName: str = APP_NAME,
+        project_id: int | None = None,
+        include_expired: bool = False,
     ) -> List[SessionResponseDto]:
         try:
+            if project_id is not None:
+                # Owner-only: authorizes the project (and its workspace).
+                project = await self.project_service.get_project(
+                    current_user, project_id
+                )
+                if workspace_id is None:
+                    workspace_id = project.workspace_id
+                elif project.workspace_id != workspace_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="The project belongs to another workspace.",
+                    )
             if workspace_id is not None:
                 await self.workspace_auth.authorize(
                     workspace_id=workspace_id,
@@ -572,6 +960,15 @@ class AgentService:
                             self._map_session_to_dto(s, appName, user_id)
                         )
 
+            if workspace_id is not None:
+                mapped_sessions = await self._apply_session_registry(
+                    current_user,
+                    workspace_id,
+                    mapped_sessions,
+                    project_id,
+                    include_expired=include_expired,
+                    app_name=appName,
+                )
             return mapped_sessions
         except HTTPException:
             raise
@@ -588,13 +985,24 @@ class AgentService:
         request: Request,
         workspace_id: int | None = None,
         appName: str = APP_NAME,
+        project_id: int | None = None,
     ) -> SessionResponseDto:
         try:
             if workspace_id is not None:
-                await self.workspace_auth.authorize(
+                await self.workspace_auth.authorize_write(
                     workspace_id=workspace_id,
                     user=current_user,
                 )
+
+            # Pick the chat's project before creating the agent session, so a
+            # refused project never leaves an orphan session behind.
+            project = None
+            if project_id is not None or workspace_id is not None:
+                project = await self.project_service.resolve_project_for_write(
+                    current_user, workspace_id, project_id=project_id
+                )
+                if workspace_id is None:
+                    workspace_id = project.workspace_id
 
             agent_name = self._get_validated_agent_name(appName)
             agent_config = self._get_agent_config(appName)
@@ -609,7 +1017,14 @@ class AgentService:
                 agent_name, appName, user_id, state_data
             )
             session = getattr(op, "response", None) or op
-            return self._map_session_to_dto(session, appName, user_id)
+            dto = self._map_session_to_dto(session, appName, user_id)
+            if project is not None:
+                row = await self.agent_session_repo.register(
+                    dto.id, project.id, current_user.id, workspace_id, appName
+                )
+                if row is not None:
+                    self._apply_registry_row(dto, row)
+            return dto
         except HTTPException:
             raise
         except Exception as e:
@@ -638,9 +1053,11 @@ class AgentService:
 
         if storyboard_id is not None:
             try:
-                storyboard = await self.project_service.get_storyboard(
-                    storyboard_id
+                storyboard = await self._load_authorized_storyboard(
+                    current_user, storyboard_id, workspace_id
                 )
+            except HTTPException:
+                raise
             except Exception as e:
                 logger.error(
                     f"Error retrieving storyboard {storyboard_id}: {e}"
@@ -653,72 +1070,107 @@ class AgentService:
                 raise HTTPException(
                     status_code=404, detail="Storyboard not found"
                 )
-            if storyboard.user_id != current_user.id:
-                raise HTTPException(
-                    status_code=403,
-                    detail="Not authorized to access this storyboard",
-                )
             if storyboard.session_id:
                 resolved_session_id = storyboard.session_id
 
         elif resolved_session_id is not None:
             storyboards = await self.project_service.list_storyboards(
-                workspace_id=workspace_id, session_id=resolved_session_id
+                workspace_id=workspace_id,
+                session_id=resolved_session_id,
+                user_id=current_user.id,
             )
             if storyboards:
                 storyboard = storyboards[0]
 
         session_dto = None
         if resolved_session_id is not None:
+            # Decided by the registry before the agent backend is read: a
+            # chat of another user, or of another workspace, must never get
+            # a session re-created and registered for the caller.
+            chat_app = appName
+            row = await self.agent_session_repo.get(resolved_session_id)
+            if row is not None:
+                if row.user_id != current_user.id:
+                    raise ForeignSessionError()
+                self._ensure_chat_workspace(row.workspace_id, workspace_id)
+                # The agent the chat was created with, like restore_session.
+                chat_app = row.app_name or appName
             try:
-                agent_name = self._get_validated_agent_name(appName)
-                try:
-                    session = await self._sessions_get(
-                        agent_name, appName, user_id, resolved_session_id
-                    )
-
-                    if session is None:
-                        raise ValueError("Session not found")
-                except Exception as inner_e:
-                    if "Session not found" in str(inner_e) or "404" in str(
-                        inner_e
+                agent_name = self._get_validated_agent_name(chat_app)
+                # Only a session the agent backend reports missing is
+                # re-created: that moves the chat and can mark it restored,
+                # so a failed read (raised here) must leave it alone.
+                session = await self._get_session_or_none(
+                    agent_name, chat_app, user_id, resolved_session_id
+                )
+                if session is None:
+                    if not await self._may_recreate_session(
+                        current_user, workspace_id, resolved_session_id
                     ):
-                        logger.warning(
-                            f"Session {resolved_session_id} not found. Re-creating dynamic session."
+                        # Read-only: the detail comes back without the
+                        # session, as after a failed read.
+                        return SessionDetailResponseDto(
+                            session=None, storyboard=storyboard
                         )
-                        auth_header = request.headers.get("Authorization", "")
-                        agent_config = self._get_agent_config(appName)
-                        auth_key = agent_config.get(
-                            "token_key", "user_auth_token"
+                    logger.warning(
+                        "Session %s not found. Re-creating dynamic session.",
+                        resolved_session_id,
+                    )
+                    auth_header = request.headers.get("Authorization", "")
+                    agent_config = self._get_agent_config(chat_app)
+                    auth_key = agent_config.get("token_key", "user_auth_token")
+                    state_data = {
+                        "workspace_id": workspace_id,
+                        auth_key: auth_header,
+                    }
+                    op = await self._sessions_create(
+                        agent_name, chat_app, user_id, state_data
+                    )
+                    session = getattr(op, "response", None) or op
+                    new_session_id = (
+                        getattr(session, "id", None)
+                        if not isinstance(session, dict)
+                        else session.get("id")
+                    )
+                    if new_session_id:
+                        # Every storyboard of the chat follows it, as in
+                        # restore_session (owner-scoped).
+                        await self.storyboard_repo.reassign_session(
+                            resolved_session_id,
+                            new_session_id,
+                            current_user.id,
                         )
-                        state_data = {
-                            "workspace_id": workspace_id,
-                            auth_key: auth_header,
-                        }
-                        op = await self._sessions_create(
-                            agent_name, appName, user_id, state_data
-                        )
-                        session = getattr(op, "response", None) or op
-                        new_session_id = (
-                            getattr(session, "id", None)
-                            if not isinstance(session, dict)
-                            else session.get("id")
-                        )
-                        if storyboard and new_session_id:
-                            await self.storyboard_repo.update(
-                                storyboard.id, {"session_id": new_session_id}
-                            )
+                        if storyboard:
+                            # The bulk move missed it when it had no chat
+                            # yet: it is linked to this one, as before.
+                            if storyboard.session_id != resolved_session_id:
+                                await self.storyboard_repo.update(
+                                    storyboard.id,
+                                    {"session_id": new_session_id},
+                                )
                             storyboard.session_id = new_session_id
-                        if new_session_id:
-                            resolved_session_id = new_session_id
-                    else:
-                        raise inner_e
+                        await self._register_recreated_session(
+                            current_user,
+                            workspace_id,
+                            resolved_session_id,
+                            new_session_id,
+                            storyboard,
+                            chat_app,
+                        )
+                        resolved_session_id = new_session_id
+
+                # Owner-only chats: Agent Engine reads sessions by id alone.
+                self._ensure_session_owner(session, user_id)
+                if row is None:
+                    self._ensure_chat_workspace(
+                        _session_workspace_id(session), workspace_id
+                    )
 
                 events_list = []
                 try:
                     events_list = await self._events_list(
                         agent_name,
-                        appName,
+                        chat_app,
                         user_id,
                         resolved_session_id,
                         session,
@@ -729,9 +1181,16 @@ class AgentService:
                     )
 
                 session_dto = self._map_session_to_dto(
-                    session, appName, user_id, events=events_list
+                    session, chat_app, user_id, events=events_list
                 )
+                await self._attach_session_registry(current_user, session_dto)
             except Exception as e:
+                # Authorization and workspace mismatches are not best-effort
+                # failures.
+                if isinstance(e, ForeignSessionError) or (
+                    isinstance(e, HTTPException) and e.status_code < 500
+                ):
+                    raise
                 logger.error(
                     f"Unexpected error fetching session {resolved_session_id} details: {e}",
                     exc_info=True,
@@ -739,7 +1198,7 @@ class AgentService:
 
         if storyboard_id is None and session_dto is not None:
             storyboard = await self._prefer_session_storyboard(
-                session_dto.state, storyboard, current_user
+                session_dto.state, storyboard, current_user, workspace_id
             )
 
         if storyboard is None and resolved_session_id is None:
@@ -752,17 +1211,44 @@ class AgentService:
             session=session_dto, storyboard=storyboard
         )
 
+    async def _load_authorized_storyboard(
+        self, current_user: UserModel, storyboard_id: int, workspace_id: int
+    ) -> StoryboardResponse | None:
+        """Loads a storyboard for the session detail, authorized first.
+
+        Loading presigns a URL per scene, so nothing loads until
+        ``authorize_storyboard`` passes (owner, then ``ProjectAuth``: access
+        to the project's own workspace) and that workspace is the requested
+        one (400 ``STORYBOARD_IN_OTHER_WORKSPACE_DETAIL``), like a chat's.
+        Checking the owner after the load presigned every probed id, and
+        authorizing only the requested workspace let a member removed from
+        a private workspace keep reading their storyboards in it by naming
+        a workspace they can still use.
+        """
+        project = await self.project_service.authorize_storyboard(
+            current_user, storyboard_id
+        )
+        if project.workspace_id != workspace_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=STORYBOARD_IN_OTHER_WORKSPACE_DETAIL,
+            )
+        return await self.project_service.get_storyboard(storyboard_id)
+
     async def _prefer_session_storyboard(
         self,
         state: Any,
         storyboard: StoryboardResponse | None,
         current_user: UserModel,
+        workspace_id: int,
     ) -> StoryboardResponse | None:
         """Swaps in the storyboard the agent's state calls current.
 
         A session that restarted its pipeline before the create-or-reuse path
         existed owns several records; the newest row is a good guess, but
         ``current_storyboard_id`` is the one the agent renders and saves to.
+        That id comes from session state, so it goes through the same checks
+        as a ``storyboard_id`` query (``_load_authorized_storyboard``).
         Falls back to ``storyboard`` on any problem.
         """
         if not isinstance(state, dict):
@@ -771,13 +1257,15 @@ class AgentService:
         if current_id is None or (storyboard and storyboard.id == current_id):
             return storyboard
         try:
-            candidate = await self.project_service.get_storyboard(current_id)
+            candidate = await self._load_authorized_storyboard(
+                current_user, current_id, workspace_id
+            )
         except Exception as e:
             logger.warning(
                 f"Could not load current_storyboard_id={current_id}: {e}"
             )
             return storyboard
-        if candidate is None or candidate.user_id != current_user.id:
+        if candidate is None:
             return storyboard
         return candidate
 
@@ -803,6 +1291,8 @@ class AgentService:
             )
             if session is None:
                 raise HTTPException(status_code=404, detail="Session not found")
+            # Owner-only chats: Agent Engine reads sessions by id alone.
+            self._ensure_session_owner(session, user_id)
 
             # Extract workspace_id from session state and authorize
             s_state = getattr(session, "session_state", None)
@@ -851,40 +1341,88 @@ class AgentService:
     ) -> dict:
         try:
             if workspace_id is not None:
-                await self.workspace_auth.authorize(
+                await self.workspace_auth.authorize_write(
                     workspace_id=workspace_id,
                     user=current_user,
                 )
 
-            agent_name = self._get_validated_agent_name(appName)
-
-            # Fetch session to extract workspace_id and authorize
-            try:
-                session = await self._sessions_get(
-                    agent_name, appName, user_id, session_id
-                )
-                if session:
-                    s_state = getattr(session, "session_state", None)
-                    if isinstance(session, dict):
-                        s_state = session.get("session_state") or s_state
-
-                    s_workspace_id = None
-                    if isinstance(s_state, dict):
-                        s_workspace_id = s_state.get("workspace_id")
-
-                    if s_workspace_id is not None:
-                        await self.workspace_auth.authorize(
-                            workspace_id=int(s_workspace_id),
-                            user=current_user,
-                        )
-            except Exception as e_err:
-                logger.warning(
-                    f"Could not retrieve session for delete authorization: {e_err}"
+            # Chats are owner-only: the registry knows who created this one.
+            registry_row = await self.agent_session_repo.get(session_id)
+            if (
+                registry_row is not None
+                and registry_row.user_id != current_user.id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You do not have permission to delete this chat.",
                 )
 
-            await self._sessions_delete(
-                agent_name, appName, user_id, session_id
+            # The agent the chat was created with, like restore_session. Read
+            # under the request's appName (ads_x by default), another agent's
+            # chat looked gone: only its row was deleted, past the run guard,
+            # and the live session came back untitled in the default project.
+            chat_app = (
+                registry_row.app_name if registry_row is not None else None
+            ) or appName
+            agent_name = self._get_validated_agent_name(chat_app)
+
+            # The session itself is checked too, and nothing is deleted after
+            # a failed read: Agent Engine addresses sessions by id alone, so a
+            # chat the registry does not know yet has no other owner check.
+            session = await self._get_session_or_none(
+                agent_name, chat_app, user_id, session_id
             )
+            if session is None:
+                if registry_row is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Session not found",
+                    )
+                # An expired chat has no session state to name its workspace:
+                # the registry row's workspace is checked instead.
+                await self.workspace_auth.authorize_write(
+                    workspace_id=registry_row.workspace_id,
+                    user=current_user,
+                )
+            else:
+                self._ensure_session_owner(session, user_id)
+                s_state = getattr(session, "session_state", None)
+                if isinstance(session, dict):
+                    s_state = session.get("session_state") or s_state
+                s_workspace_id = (
+                    s_state.get("workspace_id")
+                    if isinstance(s_state, dict)
+                    else None
+                )
+                # Like the expired-chat branch: the registry still names the
+                # workspace when the live state does not.
+                if s_workspace_id is None and registry_row is not None:
+                    s_workspace_id = registry_row.workspace_id
+                if s_workspace_id is not None:
+                    await self.workspace_auth.authorize_write(
+                        workspace_id=int(s_workspace_id),
+                        user=current_user,
+                    )
+                # Deleting the session under a live run kills it at its next
+                # append_event. Checked after the owner and workspace checks,
+                # so a foreign chat still answers 403, and with no await
+                # before the delete, so no run can start in between.
+                if _is_run_active(session_id):
+                    logger.warning(
+                        "[Projects] Refusing to delete chat %s: a run is "
+                        "still active",
+                        session_id,
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=BUSY_CHAT_DELETE_DETAIL,
+                    )
+                await self._sessions_delete(
+                    agent_name, chat_app, user_id, session_id
+                )
+            # A chat already gone from the agent backend only loses its row.
+            if registry_row is not None:
+                await self.agent_session_repo.delete(session_id)
             return {"status": "success"}
         except HTTPException:
             raise
@@ -892,7 +1430,496 @@ class AgentService:
             logger.error(
                 f"Unexpected error deleting session: {e}", exc_info=True
             )
-            raise HTTPException(status_code=500, detail=str(e))
+            # Never str(e): it can name internal resources (the Agent Engine
+            # session path), and the chat shows the detail to the user.
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=DELETE_CHAT_FAILED_DETAIL,
+            ) from e
+
+    # --- Session registry (projects) ---------------------------------------
+    # ``agent_sessions`` maps every chat to a project and stores its title.
+    # Agent Engine stays the source of truth for the conversation itself.
+
+    @staticmethod
+    def _apply_registry_row(
+        dto: SessionResponseDto, row: Any
+    ) -> SessionResponseDto:
+        dto.projectId = row.project_id
+        dto.title = row.title
+        dto.summary = row.summary
+        dto.restored = row.restored_at is not None
+        return dto
+
+    async def _apply_session_registry(
+        self,
+        current_user: UserModel,
+        workspace_id: int,
+        sessions: List[SessionResponseDto],
+        project_id: int | None = None,
+        include_expired: bool = False,
+        app_name: str = APP_NAME,
+    ) -> List[SessionResponseDto]:
+        """Places every listed chat in a project and attaches its metadata.
+
+        Chats Creative Studio has never registered (created before projects
+        existed, or through the ADK dev UI) are adopted into the user's
+        default project. Registry rows whose chat is missing from the
+        listing are kept: a partial Agent Engine listing must never erase
+        titles or project membership. A registered chat without recorded
+        activity takes the listing's update time: it orders
+        ``latest_session_id``, which otherwise picked an arbitrary chat
+        (possibly one that no longer exists). ``project_id`` then narrows
+        the result. A chat registered in another workspace is never listed:
+        adoption skips it, and opening or running it from this workspace
+        answers 400. With ``include_expired``, the kept rows of ``app_name``
+        are appended as expired chats (see ``_expired_session_dtos``).
+        Adopting and seeding write, so a read-only member gets the
+        registered chats as they are, and their unregistered ones stay
+        unlisted until a listing with write access files them
+        (``_may_update_chat_registry``).
+        """
+        registry = await self.agent_session_repo.map_for_user_workspace(
+            current_user.id, workspace_id
+        )
+        listed_activity = _listed_activity(sessions)
+        orphans = [s.id for s in sessions if s.id not in registry]
+        unseeded = {
+            session_id: used_at
+            for session_id, used_at in listed_activity.items()
+            if session_id in registry
+            and registry[session_id].last_used_at is None
+        }
+        if (orphans or unseeded) and not await self._may_update_chat_registry(
+            current_user, workspace_id
+        ):
+            orphans, unseeded = [], {}
+        if orphans:
+            default_project = (
+                await self.project_service.resolve_project_for_write(
+                    current_user, workspace_id
+                )
+            )
+            await self.agent_session_repo.adopt(
+                orphans,
+                default_project.id,
+                current_user.id,
+                workspace_id,
+                last_used=listed_activity,
+            )
+            registry = await self.agent_session_repo.map_for_user_workspace(
+                current_user.id, workspace_id
+            )
+        if unseeded:
+            await self.agent_session_repo.seed_last_used(
+                current_user.id, unseeded
+            )
+        result: List[SessionResponseDto] = []
+        for dto in sessions:
+            row = registry.get(dto.id)
+            if row is None:
+                # Registered in another workspace (adoption skips it): this
+                # workspace refuses to open or run it, so it is never listed.
+                # Nor is a chat a read-only caller could not file.
+                continue
+            if project_id is not None and row.project_id != project_id:
+                continue
+            result.append(self._apply_registry_row(dto, row))
+        if include_expired:
+            expired = self._expired_session_dtos(
+                registry, sessions, project_id, app_name
+            )
+            if expired:
+                # Only a chat that still owns a storyboard can be restored.
+                restorable = (
+                    await self.storyboard_repo.session_ids_with_storyboards(
+                        current_user.id, [dto.id for dto in expired]
+                    )
+                )
+                for dto in expired:
+                    dto.restorable = dto.id in restorable
+            result.extend(expired)
+        return result
+
+    async def _may_update_chat_registry(
+        self, current_user: UserModel, workspace_id: int
+    ) -> bool:
+        """Whether a listing may file and seed the caller's chats.
+
+        Adopting unregistered chats (into the default project, which
+        ``resolve_project_for_write`` creates when missing) and seeding
+        their activity times are writes, so they need write access
+        (``authorize_write``). The adoption's own check used to refuse the
+        whole listing to a read-only member (a ``VIEWER`` of a private
+        workspace), even when their only unregistered chat was one
+        registered in another workspace, which adoption skips anyway.
+        Asked only when there is something to write.
+        """
+        try:
+            await self.workspace_auth.authorize_write(
+                workspace_id=workspace_id, user=current_user
+            )
+        except HTTPException as e:
+            logger.info(
+                "[Projects] Listing chats in workspace %s without filing or "
+                "seeding them: %s",
+                workspace_id,
+                e.detail,
+            )
+            return False
+        return True
+
+    @staticmethod
+    def _expired_session_dtos(
+        registry: dict[str, Any],
+        listed: List[SessionResponseDto],
+        project_id: int | None,
+        app_name: str,
+    ) -> List[SessionResponseDto]:
+        """The registered chats the agent backend no longer has, newest first.
+
+        Agent Engine sessions expire and a local Izumi store can be reset,
+        while the chat's registry row (project, title, activity) survives.
+        Only rows with recorded activity count: Creative Studio saw those
+        chats alive. Rows without any are the dead ids the projects backfill
+        took from old storyboards (chats deleted before projects existed),
+        which must not come back. A chat deleted outside the Workbench after
+        it was listed cannot be told apart and shows as expired too. Rows of
+        another agent app belong to that app's listing.
+        """
+        listed_ids = {dto.id for dto in listed}
+        rows = [
+            row
+            for session_id, row in registry.items()
+            if session_id not in listed_ids
+            and row.last_used_at is not None
+            and (row.app_name or APP_NAME) == app_name
+            and (project_id is None or row.project_id == project_id)
+        ]
+        rows.sort(key=lambda row: row.last_used_at, reverse=True)
+        return [
+            SessionResponseDto(
+                id=row.session_id,
+                appName=row.app_name or app_name,
+                userId=str(row.user_id),
+                lastUpdateTime=row.last_used_at.timestamp(),
+                projectId=row.project_id,
+                title=row.title,
+                summary=row.summary,
+                expired=True,
+                restored=row.restored_at is not None,
+            )
+            for row in rows
+        ]
+
+    async def _attach_session_registry(
+        self, current_user: UserModel, dto: SessionResponseDto
+    ) -> None:
+        """Best effort: the session detail must not fail over its metadata."""
+        try:
+            row = await self.agent_session_repo.get(dto.id)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            logger.warning(
+                "[Projects] Could not read the registry for session %s: %s",
+                dto.id,
+                e,
+            )
+            return
+        if row is not None and row.user_id == current_user.id:
+            self._apply_registry_row(dto, row)
+
+    async def _may_recreate_session(
+        self, current_user: UserModel, workspace_id: int, session_id: str
+    ) -> bool:
+        """Whether the session detail may re-create a missing chat session.
+
+        Re-creating writes: a new agent session holding the caller's token,
+        the chat's storyboards and its registry row, which it can mark
+        restored. Like ``restore_session``, it needs write access
+        (``authorize_write``) to the chat's workspace, which
+        ``_ensure_chat_workspace`` made the requested one. A read-only
+        member (a ``VIEWER`` of a private workspace) only reads: the chat
+        is left alone, and the detail comes back without its session.
+        """
+        try:
+            await self.workspace_auth.authorize_write(
+                workspace_id=workspace_id, user=current_user
+            )
+        except HTTPException as e:
+            logger.info(
+                "Session %s is missing; not re-created without write access "
+                "to workspace %s: %s",
+                session_id,
+                workspace_id,
+                e.detail,
+            )
+            return False
+        return True
+
+    async def _register_recreated_session(
+        self,
+        current_user: UserModel,
+        workspace_id: int,
+        old_session_id: str | None,
+        new_session_id: str,
+        storyboard: StoryboardResponse | None,
+        app_name: str,
+    ) -> None:
+        """Keeps a chat the detail endpoint re-created in its project.
+
+        A chat that comes back with a storyboard is marked restored: the new
+        session has no memory of it, and an agent run would reuse, and
+        overwrite, that storyboard. Without one there is nothing to protect.
+        Best effort, like the recovery path that calls it.
+        """
+        restored = storyboard is not None
+        try:
+            if (
+                old_session_id
+                and await self.agent_session_repo.replace_session_id(
+                    old_session_id,
+                    new_session_id,
+                    current_user.id,
+                    restored=restored,
+                )
+            ):
+                return
+            project_id = storyboard.project_id if storyboard else None
+            if project_id is None:
+                project = await self.project_service.resolve_project_for_write(
+                    current_user, workspace_id
+                )
+                project_id = project.id
+            await self.agent_session_repo.register(
+                new_session_id,
+                project_id,
+                current_user.id,
+                workspace_id,
+                app_name,
+                restored=restored,
+            )
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            logger.warning(
+                "[Projects] Could not register re-created session %s: %s",
+                new_session_id,
+                e,
+            )
+
+    async def restore_session(
+        self,
+        current_user: UserModel,
+        user_id: str,
+        session_id: str,
+        request: Request,
+        workspace_id: int | None = None,
+        app_name: str = APP_NAME,
+    ) -> SessionResponseDto:
+        """Restores an expired chat: the same chat on a new agent session.
+
+        The chat's registry row (project, title) and its storyboards move to
+        a re-created session, and the row is marked restored. Izumi has no
+        memory of the conversation, so ``chat()`` refuses to run there: the
+        storyboard and timeline are edited by hand, and no new agent run can
+        reuse, and overwrite, them.
+
+        Owner-only: 404 for an unknown chat, 409 while the agent still has
+        the session or when the chat owns no storyboard (nothing to
+        restore). Nothing is created before these checks pass. A concurrent
+        restore that loses the race gets 409 and leaves nothing behind.
+        """
+        row = await self.agent_session_repo.get(session_id)
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found"
+            )
+        if row.user_id != current_user.id:
+            raise ForeignSessionError()
+        if workspace_id is not None and row.workspace_id != workspace_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=CHAT_IN_OTHER_WORKSPACE_DETAIL,
+            )
+        await self.workspace_auth.authorize_write(
+            workspace_id=row.workspace_id, user=current_user
+        )
+
+        chat_app = row.app_name or app_name
+        agent_name = self._get_validated_agent_name(chat_app)
+        if (
+            await self._get_session_or_none(
+                agent_name, chat_app, user_id, session_id
+            )
+            is not None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This chat has not expired.",
+            )
+        owned = await self.storyboard_repo.session_ids_with_storyboards(
+            current_user.id, [session_id]
+        )
+        if session_id not in owned:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This chat has no storyboard to restore.",
+            )
+
+        auth_key = self._get_agent_config(chat_app).get(
+            "token_key", "user_auth_token"
+        )
+        state_data = {
+            "workspace_id": row.workspace_id,
+            auth_key: request.headers.get("Authorization", ""),
+        }
+        op = await self._sessions_create(
+            agent_name, chat_app, user_id, state_data
+        )
+        session = getattr(op, "response", None) or op
+        dto = self._map_session_to_dto(session, chat_app, user_id)
+        # Moving the registry row claims the chat: a concurrent restore (a
+        # double click) finds it gone and drops its own session.
+        if not await self.agent_session_repo.replace_session_id(
+            session_id, dto.id, current_user.id, restored=True
+        ):
+            await self.delete_sessions_best_effort(
+                current_user, {dto.id: chat_app}
+            )
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This chat was already restored.",
+            )
+        await self.storyboard_repo.reassign_session(
+            session_id, dto.id, current_user.id
+        )
+        # A fresh read: the bulk UPDATE expired the row's timestamps.
+        restored_row = await self.agent_session_repo.get(dto.id)
+        if restored_row is not None:
+            self._apply_registry_row(dto, restored_row)
+        logger.info(
+            "[Projects] Restored expired chat %s as %s", session_id, dto.id
+        )
+        return dto
+
+    async def update_session_metadata(
+        self,
+        current_user: UserModel,
+        session_id: str,
+        title: str | None = None,
+        summary: str | None = None,
+        app_name: str = APP_NAME,
+    ) -> SessionResponseDto:
+        """Sets a chat's server-side title/summary (owner only)."""
+        row = await self.agent_session_repo.get(session_id)
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found"
+            )
+        if row.user_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to modify this chat.",
+            )
+        # Like the other chat paths: owning the chat is not enough once
+        # access to its workspace is gone.
+        await self.workspace_auth.authorize_write(
+            workspace_id=row.workspace_id, user=current_user
+        )
+        clean_title = title.strip() if title else None
+        clean_summary = summary.strip() if summary else None
+        updated = await self.agent_session_repo.update_metadata(
+            session_id,
+            title=clean_title or None,
+            summary=clean_summary or None,
+        )
+        row = updated or row
+        return SessionResponseDto(
+            id=row.session_id,
+            appName=row.app_name or app_name,
+            userId=str(row.user_id),
+            lastUpdateTime=(
+                row.last_used_at.timestamp() if row.last_used_at else None
+            ),
+            projectId=row.project_id,
+            title=row.title,
+            summary=row.summary,
+            restored=row.restored_at is not None,
+        )
+
+    def ensure_sessions_idle(self, session_ids: List[str]) -> None:
+        """409 while any of the chats has an agent run in progress.
+
+        Used before deleting a project: removing a session under a live run
+        kills the run mid-way. Same per-process registry as ``chat()``.
+        """
+        busy = [sid for sid in session_ids if _is_run_active(sid)]
+        if busy:
+            logger.warning(
+                "[Projects] Refusing to delete chats %s: a run is still active",
+                busy,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "A chat in this project is still running. Wait for Izumi "
+                    "to finish before deleting the project."
+                ),
+            )
+
+    async def delete_sessions_best_effort(
+        self,
+        current_user: UserModel,
+        sessions: dict[str, str],
+    ) -> List[str]:
+        """Deletes agent sessions, logging (never raising) individual failures.
+
+        ``sessions`` maps each session id to the agent (``app_name``) that
+        holds it. At most ``_SESSION_DELETE_CONCURRENCY`` deletes run at a
+        time, off the event loop (see ``_sessions_delete``). Returns the ids
+        that could not be deleted. A survivor is adopted into the default
+        project on the next listing: a visible, harmless failure mode.
+        """
+        targets = {sid: app or APP_NAME for sid, app in sessions.items()}
+        if not targets:
+            return []
+        agent_names: dict[str, str | None] = {}
+        for app_name in set(targets.values()):
+            try:
+                agent_names[app_name] = self._get_validated_agent_name(app_name)
+            except HTTPException as e:
+                logger.warning(
+                    "[Projects] Agent %s unavailable, its chats are not "
+                    "deleted: %s",
+                    app_name,
+                    e.detail,
+                )
+                agent_names[app_name] = None
+        user_id = str(current_user.id)
+        limit = asyncio.Semaphore(_SESSION_DELETE_CONCURRENCY)
+
+        async def delete(session_id: str, app_name: str) -> bool:
+            agent_name = agent_names[app_name]
+            if agent_name is None:
+                return False
+            async with limit:
+                try:
+                    await self._sessions_delete(
+                        agent_name, app_name, user_id, session_id
+                    )
+                except Exception as e:  # pylint: disable=broad-exception-caught
+                    if _is_session_not_found(e):
+                        return True  # Already gone.
+                    logger.warning(
+                        "[Projects] Could not delete agent session %s: %s",
+                        session_id,
+                        e,
+                    )
+                    return False
+            return True
+
+        deleted = await asyncio.gather(
+            *(delete(sid, app) for sid, app in targets.items())
+        )
+        return [sid for sid, ok in zip(targets, deleted) if not ok]
 
     # --- Characters tab -----------------------------------------------------
 
@@ -920,13 +1947,17 @@ class AgentService:
         app_name: str,
         user_id: str,
         session_id: str,
+        expected_workspace_id: int | None = None,
     ) -> dict:
-        """Fetches a session's state dict, authorising its workspace."""
+        """Fetches a session's state dict, authorising write access to its workspace."""
         session = await self._sessions_get(
             agent_name, app_name, user_id, session_id
         )
         if session is None:
             raise HTTPException(status_code=404, detail="Session not found")
+        # Owner-only chats: Agent Engine reads sessions by id alone, and this
+        # state is about to be rewritten (characters, storyboard sync).
+        self._ensure_session_owner(session, user_id)
         if isinstance(session, dict):
             s_state = session.get("session_state") or session.get("state")
         else:
@@ -935,9 +1966,22 @@ class AgentService:
             )
         s_state = dict(s_state) if isinstance(s_state, dict) else {}
         s_workspace_id = s_state.get("workspace_id")
+        if s_workspace_id is None:
+            row = await self.agent_session_repo.get(session_id)
+            if row is not None:
+                s_workspace_id = row.workspace_id
         if s_workspace_id is not None:
-            await self.workspace_auth.authorize(
-                workspace_id=int(s_workspace_id),
+            session_ws_id = int(s_workspace_id)
+            if (
+                expected_workspace_id is not None
+                and session_ws_id != expected_workspace_id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Session does not belong to the requested workspace.",
+                )
+            await self.workspace_auth.authorize_write(
+                workspace_id=session_ws_id,
                 user=current_user,
             )
         return s_state
@@ -957,13 +2001,18 @@ class AgentService:
         """
         try:
             app_name = payload.appName or APP_NAME
-            await self.workspace_auth.authorize(
+            await self.workspace_auth.authorize_write(
                 workspace_id=payload.workspaceId, user=current_user
             )
             self._ensure_session_idle(session_id)
             agent_name = self._get_validated_agent_name(app_name)
             state = await self._load_session_state(
-                current_user, agent_name, app_name, user_id, session_id
+                current_user,
+                agent_name,
+                app_name,
+                user_id,
+                session_id,
+                expected_workspace_id=payload.workspaceId,
             )
             asset_ref = (
                 {
@@ -1011,13 +2060,18 @@ class AgentService:
     ) -> CharacterStateResponseDto:
         """Drops the character: the campaign becomes a product-only ad."""
         try:
-            await self.workspace_auth.authorize(
+            await self.workspace_auth.authorize_write(
                 workspace_id=workspace_id, user=current_user
             )
             self._ensure_session_idle(session_id)
             agent_name = self._get_validated_agent_name(app_name)
             state = await self._load_session_state(
-                current_user, agent_name, app_name, user_id, session_id
+                current_user,
+                agent_name,
+                app_name,
+                user_id,
+                session_id,
+                expected_workspace_id=workspace_id,
             )
             delta = build_character_removal_delta(state)
             await self._append_state_delta(
@@ -1063,7 +2117,12 @@ class AgentService:
                 return {"status": "busy", "detail": AGENT_BUSY_DETAIL}
             agent_name = self._get_validated_agent_name(app_name)
             state = await self._load_session_state(
-                current_user, agent_name, app_name, user_id, session_id
+                current_user,
+                agent_name,
+                app_name,
+                user_id,
+                session_id,
+                expected_workspace_id=storyboard.workspace_id,
             )
             try:
                 result = build_storyboard_delta(
@@ -1156,9 +2215,21 @@ class AgentService:
         session_id = body.get("sessionId")
         workspace_id = body.get("workspaceId")
 
+        row = None
+        if session_id:
+            # First: nothing below may read the session or, in
+            # ``process_stream``, write the caller's token into it.
+            row = await self._ensure_chat_owner(
+                body["appName"], user_id, session_id, workspace_id
+            )
+            # A registered chat runs in its own workspace (the payload may
+            # name no other): that one is authorized and announced below.
+            if row is not None:
+                workspace_id = row.workspace_id
+
         if workspace_id is not None:
             injections.append(f"Active Workspace ID: {workspace_id}")
-            await self.workspace_auth.authorize(
+            await self.workspace_auth.authorize_write(
                 workspace_id=workspace_id,
                 user=current_user,
             )
@@ -1180,10 +2251,12 @@ class AgentService:
 
                     if s_workspace_id is not None:
                         workspace_id = int(s_workspace_id)
-                        await self.workspace_auth.authorize(
+                        await self.workspace_auth.authorize_write(
                             workspace_id=workspace_id,
                             user=current_user,
                         )
+            except HTTPException:
+                raise
             except Exception as e_err:
                 logger.warning(
                     f"Could not retrieve session workspace for chat authorization: {e_err}"
@@ -1192,6 +2265,15 @@ class AgentService:
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Unauthorized: Could not verify session workspace authorization.",
                 )
+
+        # A restored chat has no agent memory: a run there would start a
+        # new campaign that reuses, and overwrites, its storyboard. Checked
+        # after the owner and workspace checks, like ``restore_session``.
+        if row is not None and row.restored_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=RESTORED_CHAT_DETAIL,
+            )
 
         if "newMessage" in body:
             new_msg = body["newMessage"]
@@ -1292,7 +2374,11 @@ class AgentService:
                         )
                     except Exception as upd_err:
                         logger.warning(
-                            f"[Agent Stream] Could not append state delta event: {upd_err}"
+                            "[Agent Stream] Could not append state delta event: %s",
+                            redact_secrets(
+                                str(upd_err),
+                                extra_keys=_extra_redaction_keys(),
+                            ),
                         )
 
                 msg_payload = body.get("newMessage")
@@ -1370,16 +2456,6 @@ class AgentService:
 
                         if cur_lrt_ids or detected_approval:
                             paused_signal = True
-                            gate_desc = (
-                                cur_lrt_ids
-                                if cur_lrt_ids
-                                else detected_approval
-                            )
-                            print(f"  gate emitted: {gate_desc}")
-                            if detected_approval:
-                                print(
-                                    f"  [Approval Gate] Detected '{detected_approval}'. Waiting for user response."
-                                )
                             logger.info(
                                 f"[Agent Stream Gate Emitted] Agent is waiting for user response. "
                                 f"long_running_tool_ids: {cur_lrt_ids}, approval_function: {detected_approval}, "
@@ -1388,33 +2464,17 @@ class AgentService:
 
                         seen_texts.extend(texts_of(chunk))
 
-                        print(
-                            f"[Agent Stream Event #{chunk_count}] invocation_id={invocation_id}, long_running_tool_ids={cur_lrt_ids}, approval_function={detected_approval}, response={chunk}"
+                        chunk_text = _serialize_and_redact_chunk(
+                            chunk, chunk_count
                         )
                         logger.info(
-                            f"[Agent Stream Chunk Received #{chunk_count}] invocation_id={invocation_id}, long_running_tool_ids={cur_lrt_ids}, approval_function={detected_approval}, Raw chunk: {chunk}"
-                        )
-
-                        if isinstance(chunk, str):
-                            chunk_text = chunk
-                        elif isinstance(chunk, dict):
-                            chunk_text = json.dumps(chunk)
-                        else:
-                            try:
-                                if hasattr(chunk, "model_dump"):
-                                    chunk_text = json.dumps(chunk.model_dump())
-                                elif hasattr(chunk, "to_dict"):
-                                    chunk_text = json.dumps(chunk.to_dict())
-                                else:
-                                    chunk_text = json.dumps(str(chunk))
-                            except Exception as parse_err:
-                                logger.warning(
-                                    f"[Agent Stream] Failed standard JSON parse/dump for chunk #{chunk_count}, falling back: {parse_err}"
-                                )
-                                chunk_text = json.dumps(str(chunk))
-
-                        logger.info(
-                            f"[Agent Stream Parsed JSON #{chunk_count}] {chunk_text}"
+                            "[Agent Stream Chunk Received #%s] invocation_id=%s, "
+                            "long_running_tool_ids=%s, approval_function=%s, payload=%s",
+                            chunk_count,
+                            invocation_id,
+                            cur_lrt_ids,
+                            detected_approval,
+                            chunk_text,
                         )
                         await repo.add_chat_event(
                             user_id=user_id,
@@ -1430,9 +2490,6 @@ class AgentService:
                             await handle_chunk(chunk)
 
                     if paused_signal:
-                        print(
-                            f"  [Agent Stream Paused] Waiting for user response. invocation_id: {invocation_id}"
-                        )
                         logger.info(
                             f"[Agent Stream Paused] Stream paused waiting for user response. "
                             f"invocation_id={invocation_id}, seen_texts_count={len(seen_texts)}"
@@ -1451,8 +2508,10 @@ class AgentService:
                     )
 
             except Exception as e:
+                extra_keys = _extra_redaction_keys()
                 logger.error(
-                    f"[Agent Stream Error] Error streaming from Agent Engine: {e}",
+                    "[Agent Stream Error] Error streaming from Agent Engine: %s",
+                    redact_secrets(str(e), extra_keys=extra_keys),
                     exc_info=True,
                 )
                 try:
@@ -1508,7 +2567,8 @@ class AgentService:
                     async with async_session_local() as db_session:
                         repo = AgentRepository(db_session)
                         error_msg = (
-                            f"Internal error streaming from agent: {err_str}"
+                            f"Internal error streaming from agent: "
+                            f"{redact_secrets(err_str, extra_keys=extra_keys)}"
                         )
                         error_event = json.dumps(
                             {
@@ -1532,12 +2592,26 @@ class AgentService:
                         )
                 except Exception as save_err:
                     logger.error(
-                        f"[Agent Stream] Failed to save error event: {save_err}",
+                        "[Agent Stream] Failed to save error event: %s",
+                        redact_secrets(str(save_err), extra_keys=extra_keys),
                         exc_info=True,
                     )
             finally:
                 if session_id:
                     _mark_run_finished(session_id)
+
+        # Chat activity orders a project's chats (``latest_session_id``).
+        # Recorded before the run lock below, so no await can separate the
+        # lock's check from its mark.
+        if session_id:
+            try:
+                await self.agent_session_repo.touch(session_id, current_user.id)
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                logger.warning(
+                    "[Agent Stream] Could not record activity for %s: %s",
+                    session_id,
+                    e,
+                )
 
         # Refuse to start a second run on a session that is still executing:
         # it would corrupt the agent's session (see the registry docstring).
@@ -1569,7 +2643,9 @@ class AgentService:
         if not events:
             return PollEventsResponseDto(events=[])
 
-        extracted_events = [evt.payload["raw"] for evt in events]
+        extracted_events = [
+            _redact_raw_sse_event(evt.payload["raw"]) for evt in events
+        ]
         event_ids = [evt.id for evt in events]
 
         await self.agent_repo.delete_events(event_ids=event_ids)

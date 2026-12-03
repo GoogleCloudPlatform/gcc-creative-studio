@@ -28,6 +28,7 @@ import {Subject, of, throwError} from 'rxjs';
 
 import {CharacterPanelComponent} from './character-panel.component';
 import {AgentChatService} from '../../services/agent-chat.service';
+import {ProjectStateService} from '../../services/project-state.service';
 import {
   ReferenceAssetPreview,
   ReferenceAssetPreviewService,
@@ -97,6 +98,7 @@ describe('CharacterPanelComponent', () => {
   let dialog: {open: jasmine.Spy};
   let snackBar: {open: jasmine.Spy};
   let stateUpdates: Record<string, unknown>[];
+  let readOnly: WritableSignal<boolean>;
 
   const el = (): HTMLElement => fixture.nativeElement;
   const text = (selector: string) =>
@@ -118,6 +120,7 @@ describe('CharacterPanelComponent', () => {
     streamActive = signal(false);
     previews = signal<Record<string, ReferenceAssetPreview>>({});
     stateUpdates = [];
+    readOnly = signal(false);
     agentChat = {
       campaignDetails,
       campaignSession,
@@ -157,6 +160,7 @@ describe('CharacterPanelComponent', () => {
         {provide: SearchService, useValue: searchService},
         {provide: MatDialog, useValue: dialog},
         {provide: MatSnackBar, useValue: snackBar},
+        {provide: ProjectStateService, useValue: {readOnly}},
       ],
     }).compileComponents();
 
@@ -317,6 +321,27 @@ describe('CharacterPanelComponent', () => {
       campaignSession.set(null);
       expect(component.canAct()).toBeFalse();
       expect(component.disabledReason()).toBe('');
+    });
+
+    it('offers no action in a read-only workspace, and says why', () => {
+      campaignDetails.set(details(character()));
+      readOnly.set(true);
+      fixture.detectChanges();
+
+      expect(component.canAct()).toBeFalse();
+      expect(text('.cp-notice.is-busy')).toContain('View-only access');
+      const actionButtons = Array.from(
+        el().querySelectorAll<HTMLButtonElement>('.cp-actions button'),
+      );
+      expect(actionButtons.length).toBe(4);
+      expect(actionButtons.every(b => b.disabled)).toBeTrue();
+
+      component.startEdit();
+      component.startCast();
+      component.remove();
+      expect(component.mode()).toBe('view');
+      expect(dialog.open).not.toHaveBeenCalled();
+      expect(agentChat.removeSessionCharacter).not.toHaveBeenCalled();
     });
   });
 

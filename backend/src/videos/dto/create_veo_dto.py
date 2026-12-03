@@ -89,6 +89,13 @@ class CreateVeoDto(BaseDto):
         ge=1,
         description="The ID of the workspace for this generation.",
     )
+    context_workspace_id: PositiveInt | None = Field(
+        default=None,
+        description=(
+            "Optional shared workspace ID providing context such as brand "
+            "guidelines while outputting to the user's personal workspace."
+        ),
+    )
 
     metadata_generation_model: GenerationModelEnum | str | None = Field(
         default=GenerationModelEnum.GEMINI_3_5_FLASH,
@@ -188,9 +195,14 @@ class CreateVeoDto(BaseDto):
         default=None,
         description="Deprecated reference audio field; audio references are rejected for video generation.",
     )
-    parent_media_item_id: int | None = Field(
+    parent_media_item_id: PositiveInt | None = Field(
         default=None,
         description="The ID of the parent media item for multi-turn conversation editing.",
+    )
+    parent_media_index: int = Field(
+        default=0,
+        ge=0,
+        description="The index within parent_media_item_id for multi-turn conversation editing.",
     )
     file_name: str | None = Field(
         default=None,

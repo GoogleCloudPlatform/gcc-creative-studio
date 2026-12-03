@@ -215,6 +215,24 @@
 
 .nodes-container {
   /* No special styles needed, it acts as a positioning root */
+
+  &.is-dragging-node {
+    /* Suppress per-frame Safari backdrop-filter recomputation across 20+ cards
+       while keeping resting glassmorphism and layout completely unchanged. */
+    .user-input-node,
+    .user-input-panel,
+    ::ng-deep app-generic-step .step-card,
+    ::ng-deep app-generic-step .loop-capacity-hint {
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      transition: none;
+    }
+
+    .user-input-node.is-dragging,
+    ::ng-deep app-generic-step.is-dragging {
+      will-change: transform;
+    }
+  }
 }
 
 .user-input-node {
@@ -307,7 +325,7 @@
 
 .add-btn-wrapper {
   position: fixed;
-  bottom: 40px;
+  bottom: 24px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 100;
@@ -570,6 +588,9 @@
 }
 .port-type-chip[data-type*='loop'] {
   background-color: hsl(173, 60%, 43%);
+}
+.port-type-chip[data-type*='folder'] {
+  background-color: #d69e2e;
 }
 
 @keyframes magnetic-snap-pulse {

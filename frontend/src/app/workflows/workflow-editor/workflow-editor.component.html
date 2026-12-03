@@ -198,11 +198,12 @@
       >
         <!-- Edges Layer (SVG) -->
         <svg
-          class="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
+          class="edges-layer absolute inset-0 w-full h-full pointer-events-none overflow-visible"
           style="z-index: 10"
         >
           <path
-            *ngFor="let edge of edges"
+            *ngFor="let edge of edges; trackBy: trackByEdge"
+            [attr.data-edge-id]="edge.id"
             [class.animated-wire]="
               (!runId && !currentExecutionState) || edge.isTargetRunning
             "
@@ -307,6 +308,7 @@
                           <mat-option value="text">Text</mat-option>
                           <mat-option value="image">Image</mat-option>
                           <mat-option value="video">Video</mat-option>
+                          <mat-option value="folder">Folder</mat-option>
                         </mat-select>
                       </mat-form-field>
                       <button
@@ -373,7 +375,11 @@
           <ng-container [formGroup]="workflowForm">
             <div formArrayName="steps">
               <ng-container
-                *ngFor="let step of stepsArray.controls; let i = index"
+                *ngFor="
+                  let step of stepsArray.controls;
+                  let i = index;
+                  trackBy: trackByStep
+                "
                 [formGroupName]="i"
               >
                 <app-generic-step
@@ -475,6 +481,7 @@
         [stepTitle]="sidebarStep.title"
         [stepMode]="sidebarStep.mode"
         [mediaUrlMap]="mediaUrlMap"
+        [folderPaths]="folderPaths()"
         (closed)="closeHistorySidebar()"
       ></app-step-history-sidebar>
     }

@@ -16,8 +16,10 @@
 
 import {CdkDragDrop} from '@angular/cdk/drag-drop';
 import {
+  ChangeDetectorRef,
   Component,
   DestroyRef,
+  NgZone,
   OnDestroy,
   OnInit,
   inject,
@@ -30,7 +32,7 @@ import {
   signal,
 } from '@angular/core';
 import {isPlatformBrowser} from '@angular/common';
-import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
+import {takeUntilDestroyed, toObservable} from '@angular/core/rxjs-interop';
 import {
   AbstractControl,
   FormArray,
@@ -108,6 +110,9 @@ import {
   LOOP_LINKED_ITEMS_INPUT,
 } from './step-components/step-configs/loop-step.config';
 import {WorkflowService} from '../workflow.service';
+import {RunFolderService} from '../shared/run-folder.service';
+import {WorkspaceStateService} from '../../services/workspace/workspace-state.service';
+import {collectStepFolderIds, FolderPathMap} from '../utils/folder-path.util';
 import {AddStepModalComponent} from './add-step-modal/add-step-modal.component';
 import {RunWorkflowModalComponent} from './run-workflow-modal/run-workflow-modal.component';
 import {SaveTemplateModalComponent} from './save-template-modal/save-template-modal.component';
@@ -128,12 +133,24 @@ export interface HistorySidebarStep {
 }
 
 export type Edge = {
+  id: string;
   path: string;
   sourceId: string;
   targetId: string;
+  sourcePos: Point;
+  targetPos: Point;
   color?: string;
   isTargetRunning?: boolean;
 };
+
+interface DraggedEdgeCacheEntry {
+  index: number;
+  pathEl: SVGPathElement | null;
+  baseSourcePos: Point;
+  baseTargetPos: Point;
+  moveSource: boolean;
+  moveTarget: boolean;
+}
 
 @Component({
   selector: 'app-workflow-editor',
@@ -141,8 +158,12 @@ export type Edge = {
   styleUrls: ['./workflow-editor.component.scss'],
   providers: [WorkflowFormService, WorkflowFolderTreeStore],
 })
-export class WorkflowEditorComponent implements OnInit, OnDestroy {
+export class WorkflowEditorComponent
+  implements OnInit, AfterViewInit, OnDestroy
+{
   private platformId = inject(PLATFORM_ID);
+  private cdr = inject(ChangeDetectorRef);
+  private ngZone = inject(NgZone);
   // --- Component Mode & State ---
   EditorMode = EditorMode;
   mode: EditorMode = EditorMode.Create;
@@ -211,6 +232,7 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
   readonly highlightedNodeIds = signal<Set<string>>(new Set<string>());
   readonly highlightedDefinitionIds = signal<Set<string>>(new Set<string>());
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  private addOutputFitTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly highlightedNodeMap = computed<Record<string, boolean>>(() => {
     const map: Record<string, boolean> = {};
@@ -259,6 +281,7 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
   private mainSubscription!: Subscription;
   private pollingSubscription?: Subscription;
   currentExecutionId: string | null = null;
+  private currentExecutionWorkspaceId: number | null = null;
   initialExecutionId: string | null = null;
   currentExecutionState: string | null = null;
   executionStepEntries: StepEntry[] = [];
@@ -277,6 +300,25 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     if (!step) return null;
     return this.executionEntries().find(e => e.step_id === step.stepId) ?? null;
   });
+  /** Resolved paths of the folders used by the inspected step's history. */
+  readonly folderPaths = signal<FolderPathMap>(new Map());
+  private readonly runFolderService = inject(RunFolderService);
+  private readonly workspaceStateService = inject(WorkspaceStateService);
+  /**
+   * Sorted unique folder ids of the inspected step's inputs. Equality by
+   * content so live polling updates only refetch when the ids change.
+   */
+  private readonly historySidebarFolderIds = computed<number[]>(
+    () => {
+      const entry = this.historySidebarEntry();
+      if (!entry) return [];
+      const ids = entry.history.flatMap(h =>
+        collectStepFolderIds(h.step_inputs),
+      );
+      return [...new Set(ids)].sort((a, b) => a - b);
+    },
+    {equal: (a, b) => a.length === b.length && a.every((id, i) => id === b[i])},
+  );
   mediaUrlMap = new Map<string, string>();
   loadedMedia = new Set<string>();
   returnUrl: string | null = null;
@@ -417,6 +459,25 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
   // Node dragging state
   private draggingNodeId: string | null = null;
   private dragOffset: Point = {x: 0, y: 0};
+  private dragStartNodePos: Point = {x: 0, y: 0};
+  private pendingDragPos: Point | null = null;
+  private latestDragClientPos: Point | null = null;
+  private dragContainerRect: DOMRect | null = null;
+  private draggedNodeElement: HTMLElement | null = null;
+  private dragNodesContainerElement: HTMLElement | null = null;
+  private dragConnectedEdges: DraggedEdgeCacheEntry[] = [];
+  private dragRafId: number | null = null;
+  private windowListenersAttached = false;
+
+  private readonly boundWindowMouseMove = (event: MouseEvent): void => {
+    this.onMouseMove(event);
+  };
+
+  private readonly boundWindowMouseUp = (): void => {
+    if (this.draggingNodeId || this.dragSourcePort) {
+      this.ngZone.run(() => this.onMouseUp());
+    }
+  };
 
   constructor(
     private route: ActivatedRoute,
@@ -425,7 +486,41 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     private dialog: MatDialog,
     private snackBar: MatSnackBar,
     private mediaResolutionService: MediaResolutionService,
-  ) {}
+  ) {
+    this.watchHistorySidebarFolderPaths();
+  }
+
+  /**
+   * Resolves the folder paths of the inspected step whenever its folder ids
+   * change. A newer selection cancels the pending request; ids that fail to
+   * resolve keep their `Folder #<id>` label.
+   */
+  private watchHistorySidebarFolderPaths(): void {
+    toObservable(this.historySidebarFolderIds)
+      .pipe(
+        switchMap(ids =>
+          ids.length === 0
+            ? of(null)
+            : this.runFolderService
+                .resolveFolderPaths(ids, this.historySidebarWorkspaceId())
+                .pipe(catchError(() => of(null))),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(resolved => {
+        if (!resolved) return;
+        this.folderPaths.update(paths => new Map([...paths, ...resolved]));
+      });
+  }
+
+  /** Workspace of the opened run, else the active workspace. */
+  private historySidebarWorkspaceId(): number | null {
+    return (
+      this.currentExecutionWorkspaceId ??
+      this.workflowRun?.workspaceId ??
+      this.workspaceStateService.getActiveWorkspaceId()
+    );
+  }
 
   get stepsArray(): FormArray {
     return this.formService.stepsArray;
@@ -488,6 +583,7 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
         } else {
           this.initialExecutionId = null;
           this.currentExecutionId = null;
+          this.currentExecutionWorkspaceId = null;
           this.currentExecutionState = null;
           this.executionStepEntries = [];
           this.executionEntries.set([]);
@@ -574,34 +670,78 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
   }
 
   private domObserver?: MutationObserver;
+  private initialEdgesTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private scheduleUpdateEdges(delayMs: number): void {
+    if (this.initialEdgesTimer !== null) {
+      clearTimeout(this.initialEdgesTimer);
+    }
+    this.initialEdgesTimer = setTimeout(() => {
+      this.initialEdgesTimer = null;
+      this.updateEdges();
+    }, delayMs);
+  }
 
   ngAfterViewInit(): void {
-    if (isPlatformBrowser(this.platformId) && this.canvasContainer) {
-      this.initZoom();
-      // Use setTimeout to ensure initial render is complete before updating edges
-      setTimeout(() => this.updateEdges(), 100);
+    if (isPlatformBrowser(this.platformId)) {
+      if (!this.windowListenersAttached) {
+        this.windowListenersAttached = true;
+        this.ngZone.runOutsideAngular(() => {
+          window.addEventListener('mousemove', this.boundWindowMouseMove, {
+            passive: true,
+          });
+          window.addEventListener('mouseup', this.boundWindowMouseUp);
+        });
+      }
 
-      const nodesContainer =
-        this.canvasContent.nativeElement.querySelector('.nodes-container');
-      if (nodesContainer) {
-        this.domObserver = new MutationObserver(() => {
-          this.updateEdges();
-        });
-        this.domObserver.observe(nodesContainer, {
-          childList: true,
-          subtree: true,
-        });
+      if (this.canvasContainer) {
+        this.initZoom();
+        // Use setTimeout to ensure initial render is complete before updating edges
+        this.scheduleUpdateEdges(100);
+
+        const nodesContainer =
+          this.canvasContent.nativeElement.querySelector('.nodes-container');
+        if (nodesContainer) {
+          this.domObserver = new MutationObserver(() => {
+            if (this.draggingNodeId) return;
+            this.updateEdges();
+          });
+          this.domObserver.observe(nodesContainer, {
+            childList: true,
+            subtree: true,
+          });
+        }
       }
     }
   }
 
   ngOnDestroy(): void {
+    if (isPlatformBrowser(this.platformId)) {
+      if (this.windowListenersAttached) {
+        window.removeEventListener('mousemove', this.boundWindowMouseMove);
+        window.removeEventListener('mouseup', this.boundWindowMouseUp);
+        this.windowListenersAttached = false;
+      }
+      if (this.dragRafId !== null) {
+        cancelAnimationFrame(this.dragRafId);
+        this.dragRafId = null;
+      }
+    }
+    if (this.initialEdgesTimer !== null) {
+      clearTimeout(this.initialEdgesTimer);
+      this.initialEdgesTimer = null;
+    }
+    this.resetNodeDragState();
     if (this.domObserver) {
       this.domObserver.disconnect();
     }
     if (this.highlightTimer !== null) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = null;
+    }
+    if (this.addOutputFitTimer !== null) {
+      clearTimeout(this.addOutputFitTimer);
+      this.addOutputFitTimer = null;
     }
     this.mainSubscription?.unsubscribe();
   }
@@ -744,8 +884,18 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     });
   }
 
+  trackByEdge(_index: number, edge: Edge): string {
+    return edge.id;
+  }
+
+  trackByStep(index: number, control: AbstractControl): string {
+    return (
+      (control.get('stepId')?.value as string | undefined) || String(index)
+    );
+  }
+
   onNodeMouseDown(event: MouseEvent, stepId: string): void {
-    if (this.isReadOnly) return;
+    if (this.isReadOnly || event.button !== 0) return;
     this.selectedNodeId = stepId;
 
     // Check if clicked on a port or header buttons (avoid dragging if clicking those)
@@ -759,16 +909,56 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
       return;
     }
 
+    this.resetNodeDragState();
     this.draggingNodeId = stepId;
 
-    // Calculate initial offset based on current transform scale
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    const pos = this.getNodePosition(stepId);
+    // Calculate initial offset and cache drag geometry once on mousedown
+    const nodeEl = event.currentTarget as HTMLElement;
+    const rect = nodeEl.getBoundingClientRect();
+    const startPos = this.getNodePosition(stepId);
 
     this.dragOffset = {
       x: (event.clientX - rect.left) / this.currentTransform.k,
       y: (event.clientY - rect.top) / this.currentTransform.k,
     };
+    this.dragStartNodePos = {x: startPos.x, y: startPos.y};
+    this.pendingDragPos = null;
+    this.latestDragClientPos = null;
+    this.draggedNodeElement = nodeEl;
+    this.dragContainerRect =
+      this.canvasContainer?.nativeElement?.getBoundingClientRect() ?? null;
+    this.dragNodesContainerElement =
+      this.canvasContent?.nativeElement?.querySelector('.nodes-container') ??
+      null;
+
+    this.dragNodesContainerElement?.classList.add('is-dragging-node');
+    nodeEl.classList.add('is-dragging');
+
+    const pathById = new Map<string, SVGPathElement>();
+    const svgEl =
+      this.canvasContent?.nativeElement?.querySelector('.edges-layer');
+    if (svgEl) {
+      svgEl.querySelectorAll('path[data-edge-id]').forEach((el: Element) => {
+        const edgeId = el.getAttribute('data-edge-id');
+        if (edgeId) {
+          pathById.set(edgeId, el as SVGPathElement);
+        }
+      });
+    }
+
+    this.dragConnectedEdges = [];
+    this.edges.forEach((edge, index) => {
+      if (edge.sourceId === stepId || edge.targetId === stepId) {
+        this.dragConnectedEdges.push({
+          index,
+          pathEl: pathById.get(edge.id) ?? null,
+          baseSourcePos: {x: edge.sourcePos.x, y: edge.sourcePos.y},
+          baseTargetPos: {x: edge.targetPos.x, y: edge.targetPos.y},
+          moveSource: edge.sourceId === stepId,
+          moveTarget: edge.targetId === stepId,
+        });
+      }
+    });
 
     event.stopPropagation();
   }
@@ -782,84 +972,174 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
       : null;
   }
 
-  @HostListener('window:mousemove', ['$event'])
   onMouseMove(event: MouseEvent): void {
     if (this.draggingNodeId) {
-      // Convert screen coordinates to canvas coordinates
-      const containerRect =
-        this.canvasContainer.nativeElement.getBoundingClientRect();
-
-      const x =
-        (event.clientX - containerRect.left - this.currentTransform.x) /
-          this.currentTransform.k -
-        this.dragOffset.x;
-      const y =
-        (event.clientY - containerRect.top - this.currentTransform.y) /
-          this.currentTransform.k -
-        this.dragOffset.y;
-
-      this.nodePositions[this.draggingNodeId] = {x, y};
-      this.updateEdges();
+      this.latestDragClientPos = {x: event.clientX, y: event.clientY};
+      if (this.dragRafId === null) {
+        if (
+          isPlatformBrowser(this.platformId) &&
+          typeof requestAnimationFrame === 'function'
+        ) {
+          this.dragRafId = requestAnimationFrame(() => {
+            this.dragRafId = null;
+            this.flushNodeDragFrame();
+          });
+        } else {
+          this.flushNodeDragFrame();
+        }
+      }
     }
 
     if (this.dragSourcePort) {
-      const containerRect =
-        this.canvasContainer.nativeElement.getBoundingClientRect();
-
-      // Target position is the mouse position in canvas space
-      const targetX =
-        (event.clientX - containerRect.left - this.currentTransform.x) /
-        this.currentTransform.k;
-      const targetY =
-        (event.clientY - containerRect.top - this.currentTransform.y) /
-        this.currentTransform.k;
-
-      const pointerPos: Point = {x: targetX, y: targetY};
-
-      // Source position is the port position
-      const sourcePos = this.getPortPosition(
-        this.dragSourcePort.stepId,
-        this.dragSourcePort.outputName,
-        'output',
-      );
-
-      if (sourcePos) {
-        const sourceType = this.dragSourcePort.type;
-        const currentLocked = this.getCurrentLocked();
-
-        const closestCandidate = findClosestMagneticPort(
-          pointerPos,
-          this.candidateMagneticPorts,
-          sourceType,
-          currentLocked,
-        );
-
-        if (closestCandidate) {
-          this.magneticTargetPort = {
-            stepId: closestCandidate.stepId,
-            inputName: closestCandidate.portName,
-            position: closestCandidate.position,
-            type: closestCandidate.type,
-          };
-          this.activeDragWire = {
-            path: this.createBezierPath(sourcePos, closestCandidate.position),
-          };
-        } else {
-          this.magneticTargetPort = null;
-          this.activeDragWire = {
-            path: this.createBezierPath(sourcePos, pointerPos),
-          };
-        }
+      if (NgZone.isInAngularZone()) {
+        this.updateActiveDragWire(event);
+      } else {
+        this.ngZone.run(() => this.updateActiveDragWire(event));
       }
     }
   }
 
-  @HostListener('window:mouseup')
+  private flushNodeDragFrame(): void {
+    if (!this.draggingNodeId || !this.latestDragClientPos) return;
+    const containerRect =
+      this.dragContainerRect ??
+      this.canvasContainer?.nativeElement?.getBoundingClientRect();
+    if (!containerRect) return;
+
+    const x =
+      (this.latestDragClientPos.x -
+        containerRect.left -
+        this.currentTransform.x) /
+        this.currentTransform.k -
+      this.dragOffset.x;
+    const y =
+      (this.latestDragClientPos.y -
+        containerRect.top -
+        this.currentTransform.y) /
+        this.currentTransform.k -
+      this.dragOffset.y;
+
+    this.pendingDragPos = {x, y};
+    const dx = x - this.dragStartNodePos.x;
+    const dy = y - this.dragStartNodePos.y;
+
+    if (this.draggedNodeElement) {
+      this.draggedNodeElement.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+    }
+
+    for (const entry of this.dragConnectedEdges) {
+      const src = entry.moveSource
+        ? {x: entry.baseSourcePos.x + dx, y: entry.baseSourcePos.y + dy}
+        : entry.baseSourcePos;
+      const tgt = entry.moveTarget
+        ? {x: entry.baseTargetPos.x + dx, y: entry.baseTargetPos.y + dy}
+        : entry.baseTargetPos;
+      const path = this.createBezierPath(src, tgt);
+      if (entry.pathEl) {
+        entry.pathEl.setAttribute('d', path);
+      }
+      const cachedEdge = this.edges[entry.index];
+      if (cachedEdge) {
+        cachedEdge.path = path;
+        cachedEdge.sourcePos = src;
+        cachedEdge.targetPos = tgt;
+      }
+    }
+  }
+
+  private resetNodeDragState(): void {
+    if (this.dragRafId !== null && isPlatformBrowser(this.platformId)) {
+      cancelAnimationFrame(this.dragRafId);
+      this.dragRafId = null;
+    }
+    if (this.draggedNodeElement) {
+      this.draggedNodeElement.style.transform = '';
+      this.draggedNodeElement.classList.remove('is-dragging');
+      this.draggedNodeElement = null;
+    }
+    if (this.dragNodesContainerElement) {
+      this.dragNodesContainerElement.classList.remove('is-dragging-node');
+      this.dragNodesContainerElement = null;
+    }
+    this.draggingNodeId = null;
+    this.pendingDragPos = null;
+    this.latestDragClientPos = null;
+    this.dragContainerRect = null;
+    this.dragConnectedEdges = [];
+  }
+
+  private updateActiveDragWire(event: MouseEvent): void {
+    if (!this.dragSourcePort) return;
+    const containerRect =
+      this.canvasContainer.nativeElement.getBoundingClientRect();
+
+    // Target position is the mouse position in canvas space
+    const targetX =
+      (event.clientX - containerRect.left - this.currentTransform.x) /
+      this.currentTransform.k;
+    const targetY =
+      (event.clientY - containerRect.top - this.currentTransform.y) /
+      this.currentTransform.k;
+
+    const pointerPos: Point = {x: targetX, y: targetY};
+
+    // Source position is the port position
+    const sourcePos = this.getPortPosition(
+      this.dragSourcePort.stepId,
+      this.dragSourcePort.outputName,
+      'output',
+    );
+
+    if (sourcePos) {
+      const sourceType = this.dragSourcePort.type;
+      const currentLocked = this.getCurrentLocked();
+
+      const closestCandidate = findClosestMagneticPort(
+        pointerPos,
+        this.candidateMagneticPorts,
+        sourceType,
+        currentLocked,
+      );
+
+      if (closestCandidate) {
+        this.magneticTargetPort = {
+          stepId: closestCandidate.stepId,
+          inputName: closestCandidate.portName,
+          position: closestCandidate.position,
+          type: closestCandidate.type,
+        };
+        this.activeDragWire = {
+          path: this.createBezierPath(sourcePos, closestCandidate.position),
+        };
+      } else {
+        this.magneticTargetPort = null;
+        this.activeDragWire = {
+          path: this.createBezierPath(sourcePos, pointerPos),
+        };
+      }
+    }
+  }
+
   onMouseUp(): void {
     if (this.draggingNodeId) {
+      if (this.dragRafId !== null && isPlatformBrowser(this.platformId)) {
+        cancelAnimationFrame(this.dragRafId);
+        this.dragRafId = null;
+      }
+      if (this.latestDragClientPos) {
+        this.flushNodeDragFrame();
+      }
+      if (this.pendingDragPos) {
+        this.nodePositions[this.draggingNodeId] = this.pendingDragPos;
+        if (this.draggedNodeElement) {
+          this.draggedNodeElement.style.left = `${this.pendingDragPos.x}px`;
+          this.draggedNodeElement.style.top = `${this.pendingDragPos.y}px`;
+        }
+      }
+      this.resetNodeDragState();
+      this.updateEdges();
       this.saveHistoryState();
       this.workflowForm.markAsDirty();
-      this.draggingNodeId = null;
     }
     if (this.dragSourcePort) {
       const currentLocked = this.getCurrentLocked();
@@ -1186,8 +1466,45 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
   }
 
   private updateEdges(): void {
+    if (this.draggingNodeId) return;
+    if (this.initialEdgesTimer !== null) {
+      clearTimeout(this.initialEdgesTimer);
+      this.initialEdgesTimer = null;
+    }
     this.edges = [];
     const linkedOutputs: Record<string, boolean> = {};
+    const seenEdgeIds = new Map<string, number>();
+
+    const transformLayer =
+      isPlatformBrowser(this.platformId) && this.canvasContent?.nativeElement
+        ? (this.canvasContent.nativeElement.querySelector(
+            '.transform-layer',
+          ) as HTMLElement | null)
+        : null;
+    const layerRect = transformLayer
+      ? transformLayer.getBoundingClientRect()
+      : null;
+    const portPositionCache = new Map<string, Point | null>();
+
+    const resolveCachedPortPosition = (
+      stepId: string,
+      portName: string,
+      type: 'input' | 'output',
+    ): Point | null => {
+      const cacheKey = `${type}:${stepId}:${portName}`;
+      if (portPositionCache.has(cacheKey)) {
+        return portPositionCache.get(cacheKey) ?? null;
+      }
+      const pos = this.getPortPosition(
+        stepId,
+        portName,
+        type,
+        transformLayer,
+        layerRect,
+      );
+      portPositionCache.set(cacheKey, pos);
+      return pos;
+    };
 
     // Basic wire computation: iterate over all steps and their inputs
     this.stepsArray.controls.forEach(stepControl => {
@@ -1211,21 +1528,29 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
               const sourceId = item.step;
               linkedOutputs[sourceId] = true;
 
-              const sourcePos = this.getPortPosition(
+              const sourcePos = resolveCachedPortPosition(
                 sourceId,
                 item.output,
                 'output',
               );
-              const targetPos = this.getPortPosition(
+              const targetPos = resolveCachedPortPosition(
                 targetId,
                 inputName,
                 'input',
               );
 
               if (sourcePos && targetPos) {
+                const baseId = `${sourceId}:${item.output}->${targetId}:${inputName}`;
+                const count = seenEdgeIds.get(baseId) ?? 0;
+                seenEdgeIds.set(baseId, count + 1);
+                const id = count === 0 ? baseId : `${baseId}#${count}`;
+
                 this.edges.push({
+                  id,
                   sourceId,
                   targetId,
+                  sourcePos,
+                  targetPos,
                   path: this.createBezierPath(sourcePos, targetPos),
                   color: this.getTypeColor(
                     this.getOutputType(sourceId, item.output),
@@ -1281,46 +1606,50 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     stepId: string,
     portName: string,
     type: 'input' | 'output',
+    cachedTransformLayer?: HTMLElement | null,
+    cachedLayerRect?: DOMRect | null,
   ): Point | null {
     if (!isPlatformBrowser(this.platformId)) return null;
+
+    const transformLayer =
+      cachedTransformLayer ??
+      (this.canvasContent?.nativeElement?.querySelector(
+        '.transform-layer',
+      ) as HTMLElement | null) ??
+      null;
+    const layerRect =
+      cachedLayerRect ??
+      (transformLayer ? transformLayer.getBoundingClientRect() : null);
 
     // Wait, the port element should have data attributes
     const portEl = document.querySelector(
       `[data-node-id="${stepId}"][data-port-name="${portName}"][data-port-type="${type}"]`,
     );
 
-    if (portEl && this.canvasContent) {
-      const transformLayer =
-        this.canvasContent.nativeElement.querySelector('.transform-layer');
-      if (transformLayer) {
-        const portRect = portEl.getBoundingClientRect();
-        const layerRect = transformLayer.getBoundingClientRect();
+    if (portEl && transformLayer && layerRect) {
+      const portRect = portEl.getBoundingClientRect();
 
-        // The transformLayer has transform: scale(k), so getBoundingClientRect() returns scaled dimensions.
-        // To find the unscaled position inside the transform layer:
-        const x =
-          (portRect.left + portRect.width / 2 - layerRect.left) /
-          this.currentTransform.k;
-        const y =
-          (portRect.top + portRect.height / 2 - layerRect.top) /
-          this.currentTransform.k;
+      // The transformLayer has transform: scale(k), so getBoundingClientRect() returns scaled dimensions.
+      // To find the unscaled position inside the transform layer:
+      const x =
+        (portRect.left + portRect.width / 2 - layerRect.left) /
+        this.currentTransform.k;
+      const y =
+        (portRect.top + portRect.height / 2 - layerRect.top) /
+        this.currentTransform.k;
 
-        return {x, y};
-      }
+      return {x, y};
     }
 
     // Fallback logic
-    if (this.canvasContent?.nativeElement) {
-      const transformLayer =
-        this.canvasContent.nativeElement.querySelector('.transform-layer');
+    if (this.canvasContent?.nativeElement && transformLayer && layerRect) {
       const cardEl = this.canvasContent.nativeElement.querySelector(
         stepId === NodeTypes.USER_INPUT
           ? '.user-input-node'
           : `app-generic-step[data-node-id="${stepId}"] .step-card`,
       );
-      if (cardEl && transformLayer) {
+      if (cardEl) {
         const cardRect = cardEl.getBoundingClientRect();
-        const layerRect = transformLayer.getBoundingClientRect();
         const cardLeft =
           (cardRect.left - layerRect.left) / this.currentTransform.k;
         const cardTop =
@@ -1412,6 +1741,63 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
 
   addOutput(name = '', type = 'text', id?: string): void {
     this.formService.addOutputDefinition(name, type, id);
+    if (!isPlatformBrowser(this.platformId)) {
+      return;
+    }
+    if (this.addOutputFitTimer !== null) {
+      clearTimeout(this.addOutputFitTimer);
+    }
+    this.addOutputFitTimer = setTimeout(() => {
+      this.addOutputFitTimer = null;
+      this.cdr.detectChanges();
+      this.ensureUserInputClearsBottomToolbar();
+    }, 50);
+  }
+
+  private ensureUserInputClearsBottomToolbar(): void {
+    if (!this.canvasContainer?.nativeElement || !this.zoomBehavior) {
+      return;
+    }
+    const containerEl = this.canvasContainer.nativeElement as HTMLElement;
+    const nodeEl = containerEl.querySelector(
+      '.user-input-node',
+    ) as HTMLElement | null;
+    if (!nodeEl) {
+      return;
+    }
+    const nodeRect = nodeEl.getBoundingClientRect();
+    const toolbarEl = containerEl.querySelector(
+      '.add-btn-wrapper',
+    ) as HTMLElement | null;
+    const toolbarRect = toolbarEl?.getBoundingClientRect();
+    const containerBottom =
+      containerEl.getBoundingClientRect().bottom ||
+      containerEl.clientHeight ||
+      window.innerHeight ||
+      800;
+    const safeBottom =
+      toolbarRect && toolbarRect.height > 0 && toolbarRect.top > 0
+        ? toolbarRect.top - 16
+        : containerBottom - 180;
+    const overlap = nodeRect.bottom - safeBottom;
+    if (overlap <= 0) {
+      return;
+    }
+    if (this.stepsArray.length === 0) {
+      this.fitView(200);
+      return;
+    }
+    const targetTransform = d3.zoomIdentity
+      .translate(this.currentTransform.x, this.currentTransform.y - overlap)
+      .scale(this.currentTransform.k);
+    const transformFn = this.zoomBehavior.transform as unknown as (
+      transitionOrSelection: unknown,
+      transform: d3.ZoomTransform,
+    ) => void;
+    transformFn(
+      d3.select(containerEl).transition().duration(200),
+      targetTransform,
+    );
   }
 
   removeOutput(index: number): void {
@@ -1889,7 +2275,10 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
       this.selectedNodeId = null;
       this.loadNodePositions();
       this.saveHistoryState();
-      setTimeout(() => this.updateEdges(), 100);
+      setTimeout(() => {
+        this.updateEdges();
+        this.fitView(0);
+      }, 100);
       return;
     }
 
@@ -2051,8 +2440,8 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     const vh = containerEl.clientHeight || window.innerHeight || 800;
 
     const PADDING_X = 100;
-    const PADDING_TOP = 120;
-    const PADDING_BOTTOM = 120;
+    const PADDING_TOP = 152;
+    const PADDING_BOTTOM = 180;
 
     const availableWidth = Math.max(vw - 2 * PADDING_X, 200);
     const availableHeight = Math.max(vh - PADDING_TOP - PADDING_BOTTOM, 200);
@@ -2126,6 +2515,12 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
         );
     }
     if (el) {
+      if (el.offsetWidth > 0 && el.offsetHeight > 0) {
+        return {
+          width: el.offsetWidth,
+          height: el.offsetHeight,
+        };
+      }
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         return {
@@ -2280,6 +2675,7 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
               res.executionId ??
               '';
             this.currentExecutionId = createdRunId;
+            this.currentExecutionWorkspaceId = null;
             this.currentExecutionState =
               res.status || WorkflowRunStatusEnum.RUNNING;
             this.isLoading = false;
@@ -2307,6 +2703,7 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
     if (!this.workflowId) return;
 
     this.currentExecutionId = runOrExecutionId;
+    this.currentExecutionWorkspaceId = null;
     this.isLoading = true;
 
     this.workflowService
@@ -2355,6 +2752,8 @@ export class WorkflowEditorComponent implements OnInit, OnDestroy {
   private handleExecutionUpdate(details: WorkflowRunDetail): void {
     const runStatus = details.status ?? details.state ?? '';
     this.currentExecutionState = runStatus;
+    this.currentExecutionWorkspaceId =
+      details.workspace_id ?? details.workspaceId ?? null;
     this.executionStepEntries = this.buildStepEntriesFromRunDetails(details);
     this.executionEntries.set(this.executionStepEntries);
     this.updateStepStatuses(this.executionStepEntries);
