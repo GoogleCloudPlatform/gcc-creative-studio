@@ -145,6 +145,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   @Input() stepIndex!: number;
   @Input() availableOutputs: AvailableOutput[] = [];
   @Input() mode: EditorMode = EditorMode.Create;
+  @Input() readonly = false;
   @Input() config!: StepConfig;
   @Input() showValidationErrors = false;
   @Input() mediaUrlMap!: Map<string, string>;
@@ -291,6 +292,11 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
     }
     this.isCollapsed = !this.isCollapsed;
     const collapsedControl = this.stepForm.get('collapsed');
+    if (this.readonly) {
+      collapsedControl?.setValue(this.isCollapsed, {emitEvent: false});
+      this.collapseChange.emit(this.isCollapsed);
+      return;
+    }
     if (collapsedControl) {
       collapsedControl.setValue(this.isCollapsed);
       collapsedControl.markAsDirty();
@@ -406,8 +412,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   canUnlink(inputName: string): boolean {
-    if (this.mode === EditorMode.Run || this.isInputDisabled(inputName))
-      return false;
+    if (this.readonly || this.isInputDisabled(inputName)) return false;
     return getLinkedRefs(this.getInputValue(inputName)).length > 0;
   }
 
@@ -506,12 +511,24 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
 
   onInputPortMouseUp(event: MouseEvent, inputName: string): void {
     event.stopPropagation();
-    if (this.isInputDisabled(inputName)) {
+    if (this.readonly || this.isInputDisabled(inputName)) {
       return;
     }
     this.portDrop.emit({
       stepId: this.stepForm?.value?.stepId,
       inputName: inputName,
+    });
+  }
+
+  onOutputPortMouseDown(event: MouseEvent, outputName: string): void {
+    event.stopPropagation();
+    if (this.readonly) {
+      return;
+    }
+    this.portDragStart.emit({
+      stepId: this.stepForm.value.stepId,
+      outputName,
+      mouseEvent: event,
     });
   }
 
@@ -541,11 +558,13 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['stepForm'] || changes['config']) {
       this.initializeStepState();
+    } else if (changes['readonly'] && !changes['readonly'].firstChange) {
+      this.applyReadonlyState();
     }
     if (changes['availableOutputs']) {
       this.updateCompatibleOutputs();
     }
-    if (changes['availableOutputs'] || changes['mode']) {
+    if (changes['availableOutputs'] || changes['readonly']) {
       this.refreshUnlinkStates();
     }
   }
@@ -746,6 +765,29 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
 
     this.updateCompatibleOutputs();
     this.refreshUnlinkStates();
+    if (this.readonly) {
+      this.stepForm.disable({emitEvent: false});
+    }
+  }
+
+  /**
+   * Syncs the form's enabled state with `readonly`. Leaving read-only
+   * re-enables everything, so the visibility rules are re-applied to keep
+   * hidden inputs disabled.
+   */
+  private applyReadonlyState(): void {
+    if (!this.stepForm) return;
+    if (this.readonly) {
+      this.stepForm.disable({emitEvent: false});
+      return;
+    }
+    this.stepForm.enable({emitEvent: false});
+    this.updateInputVisibility();
+    const modeControl = this.stepForm.get('settings.mode');
+    if (modeControl) {
+      this.updateImageModeConfig(modeControl.value);
+    }
+    this.updateLoopModeConfig();
   }
 
   /** Validators of a step input: `required` and, for folders, a valid id or link. */
@@ -1436,6 +1478,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   appendToPrompt(varName: string): void {
+    if (this.readonly) return;
     const promptControl = this.stepForm?.get('inputs.prompt');
     if (!promptControl) return;
 
@@ -1464,6 +1507,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   addCustomVariable(): void {
+    if (this.readonly) return;
     const name = this.newVariableName?.trim();
     if (!name || !this.isValidNewVariableName()) return;
     this.addVariable(name);
@@ -1471,6 +1515,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   addVariable(name?: string): void {
+    if (this.readonly) return;
     if (this.localConfig?.type !== NodeTypes.GENERATE_TEXT) return;
     const inputs = this.stepForm?.get('inputs') as FormGroup;
     if (!inputs) return;
@@ -1509,6 +1554,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   removeVariable(varName: string): void {
+    if (this.readonly) return;
     if (this.isBasePortCollision(varName)) return;
     const inputs = this.stepForm?.get('inputs') as FormGroup;
     const targetVar = this.localConfig.inputs.find(
@@ -1528,6 +1574,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   toggleInputMode(inputName: string, mode: 'fixed' | 'linked' | 'mixed') {
+    if (this.readonly) return;
     this.inputModes[inputName] = mode;
     this.stepForm.get('inputs')?.get(inputName)?.setValue(null);
   }
