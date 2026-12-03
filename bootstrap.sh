@@ -239,7 +239,70 @@ check_prerequisites() {
         fi
     fi
     check_and_install_uv
+    check_firebase_account_alignment
     success "Prerequisites met. gcloud, git, jq, firebase and uv"
+}
+
+check_firebase_account_alignment() {
+    local gcloud_account
+    gcloud_account=$(gcloud config get-value account 2>/dev/null | tr -d '\r' | awk 'NF {print $1; exit}' || true)
+    if [ -z "$gcloud_account" ] || [ "$gcloud_account" = "(unset)" ]; then
+        warn "No active gcloud account detected. Run 'gcloud auth login' before continuing."
+        return 0
+    fi
+
+    local firebase_list_raw=""
+    local firebase_rc=0
+    firebase_list_raw=$(firebase login:list 2>&1) || firebase_rc=$?
+    local esc=$'\033'
+    local firebase_list_clean
+    firebase_list_clean=$(printf '%s\n' "$firebase_list_raw" | sed -E "s/${esc}\[[0-9;]*[A-Za-z]//g" | tr -d '\r' || true)
+
+    if [ "$firebase_rc" -ne 0 ] || [ -z "$firebase_list_clean" ]; then
+        warn "Could not inspect Firebase CLI accounts (active gcloud account: ${gcloud_account}). Run 'firebase login' if Firebase steps fail."
+        return 0
+    fi
+
+    if printf '%s\n' "$firebase_list_clean" | grep -qiE 'no authorized accounts|not logged in'; then
+        if [ "${CLOUD_SHELL:-}" = "true" ]; then
+            info "No separate Firebase CLI login found; Cloud Shell will use its built-in credentials (${gcloud_account})."
+        else
+            warn "Firebase CLI is not logged in (active gcloud account: ${gcloud_account}). Run 'firebase login' before continuing."
+        fi
+        return 0
+    fi
+
+    local email_regex='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+    local firebase_active_account=""
+    firebase_active_account=$(printf '%s\n' "$firebase_list_clean" | grep -i '(active)' | grep -Eo "$email_regex" | head -n 1 || true)
+    if [ -z "$firebase_active_account" ]; then
+        firebase_active_account=$(printf '%s\n' "$firebase_list_clean" | grep -i 'logged in as' | grep -Eo "$email_regex" | head -n 1 || true)
+    fi
+    if [ -z "$firebase_active_account" ]; then
+        firebase_active_account=$(printf '%s\n' "$firebase_list_clean" | grep -Eo "$email_regex" | head -n 1 || true)
+    fi
+
+    if [ -z "$firebase_active_account" ]; then
+        warn "Could not parse an active Firebase CLI account from 'firebase login:list' (active gcloud account: ${gcloud_account}). Run 'firebase login' if Firebase steps fail."
+        return 0
+    fi
+
+    local gcloud_lower firebase_lower
+    gcloud_lower=$(printf '%s' "$gcloud_account" | tr '[:upper:]' '[:lower:]')
+    firebase_lower=$(printf '%s' "$firebase_active_account" | tr '[:upper:]' '[:lower:]')
+
+    if [ "$firebase_lower" = "$gcloud_lower" ]; then
+        success "Firebase CLI account matches active gcloud account (${gcloud_account})."
+        return 0
+    fi
+
+    warn "Firebase CLI active account (${firebase_active_account}) does not match active gcloud account (${gcloud_account})."
+    if printf '%s\n' "$firebase_list_clean" | grep -Eo "$email_regex" | tr '[:upper:]' '[:lower:]' | grep -Fxiq "$gcloud_lower"; then
+        warn "Multiple Firebase accounts detected. Switch accounts before continuing: firebase login:use ${gcloud_account}"
+    else
+        warn "Run 'firebase login:add' (for ${gcloud_account}) and 'firebase login:use ${gcloud_account}', or re-authenticate with 'firebase login --reauth'."
+    fi
+    return 0
 }
 
 check_and_install_uv() {
@@ -1424,6 +1487,7 @@ trigger_builds() {
     if [ "$CLI_SKIP_BUILDS" = "true" ]; then
         info "Skipping builds (--skip-builds flag is set)."
         export BE_BUILD_ID=""
+        export FE_BUILD_ID=""
         return 0
     fi
 
@@ -1433,23 +1497,125 @@ trigger_builds() {
         if [ "$run_builds" != "y" ]; then
             info "Skipping builds."
             export BE_BUILD_ID=""
+            export FE_BUILD_ID=""
             return 0
         fi
     else
         info "Forcing builds (--force-builds flag is set)."
     fi
 
-    info "Triggering backend build..."
-    BE_BUILD_ID=$(gcloud builds triggers run "${BE_SERVICE_NAME}-trigger" --branch="$BRANCH_TO_USE" --project="$GCP_PROJECT_ID" --region="$DEPLOY_REGION" --format="value(metadata.build.id)" 2>/dev/null)
-    if [ -n "$BE_BUILD_ID" ]; then success "Backend build triggered (ID: $BE_BUILD_ID)"; else warn "Backend build triggered (Could not parse ID)"; fi
-    export BE_BUILD_ID
-    
-    info "Triggering frontend build..."
-    FE_BUILD_ID=$(gcloud builds triggers run "${FE_SERVICE_NAME}-trigger" --branch="$BRANCH_TO_USE" --project="$GCP_PROJECT_ID" --region="$DEPLOY_REGION" --format="value(metadata.build.id)" 2>/dev/null)
-    if [ -n "$FE_BUILD_ID" ]; then success "Frontend build triggered (ID: $FE_BUILD_ID)"; else warn "Frontend build triggered (Could not parse ID)"; fi
+    run_cloud_build_trigger "Backend" "${BE_SERVICE_NAME}-trigger" "$BRANCH_TO_USE" "BE_BUILD_ID"
+    run_cloud_build_trigger "Frontend" "${FE_SERVICE_NAME}-trigger" "$BRANCH_TO_USE" "FE_BUILD_ID"
 
     success "Builds have been triggered."; info "You can monitor their progress in the Cloud Build console:"; echo -e "   ${C_YELLOW}https://console.cloud.google.com/cloud-build/builds?project=${GCP_PROJECT_ID}${C_RESET}"
 
+}
+
+run_cloud_build_trigger() {
+    local label="$1"
+    local trigger_name="$2"
+    local branch_name="$3"
+    local out_var="$4"
+
+    info "Triggering ${label} build (${trigger_name} on branch ${branch_name})..."
+    local err_file
+    err_file=$(mktemp)
+    local raw_out=""
+    local trigger_rc=0
+    raw_out=$(gcloud builds triggers run "$trigger_name" \
+        --branch="$branch_name" \
+        --project="$GCP_PROJECT_ID" \
+        --region="$DEPLOY_REGION" \
+        --format="value(metadata.build.id)" 2>"$err_file") || trigger_rc=$?
+    local err_text=""
+    if [ -s "$err_file" ]; then
+        err_text=$(cat "$err_file")
+    fi
+    rm -f "$err_file"
+
+    if [ "$trigger_rc" -ne 0 ]; then
+        if [ -n "$err_text" ]; then
+            printf '%b%s%b\n' "${C_RED}" "${err_text}" "${C_RESET}" >&2
+        fi
+        fail "${label} build trigger '${trigger_name}' failed on branch '${branch_name}' (region: ${DEPLOY_REGION}, exit code: ${trigger_rc})."
+    fi
+
+    local parsed_id
+    parsed_id=$(printf '%s\n' "$raw_out" | tr -d '\r' | awk 'NF {print $1; exit}' || true)
+    if [ -n "$parsed_id" ]; then
+        success "${label} build triggered (ID: ${parsed_id})"
+    else
+        warn "${label} build triggered, but no build ID was returned."
+        if [ -n "$err_text" ]; then
+            printf '%b%s%b\n' "${C_YELLOW}" "${err_text}" "${C_RESET}" >&2
+        fi
+    fi
+
+    printf -v "$out_var" '%s' "$parsed_id"
+    export "$out_var"
+}
+
+verify_frontend_build() {
+    if [ -z "${FE_BUILD_ID:-}" ]; then
+        info "No frontend build ID recorded for this run; skipping frontend build verification."
+        return 0
+    fi
+
+    info "Verifying frontend Cloud Build (ID: ${FE_BUILD_ID})..."
+    start_spinner "Polling frontend Cloud Build status"
+    local attempts=0
+    local consecutive_errors=0
+    local last_err=""
+    while true; do
+        local err_file
+        err_file=$(mktemp)
+        local fe_status=""
+        local desc_rc=0
+        fe_status=$(gcloud builds describe "$FE_BUILD_ID" \
+            --project="$GCP_PROJECT_ID" \
+            --region="$DEPLOY_REGION" \
+            --format="value(status)" 2>"$err_file") || desc_rc=$?
+        fe_status=$(printf '%s\n' "$fe_status" | tr -d '\r' | awk 'NF {print $1; exit}')
+        if [ "$desc_rc" -ne 0 ]; then
+            last_err=$(cat "$err_file" 2>/dev/null || echo "")
+            consecutive_errors=$((consecutive_errors + 1))
+            fe_status="UNKNOWN"
+        else
+            consecutive_errors=0
+            last_err=""
+        fi
+        rm -f "$err_file"
+
+        if [ "$fe_status" = "SUCCESS" ]; then
+            stop_spinner
+            success "Frontend build and Firebase Hosting deployment completed successfully (ID: ${FE_BUILD_ID})!"
+            return 0
+        elif [ "$fe_status" = "FAILURE" ] || [ "$fe_status" = "TIMEOUT" ] || [ "$fe_status" = "INTERNAL_ERROR" ] || [ "$fe_status" = "CANCELLED" ] || [ "$fe_status" = "EXPIRED" ]; then
+            stop_spinner
+            local fe_log_url
+            fe_log_url=$(gcloud builds describe "$FE_BUILD_ID" \
+                --project="$GCP_PROJECT_ID" \
+                --region="$DEPLOY_REGION" \
+                --format="value(logUrl)" 2>/dev/null | tr -d '\r' | awk 'NF {print $1; exit}' || true)
+            if [ -z "$fe_log_url" ]; then
+                fe_log_url="https://console.cloud.google.com/cloud-build/builds;region=${DEPLOY_REGION}/${FE_BUILD_ID}?project=${GCP_PROJECT_ID}"
+            fi
+            fail "Frontend build ${FE_BUILD_ID} failed with status: ${fe_status}. Inspect logs: ${fe_log_url}"
+        elif [ "$consecutive_errors" -ge 5 ]; then
+            stop_spinner
+            if [ -n "$last_err" ]; then
+                printf '%b%s%b\n' "${C_RED}" "${last_err}" "${C_RESET}" >&2
+            fi
+            fail "Could not query frontend build ${FE_BUILD_ID} status after ${consecutive_errors} consecutive attempts."
+        fi
+
+        attempts=$((attempts + 1))
+        if [ "$attempts" -gt 180 ]; then
+            stop_spinner
+            fail "Frontend build ${FE_BUILD_ID} timed out after 30 minutes (last status: ${fe_status:-UNKNOWN}). Check Cloud Build console: https://console.cloud.google.com/cloud-build/builds;region=${DEPLOY_REGION}/${FE_BUILD_ID}?project=${GCP_PROJECT_ID}"
+        fi
+        sleep 10
+    done
 }
 
 deploy_izumi_agent() {
@@ -1896,6 +2062,7 @@ main() {
         "trigger_builds"
         "seed_database"
         "deploy_izumi_agent"
+        "verify_frontend_build"
     )
     for i in "${!steps_to_run[@]}"; do
         ${steps_to_run[$i]}
@@ -1927,6 +2094,7 @@ main() {
     success "Your infrastructure is ready."
     echo "------------------------------------------------------------------"; echo -e "   Frontend URL: ${C_YELLOW}${FRONTEND_URL}${C_RESET}"; echo -e "   Backend URL:  ${C_YELLOW}${BACKEND_URL}${C_RESET}"; echo "------------------------------------------------------------------"
     info "It may take a few minutes for the builds to complete and the services to become available."
+    info "Cost tip (dev/sandbox): Cloud SQL runs 24/7 and the backend keeps min 1 warm instance by default. See DEPLOYMENT.md §5.5 for pause/scale-to-zero commands."
 
     echo # Add a blank line for spacing
     info "Thanks for using Creative Studio!"
@@ -1934,4 +2102,6 @@ main() {
     echo -e "${C_GREEN}============================================================${C_RESET}"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]:-}" == "${0}" ]] || [ -z "${BASH_SOURCE[0]:-}" ]; then
+    main "$@"
+fi
