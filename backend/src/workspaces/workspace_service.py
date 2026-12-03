@@ -14,8 +14,10 @@
 """Business logic for workspace lifecycle, personal workspaces, and invites."""
 
 from fastapi import Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 
 from src.common.email_service import EmailService
+from src.config.config_service import config_service
 from src.users.repository.user_repository import UserRepository
 from src.users.user_model import UserModel, UserRoleEnum
 from src.workspaces.dto.create_workspace_dto import CreateWorkspaceDto
@@ -136,9 +138,9 @@ class WorkspaceService:
                 detail="Only the workspace owner, a workspace admin, or a system admin can invite users.",
             )
 
-        invited_user = await self.user_repo.get_by_email(invite_dto.email)
-        if not invited_user:
-            return None
+        invited_user = await self._get_or_provision_invited_user(
+            invite_dto.email
+        )
 
         new_member = WorkspaceMember(
             user_id=invited_user.id,
@@ -159,6 +161,59 @@ class WorkspaceService:
                 workspace_id=workspace_id,
             )
         return updated_workspace
+
+    async def _get_or_provision_invited_user(self, email: str) -> UserModel:
+        """Resolves an invited email or creates a placeholder user record."""
+        normalized_email = email.strip().lower()
+        existing_user = await self.user_repo.get_by_email(
+            normalized_email, include_deleted=True
+        )
+        if existing_user:
+            if existing_user.deleted_at is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot invite a disabled user to a workspace.",
+                )
+            return existing_user
+
+        allowed_emails = {e.lower() for e in config_service.ALLOWED_EMAILS}
+        allowed_orgs = {o.lower() for o in config_service.ALLOWED_ORGS}
+        if allowed_emails or allowed_orgs:
+            email_domain = normalized_email.rsplit("@", 1)[-1]
+            if (
+                normalized_email not in allowed_emails
+                and email_domain not in allowed_orgs
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "User email is not in an allowed organization or "
+                        "allowlist."
+                    ),
+                )
+
+        try:
+            return await self.user_repo.create(
+                {
+                    "email": normalized_email,
+                    "name": "",
+                    "picture": "",
+                    "roles": [UserRoleEnum.USER],
+                }
+            )
+        except IntegrityError as exc:
+            await self.user_repo.db.rollback()
+            existing_user = await self.user_repo.get_by_email(
+                normalized_email, include_deleted=True
+            )
+            if existing_user:
+                if existing_user.deleted_at is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Cannot invite a disabled user to a workspace.",
+                    ) from exc
+                return existing_user
+            raise
 
     async def list_workspaces_for_user(
         self, user: UserModel
