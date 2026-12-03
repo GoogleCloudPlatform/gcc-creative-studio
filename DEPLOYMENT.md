@@ -133,7 +133,7 @@ Plan for roughly **20–40 minutes** of wall-clock time: the first `terraform ap
 
 | # | Banner | What happens | What you must do / know |
 | --- | --- | --- | --- |
-| 1 | Step 1 — Checking Prerequisites | Verifies `gcloud`, `git`; offers to install `jq`, `firebase-tools`, `uv`; warns if the active `firebase` CLI account differs from `gcloud`. | Answer `y` to the install prompts if needed; run `firebase login:use <email>` if warned of an account mismatch. |
+| 1 | Step 1 — Checking Prerequisites | Verifies `gcloud`, `git`; offers to install `jq`, `firebase-tools`, `uv`; warns if the active `firebase` CLI account differs from `gcloud`. | Answer `y` to the install prompts if needed; run `firebase login --reauth` if warned of an account mismatch. |
 | 2 | Step 2 — Selecting Deployment Configuration Profile | Lists `~/.cstudio/profiles/*.cstudio_bootstrap.conf`. With no profiles it creates `default`. With a loaded profile it shows the 11 stored parameters. | `1..n` to load, `N` to create, `D` to delete. On a loaded profile: `Y` accept, `e` edit one property, `n` reject. `--profile <name>` skips the menu. |
 | 3 | Step 2 — Checking Terraform Installation | Installs Terraform 1.14.1 into `~/bin` if missing/older. | If it says "open a new terminal", do so and re-run. |
 | 4 | Step 3 — Configuring Google Cloud Project | Uses the stored project, else offers the active `gcloud` project, else asks for an existing/new project ID (+ billing account for a new one). | — |
@@ -285,7 +285,7 @@ For development, demo, or sandbox projects that are idle overnight or on weekend
    gcloud sql instances patch <cs-env-db-hex> --activation-policy=ALWAYS --project=<project>
    ```
    > [!NOTE]
-   > Re-running `terraform apply` resets the Cloud SQL `activation_policy` back to the Terraform default (`ALWAYS`) unless you also set `activation_policy = "NEVER"` under `settings` in `infrastructure/modules/database/main.tf` in your fork.
+   > Re-running `terraform apply` resets the Cloud SQL `activation_policy` back to the Terraform default (`ALWAYS`). If your fork manages pause/resume via CLI or Cloud Scheduler and you want `terraform apply` to preserve the current state, add `settings[0].activation_policy` to `lifecycle { ignore_changes = [settings[0].disk_size, settings[0].activation_policy] }` in `infrastructure/modules/database/main.tf` (do not hardcode `activation_policy = "NEVER"`, which would stop the database right before Step 14 migrations).
 
 2. **Scale the backend Cloud Run service to zero (optional):**
    ```bash
@@ -293,7 +293,7 @@ For development, demo, or sandbox projects that are idle overnight or on weekend
    gcloud run services update cs-<env>-backend \
      --min-instances=0 --region=<region> --project=<project>
    ```
-   To make scale-to-zero persistent across Terraform runs in a non-production fork, change `scaling_min_instances = 1` to `0` in `infrastructure/app.tf`. Expect ~10–30 s cold starts on the first request after idle periods, and note that Cloud Run's idle scale-down is not recommended for busy shared workspaces or long-running media/agent jobs.
+   To make scale-to-zero persistent across Terraform runs in a non-production fork, change `scaling_min_instances = 1` to `0` in `infrastructure/app.tf`. Expect cold starts of at least 30 s on the first request after idle periods (matching `startup_probe.initial_delay_seconds = 30` in `infrastructure/modules/compute/main.tf`), and note that Cloud Run's idle scale-down is not recommended for busy shared workspaces or long-running media/agent jobs.
 
 3. **Automating weekday schedules (optional):** For team sandboxes, pair the two `gcloud sql instances patch` commands above with Cloud Scheduler / Cloud Workflows (or the Cloud SQL Admin API) to stop the instance after business hours and start it before the workday begins.
 
@@ -467,7 +467,7 @@ Never rotate `agent_engine_user_auth_token_key` by hand: both sides must read th
 
 ### 6.10 *"Could not automatically fetch Firebase API Key"*
 
-Firebase is not linked to the project yet (Step 6 (b) not completed), `firebase login` is missing on a workstation, the Firebase CLI is signed into a different Google account than `gcloud` (Step 1 checks `firebase login:list` against `gcloud config get-value account` and warns when they differ — fix with `firebase login:use <email>` or `firebase login:add`), or the web app `cs-<env>-frontend` could not be created. Fix the cause and re-run; the step is idempotent.
+Firebase is not linked to the project yet (Step 6 (b) not completed), `firebase login` is missing on a workstation, the Firebase CLI is signed into a different Google account than `gcloud` (Step 1 checks `firebase login:list` against `gcloud config get-value account` and warns when they differ — fix the global default with `firebase login --reauth`, or `firebase logout <other-email> && firebase login`; note `firebase login:use` only scopes commands run inside `frontend/`), or the web app `cs-<env>-frontend` could not be created. Fix the cause and re-run; the step is idempotent.
 
 ### 6.11 The script picked up the wrong environment / state bucket
 
@@ -495,7 +495,7 @@ terraform force-unlock <LOCK_ID>     # the ID is printed in the error message
 
 ### 6.15 Cloud Build pipelines fail or never start
 
-- The triggers fire on pushes to **exactly** the configured branch (`^<branch>$`) and the script runs them on the **current branch of the clone**. Step 13 (`trigger_builds`) surfaces `gcloud builds triggers run` stderr directly if a trigger fails, and `bootstrap.sh` polls both `BE_BUILD_ID` (before database seeding) and `FE_BUILD_ID` (before completing Step 16) and prints the Cloud Build log URL on failure.
+- The triggers fire on pushes to **exactly** the configured branch (`^<branch>$`) and the script runs them on the **current branch of the clone**. Step 13 (`trigger_builds`) surfaces `gcloud builds triggers run` stderr directly if a trigger fails, and `bootstrap.sh` polls `BE_BUILD_ID` before database seeding and `FE_BUILD_ID` before completing Step 16 (printing the Cloud Build log URL if the frontend build fails).
 - The frontend pipeline reads the `FIREBASE_*` / `GOOGLE_CLIENT_ID` secrets at build time — if it fails on *"placeholder"* values, Step 12 did not complete; re-run.
 - The trigger service account is `cs-trig-sa@<project>.iam.gserviceaccount.com`; its IAM roles are managed by Terraform (`ci_cd.tf`). Re-running the script restores any role someone removed.
 - To re-run builds without touching anything else: `./bootstrap.sh --profile <name> --force-builds --skip-seeding`.

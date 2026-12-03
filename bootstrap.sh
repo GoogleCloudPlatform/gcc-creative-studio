@@ -297,10 +297,10 @@ check_firebase_account_alignment() {
     fi
 
     warn "Firebase CLI active account (${firebase_active_account}) does not match active gcloud account (${gcloud_account})."
-    if printf '%s\n' "$firebase_list_clean" | grep -Eo "$email_regex" | tr '[:upper:]' '[:lower:]' | grep -Fxiq "$gcloud_lower"; then
-        warn "Multiple Firebase accounts detected. Switch accounts before continuing: firebase login:use ${gcloud_account}"
+    if printf '%s\n' "$firebase_list_clean" | grep -Eo "$email_regex" | tr '[:upper:]' '[:lower:]' | grep -Fxiq -- "$gcloud_lower"; then
+        warn "Multiple Firebase accounts detected. Update the global Firebase CLI default before continuing: 'firebase login --reauth' (or 'firebase logout ${firebase_active_account} && firebase login')."
     else
-        warn "Run 'firebase login:add' (for ${gcloud_account}) and 'firebase login:use ${gcloud_account}', or re-authenticate with 'firebase login --reauth'."
+        warn "Authenticate Firebase CLI as ${gcloud_account} before continuing: 'firebase login --reauth' (or 'firebase logout ${firebase_active_account} && firebase login')."
     fi
     return 0
 }

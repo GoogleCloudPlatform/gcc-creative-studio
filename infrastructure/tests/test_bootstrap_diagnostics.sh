@@ -30,6 +30,8 @@ if [ ! -f "${BOOTSTRAP_SCRIPT}" ]; then
 fi
 
 TEST_ROOT="$(mktemp -d /tmp/cstudio_bootstrap_diag_XXXXXX)"
+export HOME="${TEST_ROOT}/home"
+mkdir -p "${HOME}"
 cleanup() {
     rm -rf "${TEST_ROOT}"
 }
@@ -64,8 +66,13 @@ setup_mock_env() {
     local case_dir="$1"
     mkdir -p "${case_dir}/bin" "${case_dir}/repo"
 
-    cat << 'EOF' > "${case_dir}/bin/sleep"
+    local real_sleep
+    real_sleep="$(type -P sleep || echo /bin/sleep)"
+    cat << EOF > "${case_dir}/bin/sleep"
 #!/usr/bin/env bash
+if [ "\${1:-}" = "0.1" ]; then
+    exec "${real_sleep}" 0.05
+fi
 exit 0
 EOF
     chmod +x "${case_dir}/bin/sleep"
@@ -109,10 +116,11 @@ write_firebase_mock() {
 
 run_case() {
     local name="$1"
-    if "$name"; then
-        return 0
+    local rc=0
+    "$name" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        fail_test "${name} (unexpected exit status ${rc})"
     fi
-    return 0
 }
 
 # --- Test 1: Firebase account matches active gcloud account ---
@@ -177,7 +185,9 @@ exit 0'
     if [ "$rc" -eq 0 ] \
         && echo "$out" | grep -qi "other@example.com" \
         && echo "$out" | grep -qi "does not match" \
-        && echo "$out" | grep -q "firebase login:use Dev@Example.com"; then
+        && echo "$out" | grep -qi "Multiple Firebase accounts detected" \
+        && echo "$out" | grep -q "firebase login --reauth" \
+        && echo "$out" | grep -q "firebase logout other@example.com"; then
         pass "test_firebase_account_mismatch_available"
     else
         fail_test "test_firebase_account_mismatch_available (rc=${rc})" "$out"
@@ -212,7 +222,8 @@ exit 0'
     if [ "$rc" -eq 0 ] \
         && echo "$out" | grep -qi "other@example.com" \
         && echo "$out" | grep -qi "does not match" \
-        && echo "$out" | grep -q "firebase login:add"; then
+        && echo "$out" | grep -qi "Authenticate Firebase CLI as dev@example.com" \
+        && echo "$out" | grep -q "firebase login --reauth"; then
         pass "test_firebase_account_mismatch_missing"
     else
         fail_test "test_firebase_account_mismatch_missing (rc=${rc})" "$out"
@@ -513,7 +524,7 @@ test_verify_frontend_build_empty_skips_visibly() {
 
 # --- Test 12: verify_frontend_build is wired into main() steps_to_run ---
 test_verify_frontend_build_wired_in_main() {
-    if grep -q '"verify_frontend_build"' "${BOOTSTRAP_SCRIPT}"; then
+    if awk '/declare -a steps_to_run=\(/,/\)/' "${BOOTSTRAP_SCRIPT}" | grep -q '"verify_frontend_build"'; then
         pass "test_verify_frontend_build_wired_in_main"
     else
         fail_test "test_verify_frontend_build_wired_in_main" "verify_frontend_build not found in main() steps_to_run"
@@ -614,15 +625,17 @@ exit 0'
 test_stdin_pipe_still_invokes_main() {
     local d="${TEST_ROOT}/t16"
     mkdir -p "${d}/empty_bin"
-    # Provide only core tools needed before check_prerequisites fails on missing gcloud
-    for tool in basename dirname mkdir pwd; do
-        if command -v "$tool" >/dev/null 2>&1; then
-            ln -s "$(command -v "$tool")" "${d}/empty_bin/${tool}"
+    # Provide only core external binaries needed before check_prerequisites fails on missing gcloud
+    for tool in basename dirname mkdir; do
+        local tool_path
+        tool_path="$(type -P "$tool" || true)"
+        if [ -n "$tool_path" ]; then
+            ln -s "$tool_path" "${d}/empty_bin/${tool}"
         fi
     done
 
     local bash_bin
-    bash_bin="$(command -v bash)"
+    bash_bin="$(type -P bash)"
     local out rc=0
     out=$(
         HOME="${d}" PATH="${d}/empty_bin" "${bash_bin}" -s < "${BOOTSTRAP_SCRIPT}" 2>&1
@@ -632,6 +645,40 @@ test_stdin_pipe_still_invokes_main() {
         pass "test_stdin_pipe_still_invokes_main"
     else
         fail_test "test_stdin_pipe_still_invokes_main (rc=${rc})" "$out"
+    fi
+}
+
+# --- Test 17: verify_frontend_build falls back to regional console URL if logUrl is empty ---
+test_verify_frontend_build_fallback_console_url() {
+    local d="${TEST_ROOT}/t17"
+    setup_mock_env "$d"
+    write_gcloud_mock "$d" '
+if [[ "$*" == *"builds describe fe-build-timeout"* && "$*" == *"value(status)"* ]]; then
+    echo "TIMEOUT"
+    exit 0
+elif [[ "$*" == *"builds describe fe-build-timeout"* && "$*" == *"value(logUrl)"* ]]; then
+    exit 0
+fi
+exit 0'
+    write_firebase_mock "$d" 'exit 0'
+
+    local out rc=0
+    out=$(
+        PATH="${d}/bin:${PATH}" bash -c '
+            source "$1"
+            GCP_PROJECT_ID="demo-project"
+            DEPLOY_REGION="europe-west1"
+            FE_BUILD_ID="fe-build-timeout"
+            verify_frontend_build
+        ' _ "${SOURCEABLE_BOOTSTRAP}" 2>&1
+    ) || rc=$?
+
+    if [ "$rc" -ne 0 ] \
+        && echo "$out" | grep -q "TIMEOUT" \
+        && echo "$out" | grep -q "https://console.cloud.google.com/cloud-build/builds;region=europe-west1/fe-build-timeout?project=demo-project"; then
+        pass "test_verify_frontend_build_fallback_console_url"
+    else
+        fail_test "test_verify_frontend_build_fallback_console_url (rc=${rc})" "$out"
     fi
 }
 
@@ -651,6 +698,7 @@ run_case test_firebase_account_unset_gcloud
 run_case test_trigger_builds_empty_id_surfaces_stderr
 run_case test_verify_frontend_build_consecutive_describe_errors
 run_case test_stdin_pipe_still_invokes_main
+run_case test_verify_frontend_build_fallback_console_url
 
 echo ""
 echo "Summary: ${PASS_COUNT} passed, ${FAIL_COUNT} failed"
