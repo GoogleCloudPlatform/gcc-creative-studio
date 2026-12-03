@@ -529,13 +529,17 @@ def _has_reference_image_input(
     reference_parts: list[types.Part] | None,
 ) -> bool:
     """Returns True when reference inputs include at least one image."""
-    if reference_images:
+    if any(img.gcs_uri or img.image_bytes for img in reference_images or ()):
         return True
     for part in reference_parts or ():
         file_mime = part.file_data.mime_type if part.file_data else None
         inline_mime = part.inline_data.mime_type if part.inline_data else None
-        if (isinstance(file_mime, str) and file_mime.startswith("image/")) or (
-            isinstance(inline_mime, str) and inline_mime.startswith("image/")
+        if (
+            isinstance(file_mime, str)
+            and file_mime.lower().startswith("image/")
+        ) or (
+            isinstance(inline_mime, str)
+            and inline_mime.lower().startswith("image/")
         ):
             return True
     return False

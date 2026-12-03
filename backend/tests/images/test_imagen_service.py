@@ -1333,6 +1333,9 @@ def test_gemini_generate_image_i2i_adds_typography_preservation_guidance(
     mock_gcs_service,
 ):
     from google.genai import types
+    from src.multimodal.gemini_service import (
+        GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE,
+    )
 
     mock_client = MagicMock()
     mock_client.models.generate_content.return_value = (
@@ -1359,43 +1362,92 @@ def test_gemini_generate_image_i2i_adds_typography_preservation_guidance(
     sent_contents = mock_client.models.generate_content.call_args.kwargs[
         "contents"
     ]
-    sent_text = sent_contents[0].parts[0].text
-    assert sent_text.startswith(user_prompt)
-    assert "**Text & Label Fidelity:**" in sent_text
-    assert "verbatim" in sent_text
-    assert "spelling" in sent_text
+    assert len(sent_contents[0].parts) == 2
+    assert (
+        sent_contents[0].parts[0].text
+        == f"{user_prompt}\n\n{GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE}"
+    )
+    assert (
+        sent_contents[0].parts[1].file_data.file_uri
+        == "gs://bucket/reference-bottle.png"
+    )
 
 
+@pytest.mark.parametrize(
+    ("case_name", "part_factory", "expected_part_count"),
+    [
+        (
+            "uri_image",
+            lambda t: [
+                t.Part.from_uri(
+                    file_uri="gs://bucket/reference-box.png",
+                    mime_type="image/png",
+                )
+            ],
+            2,
+        ),
+        (
+            "bytes_inline_image_uppercase_mime",
+            lambda t: [
+                t.Part.from_bytes(
+                    data=b"\x89PNG\r\n\x1a\n",
+                    mime_type="IMAGE/PNG",
+                )
+            ],
+            2,
+        ),
+        (
+            "mixed_video_then_image",
+            lambda t: [
+                t.Part.from_uri(
+                    file_uri="gs://bucket/clip.mp4",
+                    mime_type="video/mp4",
+                ),
+                t.Part.from_bytes(
+                    data=b"\x89PNG\r\n\x1a\n",
+                    mime_type="image/jpeg",
+                ),
+            ],
+            3,
+        ),
+    ],
+)
 def test_gemini_generate_image_i2i_with_image_reference_part_adds_guidance(
     mock_gcs_service,
+    case_name,
+    part_factory,
+    expected_part_count,
 ):
     from google.genai import types
+    from src.multimodal.gemini_service import (
+        GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE,
+    )
 
+    del case_name
     mock_client = MagicMock()
     mock_client.models.generate_content.return_value = (
         _make_gemini_image_response()
     )
     mock_gcs_service.store_to_gcs.return_value = "gs://bucket/product-part.png"
 
-    image_part = types.Part.from_uri(
-        file_uri="gs://bucket/reference-box.png",
-        mime_type="image/png",
-    )
-
+    user_prompt = "Show this product box in a studio lightbox."
     gemini_generate_image(
         gcs_service=mock_gcs_service,
         vertexai_client=mock_client,
-        prompt="Show this product box in a studio lightbox.",
+        prompt=user_prompt,
         model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
         bucket_name="bucket",
-        reference_parts=[image_part],
+        reference_parts=part_factory(types),
     )
 
     sent_contents = mock_client.models.generate_content.call_args.kwargs[
         "contents"
     ]
-    sent_text = sent_contents[0].parts[0].text
-    assert "**Text & Label Fidelity:**" in sent_text
+    assert len(sent_contents[0].parts) == expected_part_count
+    assert (
+        sent_contents[0].parts[0].text
+        == f"{user_prompt}\n\n{GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE}"
+    )
 
 
 def test_gemini_generate_image_text_to_image_leaves_prompt_unchanged(
@@ -1419,24 +1471,60 @@ def test_gemini_generate_image_text_to_image_leaves_prompt_unchanged(
     sent_contents = mock_client.models.generate_content.call_args.kwargs[
         "contents"
     ]
+    assert len(sent_contents[0].parts) == 1
     assert sent_contents[0].parts[0].text == user_prompt
 
 
+@pytest.mark.parametrize(
+    ("case_name", "ref_images_factory", "ref_parts_factory"),
+    [
+        (
+            "video_uri_only",
+            lambda _t: None,
+            lambda t: [
+                t.Part.from_uri(
+                    file_uri="gs://bucket/clip.mp4",
+                    mime_type="video/mp4",
+                )
+            ],
+        ),
+        (
+            "text_part_only",
+            lambda _t: None,
+            lambda t: [t.Part.from_text(text="auxiliary note")],
+        ),
+        (
+            "non_image_inline_bytes",
+            lambda _t: None,
+            lambda t: [
+                t.Part.from_bytes(
+                    data=b"audio-bytes",
+                    mime_type="audio/wav",
+                )
+            ],
+        ),
+        (
+            "empty_reference_image_placeholder",
+            lambda t: [t.Image()],
+            lambda _t: None,
+        ),
+    ],
+)
 def test_gemini_generate_image_video_only_reference_leaves_prompt_unchanged(
     mock_gcs_service,
+    case_name,
+    ref_images_factory,
+    ref_parts_factory,
 ):
     from google.genai import types
 
+    del case_name
     mock_client = MagicMock()
     mock_client.models.generate_content.return_value = (
         _make_gemini_image_response()
     )
     mock_gcs_service.store_to_gcs.return_value = "gs://bucket/vidref.png"
 
-    video_part = types.Part.from_uri(
-        file_uri="gs://bucket/clip.mp4",
-        mime_type="video/mp4",
-    )
     user_prompt = "Capture a keyframe inspired by this video."
     gemini_generate_image(
         gcs_service=mock_gcs_service,
@@ -1444,7 +1532,8 @@ def test_gemini_generate_image_video_only_reference_leaves_prompt_unchanged(
         prompt=user_prompt,
         model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
         bucket_name="bucket",
-        reference_parts=[video_part],
+        reference_images=ref_images_factory(types),
+        reference_parts=ref_parts_factory(types),
     )
 
     sent_contents = mock_client.models.generate_content.call_args.kwargs[
@@ -1632,6 +1721,7 @@ async def test_upscale_image_passes_preserve_reference_text_false(
     ):
         await imagen_service.upscale_image(request_dto)
 
+    mock_gen.assert_called_once()
     assert mock_gen.call_args.kwargs["preserve_reference_text"] is False
 
 
