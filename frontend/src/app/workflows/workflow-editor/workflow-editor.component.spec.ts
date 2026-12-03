@@ -2841,6 +2841,7 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
         const makeEvent = (target: HTMLElement): MouseEvent =>
           ({
             target,
+            button: 0,
             currentTarget: card,
             clientX: 100,
             clientY: 100,
@@ -3286,6 +3287,20 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
   });
 
   describe('Node dragging performance on large graphs', () => {
+    /**
+     * Drag only starts from a node's header, so pointer-down events target it.
+     * Step bodies are not rendered under NO_ERRORS_SCHEMA, so a header stub is
+     * attached to the node host when none exists.
+     */
+    const stepHeaderOf = (nodeEl: HTMLElement): HTMLElement => {
+      const existingHeader = nodeEl.querySelector<HTMLElement>('.step-header');
+      if (existingHeader) return existingHeader;
+      const header = document.createElement('div');
+      header.className = 'step-header';
+      nodeEl.appendChild(header);
+      return header;
+    };
+
     function buildLargeChain(nodeCount: number): void {
       component.nodePositions['user_input'] = {x: 50, y: 100};
       for (let i = 0; i < nodeCount; i++) {
@@ -3381,7 +3396,7 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       expect(getNodePosSpy).not.toHaveBeenCalled();
 
       // Start drag on perf_step_10
-      draggedEl.dispatchEvent(
+      stepHeaderOf(draggedEl).dispatchEvent(
         new MouseEvent('mousedown', {
           bubbles: true,
           clientX: 200,
@@ -3478,7 +3493,7 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       ) as SVGPathElement;
       const dBefore = pathBefore.getAttribute('d');
 
-      userInputEl.dispatchEvent(
+      stepHeaderOf(userInputEl).dispatchEvent(
         new MouseEvent('mousedown', {
           bubbles: true,
           clientX: 120,
@@ -3577,7 +3592,7 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
         toJSON: () => ({}),
       } as DOMRect);
 
-      draggedEl.dispatchEvent(
+      stepHeaderOf(draggedEl).dispatchEvent(
         new MouseEvent('mousedown', {
           bubbles: true,
           clientX: 180,
@@ -3594,7 +3609,7 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       expect(draggedEl.style.transform).toBe('');
 
       // Start another drag with pending rAF and destroy before mouseup
-      draggedEl.dispatchEvent(
+      stepHeaderOf(draggedEl).dispatchEvent(
         new MouseEvent('mousedown', {
           bubbles: true,
           clientX: 180,
