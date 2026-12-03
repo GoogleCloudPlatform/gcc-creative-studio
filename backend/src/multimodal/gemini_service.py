@@ -520,7 +520,9 @@ class GeminiService:
         return "\n\n".join(sections)
 
     @staticmethod
-    def _is_gemini_i2i(dto: CreateImagenDto | CreateVeoDto) -> bool:
+    def _is_gemini_i2i(
+        dto: CreateImagenDto | CreateVeoDto | CreateAudioDto,
+    ) -> bool:
         return bool(
             isinstance(dto, CreateImagenDto)
             and dto.generation_model.is_gemini_image_model
@@ -534,6 +536,7 @@ class GeminiService:
         response_mime_type: ResponseMimeTypeEnum = ResponseMimeTypeEnum.JSON,
         extra_parts: list[types.Part] | None = None,
         reference_audio_context: dict[str, Any] | None = None,
+        brand_ctx: BrandPromptContext | None = None,
     ) -> str:
         """Enhances a partially filled DTO by converting it to a string.
 
@@ -549,18 +552,44 @@ class GeminiService:
 
         """
         if target_type == PromptTargetEnum.AUDIO:
-            if reference_audio_context is not None:
-                prompt_text = self._format_audio_iteration_prompt(
-                    dto, reference_audio_context
+            if brand_ctx is None and getattr(
+                dto, "use_brand_guidelines", False
+            ):
+                brand_ctx = await self.apply_brand_guidelines(
+                    dto,
+                    target_type=PromptTargetEnum.AUDIO,
+                    for_rewrite=True,
                 )
+
+            raw_negative = (getattr(dto, "negative_prompt", None) or "").strip()
+            effective_negative = (
+                brand_ctx.negative_prompt
+                if brand_ctx is not None
+                else raw_negative
+            )
+            if reference_audio_context is not None:
+                iter_dto = (
+                    dto.model_copy(
+                        update={"negative_prompt": effective_negative or None}
+                    )
+                    if brand_ctx is not None
+                    and effective_negative != raw_negative
+                    else dto
+                )
+                prompt_text = self._format_audio_iteration_prompt(
+                    iter_dto, reference_audio_context
+                )
+                if brand_ctx is not None and brand_ctx.prompt != dto.prompt:
+                    prompt_text = (
+                        brand_ctx.prompt.removesuffix(dto.prompt) + prompt_text
+                    )
                 prompt_template = ITERATE_AUDIO_TEXT_PROMPT_TEMPLATE
             else:
-                prompt_text = dto.prompt
-                negative = (getattr(dto, "negative_prompt", None) or "").strip()
-                if negative:
-                    prompt_text = (
-                        f"{prompt_text}\nElements to avoid: {negative}"
-                    )
+                prompt_text = (
+                    brand_ctx.prompt if brand_ctx is not None else dto.prompt
+                )
+                if effective_negative:
+                    prompt_text = f"{prompt_text}\nElements to avoid: {effective_negative}"
                 prompt_template = REWRITE_AUDIO_TEXT_PROMPT_TEMPLATE
             return await asyncio.to_thread(
                 self.generate_structured_prompt,
@@ -685,22 +714,18 @@ class GeminiService:
             response_mime_type=response_mime_type,
         )
 
-    async def _resolve_brand_guideline(
-        self,
-        dto: CreateImagenDto | CreateVeoDto,
+    @staticmethod
+    async def resolve_brand_guideline_for_workspace(
+        brand_guideline_repo: BrandGuidelineRepository,
+        workspace_id: int | None,
+        guideline_id: int | None = None,
     ) -> BrandGuidelineModel | None:
-        guideline_workspace_id = (
-            dto.context_workspace_id
-            if isinstance(dto, (CreateImagenDto, CreateVeoDto))
-            and dto.context_workspace_id
-            else dto.workspace_id
-        )
-        if not guideline_workspace_id:
+        """Resolves an explicit or default COMPLETED brand guideline in a workspace."""
+        if not workspace_id:
             return None
 
-        explicit_id = getattr(dto, "brand_guideline_id", None)
-        if explicit_id is not None:
-            candidate = await self.brand_guideline_repo.get_by_id(explicit_id)
+        if guideline_id is not None:
+            candidate = await brand_guideline_repo.get_by_id(guideline_id)
             if candidate is not None:
                 status_val = (
                     candidate.status.value
@@ -708,7 +733,7 @@ class GeminiService:
                     else str(candidate.status)
                 )
                 if (
-                    candidate.workspace_id == guideline_workspace_id
+                    candidate.workspace_id == workspace_id
                     and status_val
                     not in (
                         JobStatusEnum.PROCESSING.value,
@@ -719,27 +744,117 @@ class GeminiService:
             return None
 
         search_dto = BrandGuidelineSearchDto(
-            workspace_id=guideline_workspace_id,
+            workspace_id=workspace_id,
             limit=1,
             status=JobStatusEnum.COMPLETED,
         )
-        guideline_response = await self.brand_guideline_repo.query(
+        guideline_response = await brand_guideline_repo.query(
             search_dto,
-            workspace_id=guideline_workspace_id,
+            workspace_id=workspace_id,
         )
         if guideline_response and guideline_response.data:
             return guideline_response.data[0]
 
         logger.info(
             "No brand guidelines found for workspace '%s' (guideline_id=%s).",
-            guideline_workspace_id,
-            explicit_id,
+            workspace_id,
+            guideline_id,
         )
         return None
 
+    async def _resolve_brand_guideline(
+        self,
+        dto: CreateImagenDto | CreateVeoDto | CreateAudioDto,
+    ) -> BrandGuidelineModel | None:
+        guideline_workspace_id = (
+            dto.context_workspace_id
+            if isinstance(dto, (CreateImagenDto, CreateVeoDto, CreateAudioDto))
+            and dto.context_workspace_id
+            else dto.workspace_id
+        )
+        explicit_id = getattr(dto, "brand_guideline_id", None)
+        return await self.resolve_brand_guideline_for_workspace(
+            self.brand_guideline_repo,
+            guideline_workspace_id,
+            explicit_id,
+        )
+
+    @staticmethod
+    def _build_brand_guidance_block(
+        guideline: BrandGuidelineModel,
+        *,
+        field_name: str,
+        field_label: str,
+        tone_label: str,
+        avoid_label: str,
+        header: str,
+    ) -> str | None:
+        primary = _clean_optional_str(getattr(guideline, field_name, None))
+        tone = _clean_optional_str(
+            getattr(guideline, "tone_of_voice_summary", None)
+        )
+        donts = _sanitize_extracted_donts(
+            getattr(guideline, "brand_donts", None)
+        )
+
+        body_parts: list[str] = []
+        if primary:
+            body_parts.append(f"{field_label} {primary}")
+        elif tone:
+            body_parts.append(
+                f"{tone_label} "
+                f"{_trim_text_cleanly(tone, _LEGACY_FALLBACK_DIRECT_CHARS)}"
+            )
+        if donts:
+            body_parts.append(f"{avoid_label} {', '.join(donts)}")
+
+        return "\n".join([header, *body_parts]) if body_parts else None
+
+    @classmethod
+    def build_copy_system_instruction(
+        cls,
+        guideline: BrandGuidelineModel,
+    ) -> str | None:
+        """Builds a system instruction for workflow text/copy generation."""
+        return cls._build_brand_guidance_block(
+            guideline,
+            field_name="copy_guidance",
+            field_label="**Copy Guidelines:**",
+            tone_label="**Tone of Voice:**",
+            avoid_label="**Avoid:**",
+            header="Follow these brand copywriting guidelines strictly when writing:",
+        )
+
+    @classmethod
+    def build_tts_brand_direction(
+        cls,
+        guideline: BrandGuidelineModel,
+    ) -> str | None:
+        """Builds a concise vocal delivery direction for Gemini TTS (never spoken aloud)."""
+        return cls._build_brand_guidance_block(
+            guideline,
+            field_name="audio_guidance",
+            field_label="Sonic & Vocal Style:",
+            tone_label="Tone of Voice:",
+            avoid_label="Avoid:",
+            header="Deliver the spoken performance following these brand voice guidelines:",
+        )
+
+    async def resolve_tts_brand_direction(
+        self,
+        dto: CreateAudioDto,
+    ) -> str | None:
+        """Resolves vocal delivery direction for a Gemini TTS request DTO."""
+        if not getattr(dto, "use_brand_guidelines", False):
+            return None
+        guideline = await self._resolve_brand_guideline(dto)
+        if guideline is None:
+            return None
+        return self.build_tts_brand_direction(guideline)
+
     @staticmethod
     def build_brand_prompt_context(
-        dto: CreateImagenDto | CreateVeoDto,
+        dto: CreateImagenDto | CreateVeoDto | CreateAudioDto,
         guideline: BrandGuidelineModel,
         *,
         target_type: PromptTargetEnum | None = None,
@@ -747,11 +862,14 @@ class GeminiService:
         is_edit_style: bool = False,
     ) -> BrandPromptContext:
         """Composes a medium-aware prompt prefix and merged negative_prompt."""
-        resolved_target = target_type or (
-            PromptTargetEnum.VIDEO
-            if isinstance(dto, CreateVeoDto)
-            else PromptTargetEnum.IMAGE
-        )
+        if target_type is not None:
+            resolved_target = target_type
+        elif isinstance(dto, CreateAudioDto):
+            resolved_target = PromptTargetEnum.AUDIO
+        elif isinstance(dto, CreateVeoDto):
+            resolved_target = PromptTargetEnum.VIDEO
+        else:
+            resolved_target = PromptTargetEnum.IMAGE
         fallback_cap = (
             _LEGACY_FALLBACK_REWRITE_CHARS
             if for_rewrite
@@ -763,6 +881,9 @@ class GeminiService:
         )
         video_guidance = _clean_optional_str(
             getattr(guideline, "video_guidance", None)
+        )
+        audio_guidance = _clean_optional_str(
+            getattr(guideline, "audio_guidance", None)
         )
         visual = _clean_optional_str(
             getattr(guideline, "visual_style_summary", None)
@@ -782,7 +903,14 @@ class GeminiService:
         merged_negative = _merge_negative_prompt(user_negative, donts)
 
         body_parts: list[str] = []
-        if resolved_target == PromptTargetEnum.IMAGE:
+        if resolved_target == PromptTargetEnum.AUDIO:
+            if audio_guidance:
+                body_parts.append(f"**Audio & Sonic Style:** {audio_guidance}")
+            elif tone:
+                body_parts.append(
+                    f"**Tone of Voice:** {_trim_text_cleanly(tone, fallback_cap)}"
+                )
+        elif resolved_target == PromptTargetEnum.IMAGE:
             if image_guidance:
                 body_parts.append(f"**Image Style:** {image_guidance}")
             elif visual:
@@ -806,7 +934,7 @@ class GeminiService:
                         f"**Tone of Voice:** {_trim_text_cleanly(tone, fallback_cap)}"
                     )
 
-        if colors:
+        if colors and resolved_target != PromptTargetEnum.AUDIO:
             body_parts.append(f"**Brand Colors:** {', '.join(colors)}")
 
         gen_model = getattr(dto, "generation_model", None)
@@ -851,7 +979,7 @@ class GeminiService:
 
     async def apply_brand_guidelines(
         self,
-        dto: CreateImagenDto | CreateVeoDto,
+        dto: CreateImagenDto | CreateVeoDto | CreateAudioDto,
         *,
         target_type: PromptTargetEnum | None = None,
         for_rewrite: bool = False,
@@ -889,7 +1017,7 @@ class GeminiService:
 
     async def apply_brand_guidelines_to_dto(
         self,
-        dto: CreateImagenDto | CreateVeoDto,
+        dto: CreateImagenDto | CreateVeoDto | CreateAudioDto,
         *,
         for_rewrite: bool = False,
         target_type: PromptTargetEnum | None = None,

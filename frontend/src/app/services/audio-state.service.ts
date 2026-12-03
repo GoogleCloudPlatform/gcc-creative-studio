@@ -31,6 +31,8 @@ export interface AudioState {
   sampleCount: number;
   selectedLanguage: string;
   selectedVoice: VoiceEnum;
+  useBrandGuidelines: boolean;
+  brandGuidelineId?: number | null;
 }
 
 export const DEFAULT_LYRIA_MODEL = 'lyria-3-clip-preview';
@@ -53,6 +55,8 @@ export class AudioStateService {
     sampleCount: 1,
     selectedLanguage: 'en-US',
     selectedVoice: VoiceEnum.PUCK,
+    useBrandGuidelines: false,
+    brandGuidelineId: null,
   };
 
   getState(): AudioState {

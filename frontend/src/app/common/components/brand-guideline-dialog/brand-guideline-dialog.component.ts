@@ -85,7 +85,7 @@ export type BrandGuidelineDialogResult =
   | BrandGuidelineDialogEditResult
   | {delete: true}
   | {setDefault: true}
-  | {useIn: 'image' | 'video'};
+  | {useIn: 'image' | 'video' | 'audio'};
 
 @Component({
   selector: 'app-brand-guideline-dialog',
@@ -666,7 +666,7 @@ export class BrandGuidelineDialogComponent {
     this.dialogRef.close({setDefault: true});
   }
 
-  onUseIn(target: 'image' | 'video'): void {
+  onUseIn(target: 'image' | 'video' | 'audio'): void {
     this.dialogRef.close({useIn: target});
   }
 

@@ -2201,3 +2201,81 @@ class TestWorkflowBrandGuidelinePinning:
         assert created.steps[0].settings.brand_guideline_id is None
         assert created.steps[1].settings.brand_guidelines is True
         assert created.steps[1].settings.brand_guideline_id is None
+
+    @pytest.mark.anyio
+    async def test_text_and_audio_step_brand_guideline_pin_validation_and_template_strip(
+        self, workflow_service, sample_user
+    ):
+        from pydantic import ValidationError
+        from src.workflows.schema.workflow_model import (
+            GenerateAudioInputs,
+            GenerateAudioSettings,
+            GenerateAudioStep,
+            GenerateTextInputs,
+            GenerateTextSettings,
+            GenerateTextStep,
+        )
+        from src.workflows.schema.workflow_template_model import (
+            WorkflowTemplateCreateDto,
+        )
+
+        # Contradictory pin rejected with ValidationError on both text and audio
+        with pytest.raises(ValidationError):
+            GenerateTextSettings(
+                model="gemini-3.8-flash",
+                temperature=0.7,
+                brand_guidelines=False,
+                brand_guideline_id=12,
+            )
+        with pytest.raises(ValidationError):
+            GenerateAudioSettings(
+                model="lyria-002",
+                brand_guidelines=False,
+                brand_guideline_id=12,
+            )
+
+        steps = [
+            GenerateTextStep(
+                step_id="txt_1",
+                inputs=GenerateTextInputs(prompt="Write tagline"),
+                settings=GenerateTextSettings(
+                    model="gemini-3.8-flash",
+                    temperature=0.7,
+                    brand_guidelines=True,
+                    brand_guideline_id=21,
+                ),
+            ),
+            GenerateAudioStep(
+                step_id="aud_1",
+                inputs=GenerateAudioInputs(prompt="Brand jingle"),
+                settings=GenerateAudioSettings(
+                    model="lyria-3-clip-preview",
+                    brand_guidelines=True,
+                    brand_guideline_id=22,
+                ),
+            ),
+        ]
+
+        assert workflow_service._collect_pinned_brand_guideline_ids(steps) == [
+            21,
+            22,
+        ]
+
+        workflow_service.workflow_template_repository = AsyncMock()
+        workflow_service.workflow_template_repository.get_by_user_and_name.return_value = (
+            None
+        )
+        workflow_service.workflow_template_repository.create.side_effect = (
+            lambda model: model
+        )
+
+        dto = WorkflowTemplateCreateDto(
+            name="Portable Copy & Audio Template",
+            description="Strips pinned kits from text and audio steps",
+            steps=steps,
+        )
+        created = await workflow_service.create_template(dto, sample_user)
+        assert created.steps[0].settings.brand_guidelines is True
+        assert created.steps[0].settings.brand_guideline_id is None
+        assert created.steps[1].settings.brand_guidelines is True
+        assert created.steps[1].settings.brand_guideline_id is None

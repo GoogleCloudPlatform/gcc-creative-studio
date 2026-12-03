@@ -3699,6 +3699,29 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
             },
             outputs: {},
           },
+          {
+            stepId: 'txt_disabled',
+            type: NodeTypes.GENERATE_TEXT,
+            inputs: {prompt: 'Headline'},
+            settings: {
+              model: 'gemini-3.8-flash',
+              temperature: 0.7,
+              brand_guidelines: false,
+              brand_guideline_id: 88,
+            },
+            outputs: {},
+          },
+          {
+            stepId: 'aud_disabled',
+            type: NodeTypes.GENERATE_AUDIO,
+            inputs: {prompt: 'Jingle'},
+            settings: {
+              model: 'lyria-3-clip-preview',
+              brand_guidelines: false,
+              brand_guideline_id: 99,
+            },
+            outputs: {},
+          },
         ],
       });
 
@@ -3727,6 +3750,10 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       );
       expect(byId.get('vid_disabled').settings.brand_guidelines).toBe(false);
       expect(byId.get('vid_disabled').settings.brand_guideline_id).toBeNull();
+      expect(byId.get('txt_disabled').settings.brand_guidelines).toBe(false);
+      expect(byId.get('txt_disabled').settings.brand_guideline_id).toBeNull();
+      expect(byId.get('aud_disabled').settings.brand_guidelines).toBe(false);
+      expect(byId.get('aud_disabled').settings.brand_guideline_id).toBeNull();
     });
   });
 });

@@ -196,7 +196,9 @@ export class WorkflowFormService {
     }
     if (
       resolvedStepType === NodeTypes.IMAGE ||
-      resolvedStepType === NodeTypes.GENERATE_VIDEO
+      resolvedStepType === NodeTypes.GENERATE_VIDEO ||
+      resolvedStepType === NodeTypes.GENERATE_TEXT ||
+      resolvedStepType === NodeTypes.GENERATE_AUDIO
     ) {
       if (!('brand_guidelines' in rawSettings)) {
         rawSettings['brand_guidelines'] = false;

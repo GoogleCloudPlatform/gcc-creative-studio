@@ -158,7 +158,12 @@ def test_calls_without_run_id_run_without_a_guard(
     service_method.assert_awaited_once()
     args, kwargs = service_method.await_args
     assert args[1] == AUTH
-    assert kwargs == {"guard": None}
+    assert kwargs["guard"] is None
+    if method == "generate_text":
+        assert kwargs["user"] == USER
+        assert kwargs["brand_guideline_repo"] is not None
+    else:
+        assert kwargs == {"guard": None}
 
 
 @pytest.mark.parametrize(

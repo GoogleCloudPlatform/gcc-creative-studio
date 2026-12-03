@@ -172,6 +172,8 @@ export class AudioComponent implements OnInit {
   seed: number | undefined;
   sampleCount = 1;
   enhancePrompt = false;
+  useBrandGuidelines = false;
+  brandGuidelineId: number | null = null;
   referenceImages: ReferenceImage[] = [];
   referenceAudio: AudioReferenceSelection | null = null;
   parentMediaItemId: number | null = null;
@@ -364,7 +366,18 @@ export class AudioComponent implements OnInit {
       enhancePrompt: this.enhancePrompt,
       selectedLanguage: this.selectedLanguage(),
       selectedVoice: this.selectedVoice(),
+      useBrandGuidelines: this.useBrandGuidelines,
+      brandGuidelineId: this.brandGuidelineId,
     });
+  }
+
+  onBrandGuidelineSelectionChange(selection: {
+    useBrandGuidelines: boolean;
+    brandGuidelineId: number | null;
+  }): void {
+    this.useBrandGuidelines = selection.useBrandGuidelines;
+    this.brandGuidelineId = selection.brandGuidelineId;
+    this.saveState();
   }
 
   private restoreState() {
@@ -393,6 +406,8 @@ export class AudioComponent implements OnInit {
       ? state.selectedVoice
       : VoiceEnum.PUCK;
     this.selectedVoice.set(restoredVoice);
+    this.useBrandGuidelines = Boolean(state.useBrandGuidelines);
+    this.brandGuidelineId = state.brandGuidelineId ?? null;
     if (restoredVoice !== state.selectedVoice) {
       this.saveState();
     }
@@ -770,7 +785,8 @@ export class AudioComponent implements OnInit {
     this.showErrorOverlay = true;
     this.isLoading = true;
 
-    const {workspaceId} = this.workspaceStateService.getTargetWorkspaceParam();
+    const {workspaceId, contextWorkspaceId} =
+      this.workspaceStateService.getReferencedGenerationWorkspaceParams();
     if (!workspaceId) {
       this.isLoading = false;
       handleErrorSnackbar(
@@ -811,6 +827,11 @@ export class AudioComponent implements OnInit {
       model: backendModel,
       prompt: this.prompt,
       workspaceId,
+      ...(contextWorkspaceId ? {contextWorkspaceId} : {}),
+      useBrandGuidelines: this.useBrandGuidelines,
+      ...(this.useBrandGuidelines && this.brandGuidelineId
+        ? {brandGuidelineId: this.brandGuidelineId}
+        : {}),
       negativePrompt: isLyria ? this.negativePrompt : undefined,
       seed:
         isLyria && this.lyriaSupportsSeed

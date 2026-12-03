@@ -73,6 +73,12 @@ export const GENERATE_TEXT_STEP_CONFIG: StepConfig = {
       type: 'checkbox',
       defaultValue: false,
     },
+    {
+      name: 'brand_guidelines',
+      label: 'Brand Guidelines',
+      type: 'brand_guideline',
+      defaultValue: false,
+    },
   ],
   outputs: [
     {

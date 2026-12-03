@@ -103,6 +103,11 @@ export class MediaLightboxComponent
     return this.mediaItem?.mimeType?.startsWith('image/') ?? false;
   }
 
+  readonly audioDisplayPrompt = computed<string>(() => {
+    const item = this.mediaItemSignal();
+    return (item?.originalPrompt ?? '').trim() || (item?.prompt ?? '').trim();
+  });
+
   get showEditButton(): boolean {
     return this.isImage;
   }

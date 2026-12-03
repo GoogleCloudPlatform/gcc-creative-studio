@@ -44,4 +44,13 @@ describe('generate-text-step.config', () => {
   it('keeps Gemini 3.8 Flash as the default model', () => {
     expect(modelSetting?.defaultValue).toBe('gemini-3.8-flash');
   });
+
+  it('exposes the brand_guideline selector setting', () => {
+    const brandSetting = GENERATE_TEXT_STEP_CONFIG.settings.find(
+      s => s.name === 'brand_guidelines',
+    );
+    expect(brandSetting).toBeDefined();
+    expect(brandSetting?.type).toBe('brand_guideline');
+    expect(brandSetting?.defaultValue).toBeFalse();
+  });
 });

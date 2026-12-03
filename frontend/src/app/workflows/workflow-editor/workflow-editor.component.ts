@@ -2656,7 +2656,11 @@ export class WorkflowEditorComponent
               newSettings['apply_brand_style_on_edit'],
             );
           }
-        } else if (newStep.type === NodeTypes.GENERATE_VIDEO) {
+        } else if (
+          newStep.type === NodeTypes.GENERATE_VIDEO ||
+          newStep.type === NodeTypes.GENERATE_TEXT ||
+          newStep.type === NodeTypes.GENERATE_AUDIO
+        ) {
           if (!newSettings['brand_guidelines']) {
             newSettings['brand_guideline_id'] = null;
           }

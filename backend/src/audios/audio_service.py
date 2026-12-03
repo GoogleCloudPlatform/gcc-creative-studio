@@ -92,6 +92,7 @@ from src.source_assets.schema.source_asset_model import AssetScopeEnum
 from src.users.user_model import UserModel
 from src.workspaces.generation_workspace import (
     ensure_can_reference_inputs,
+    ensure_can_use_brand_guideline,
     resolve_generation_context,
 )
 
@@ -101,17 +102,24 @@ logger = logging.getLogger(__name__)
 def _build_lyria3_prompt(
     request_dto: CreateAudioDto,
     prompt_override: str | None = None,
+    negative_override: str | None = None,
 ) -> str:
     """Builds the text input for a Lyria 3 interaction.
 
     Lyria 3 has no dedicated ``negative_prompt`` parameter, so a user-provided
-    negative prompt is folded into the text as explicit guidance.
+    negative prompt (or merged brand negative guardrails) is folded into the
+    text as explicit guidance.
     """
     base_prompt = (
         prompt_override if prompt_override is not None else request_dto.prompt
     )
     prompt = (base_prompt or "").strip()
-    negative = (request_dto.negative_prompt or "").strip()
+    raw_negative = (
+        negative_override
+        if negative_override is not None
+        else request_dto.negative_prompt
+    )
+    negative = (raw_negative or "").strip()
     if negative:
         prompt = f"{prompt}\n\nAvoid: {negative}"
     return prompt
@@ -671,6 +679,9 @@ def _process_audio_in_background(
                         output_mime_type = MimeTypeEnum.AUDIO_WAV
                         effective_prompt: str | None = None
                         music_prompt = request_dto.prompt
+                        effective_negative = (
+                            request_dto.negative_prompt or ""
+                        ).strip()
                         lyria3_image_inputs: list[dict[str, str]] = []
                         source_assets: list[SourceAssetLink] = []
                         source_media_items: list[SourceMediaItemLink] = []
@@ -722,10 +733,24 @@ def _process_audio_in_background(
                             if ref_audio_media_link is not None:
                                 source_media_items.append(ref_audio_media_link)
 
-                        if is_music_model and (
+                        will_rewrite_music = is_music_model and (
                             request_dto.enhance_prompt
                             or reference_audio_context is not None
-                        ):
+                        )
+                        brand_ctx = (
+                            await gemini_service.apply_brand_guidelines(
+                                request_dto,
+                                target_type=PromptTargetEnum.AUDIO,
+                                for_rewrite=will_rewrite_music,
+                            )
+                            if is_music_model
+                            and request_dto.use_brand_guidelines
+                            else None
+                        )
+                        if brand_ctx is not None:
+                            effective_negative = brand_ctx.negative_prompt
+
+                        if will_rewrite_music:
                             part_items = [
                                 *(
                                     [reference_audio_context]
@@ -752,6 +777,8 @@ def _process_audio_in_background(
                                 )
                             active_model = cfg.GEMINI_AUDIO_REWRITER_MODEL_ID
                             active_location = "global"
+                            if brand_ctx is not None:
+                                enhance_kwargs["brand_ctx"] = brand_ctx
                             rewritten = (
                                 await gemini_service.enhance_prompt_from_dto(
                                     **enhance_kwargs
@@ -759,6 +786,10 @@ def _process_audio_in_background(
                             )
                             if rewritten and rewritten.strip():
                                 music_prompt = rewritten.strip()
+                                effective_prompt = music_prompt
+                        elif brand_ctx is not None:
+                            music_prompt = brand_ctx.prompt
+                            if brand_ctx.prompt != request_dto.prompt:
                                 effective_prompt = music_prompt
 
                         async def _store_and_analyze_take(
@@ -817,6 +848,22 @@ def _process_audio_in_background(
                             active_model = request_dto.model.value
                             active_location = "global"
                             client = GenAIModelSetup.get_global_client()
+                            tts_brand_direction = (
+                                await gemini_service.resolve_tts_brand_direction(
+                                    request_dto
+                                )
+                                if request_dto.use_brand_guidelines
+                                else None
+                            )
+                            tts_contents_text = (
+                                f"{tts_brand_direction}\n\n"
+                                "Read ONLY the following text verbatim "
+                                "without reading the instructions above:\n"
+                                f"{request_dto.prompt}"
+                                if tts_brand_direction
+                                else "Please read the following text: \n"
+                                + request_dto.prompt
+                            )
 
                             async def generate_gemini(
                                 index: int,
@@ -829,10 +876,7 @@ def _process_audio_in_background(
                                     )
                                     response = client.models.generate_content(
                                         model=request_dto.model.value,
-                                        contents=[
-                                            "Please read the following text: \n"
-                                            + request_dto.prompt
-                                        ],
+                                        contents=[tts_contents_text],
                                         config=types.GenerateContentConfig(
                                             response_modalities=["AUDIO"],
                                             audio_timestamp=False,
@@ -961,7 +1005,9 @@ def _process_audio_in_background(
                             active_location = "global"
                             lyria_client = GenAIModelSetup.get_omni_client()
                             lyria3_initial_prompt = _build_lyria3_prompt(
-                                request_dto, prompt_override=music_prompt
+                                request_dto,
+                                prompt_override=music_prompt,
+                                negative_override=effective_negative,
                             )
                             can_simplify_retry = (
                                 reference_audio_context is None
@@ -1183,9 +1229,9 @@ def _process_audio_in_background(
                                         "prompt": music_prompt,
                                         "seed": take_seed,
                                     }
-                                    if request_dto.negative_prompt:
+                                    if effective_negative:
                                         instance_dict["negative_prompt"] = (
-                                            request_dto.negative_prompt
+                                            effective_negative
                                         )
                                     instance_value = json_format.ParseDict(
                                         instance_dict, struct_pb2.Value()
@@ -1475,6 +1521,13 @@ class AudioService:
             request_dto.workspace_id,
             user,
             requested_folder_id=request_dto.folder_id,
+            context_workspace_id=request_dto.context_workspace_id,
+        )
+        await ensure_can_use_brand_guideline(
+            self.media_repo.db,
+            user,
+            request_dto.brand_guideline_id,
+            ctx.brand_workspace_id,
         )
         audio_ref_source_media = (
             [
@@ -1527,11 +1580,15 @@ class AudioService:
         )
         saved_item = await self.media_repo.create(media_post_to_save)
         worker_dto = request_dto.model_copy(
-            update={"workspace_id": ctx.output_workspace_id}
+            update={
+                "workspace_id": ctx.output_workspace_id,
+                "context_workspace_id": ctx.brand_workspace_id,
+            }
         )
         allowed_workspace_ids = frozenset(
             {
                 ctx.output_workspace_id,
+                ctx.brand_workspace_id,
                 request_dto.workspace_id,
                 *authorized_input_workspaces,
             }

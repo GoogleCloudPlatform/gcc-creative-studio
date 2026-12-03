@@ -24,6 +24,9 @@ from fastapi import HTTPException
 from google.genai import types
 from httpx import AsyncClient as RestClient
 
+from src.brand_guidelines.repository.brand_guideline_repository import (
+    BrandGuidelineRepository,
+)
 from src.common.base_dto import GenerationModelEnum
 from src.common.retry import call_with_l1_retry, l1_async_retrying
 from src.common.schema.genai_model_setup import GenAIModelSetup
@@ -36,6 +39,7 @@ from src.galleries.repository.unified_gallery_repository import (
     LOOP_SOURCE_ASSET,
     UnifiedGalleryRepository,
 )
+from src.multimodal.gemini_service import GeminiService
 from src.users.user_model import UserModel
 from src.workflows.queue.failure_classifier import ErrorCategory
 from src.workflows.schema.workflow_model import (
@@ -64,6 +68,7 @@ from src.workflows_executor.step_errors import (
     step_in_progress_error,
     to_step_error,
 )
+from src.workspaces.generation_workspace import ensure_can_use_brand_guideline
 from src.workspaces.workspace_auth_guard import WorkspaceAuth
 
 logging.basicConfig(level=logging.INFO)
@@ -717,11 +722,19 @@ class WorkflowsExecutorService:
         request: GenerateTextRequest,
         authorization: str | None = None,
         guard: StepIdempotencyGuard | None = None,
+        user: UserModel | None = None,
+        brand_guideline_repo: BrandGuidelineRepository | None = None,
     ):
         # No job id: only completed outputs are reused.
         return await self._run_step(
             guard,
-            functools.partial(self._generate_text, request, authorization),
+            functools.partial(
+                self._generate_text,
+                request,
+                authorization,
+                user=user,
+                brand_guideline_repo=brand_guideline_repo,
+            ),
             job_step=False,
             step_inputs=self._text_step_inputs(request),
         )
@@ -768,19 +781,61 @@ class WorkflowsExecutorService:
             return [types.Tool(google_search=types.GoogleSearch())]
         return None
 
+    async def _resolve_text_brand_system_instruction(
+        self,
+        request: GenerateTextRequest,
+        *,
+        user: UserModel | None = None,
+        brand_guideline_repo: BrandGuidelineRepository | None = None,
+    ) -> str | None:
+        """Resolves copywriting system_instruction from active/pinned brand guidelines."""
+        if not request.config.brand_guidelines:
+            return None
+        if request.config.brand_guideline_id is not None:
+            if request.workspace_id is None:
+                raise invalid_input_error(
+                    "A shared workspace is required to use pinned brand guidelines."
+                )
+            if brand_guideline_repo is not None and user is not None:
+                await ensure_can_use_brand_guideline(
+                    brand_guideline_repo.db,
+                    user,
+                    request.config.brand_guideline_id,
+                    request.workspace_id,
+                )
+        if request.workspace_id is None or brand_guideline_repo is None:
+            return None
+        guideline = await GeminiService.resolve_brand_guideline_for_workspace(
+            brand_guideline_repo,
+            request.workspace_id,
+            request.config.brand_guideline_id,
+        )
+        if guideline is None:
+            return None
+        return GeminiService.build_copy_system_instruction(guideline)
+
     async def _generate_text(
         self,
         request: GenerateTextRequest,
         authorization: str | None = None,
+        *,
+        user: UserModel | None = None,
+        brand_guideline_repo: BrandGuidelineRepository | None = None,
     ) -> StepOutputs:
         # If structured output (response_schema) is ever added here, check the
         # model supports combining it with the google_search tool first.
         tools = self._text_tools(request.config)
+        system_instruction = await self._resolve_text_brand_system_instruction(
+            request,
+            user=user,
+            brand_guideline_repo=brand_guideline_repo,
+        )
         generate_content_config = types.GenerateContentConfig(
             temperature=request.config.temperature,
             top_p=0.95,
             max_output_tokens=65535,
             tools=tools,
+            system_instruction=system_instruction,
         )
 
         contents = []
@@ -1420,12 +1475,18 @@ class WorkflowsExecutorService:
             "workspace_id": request.workspace_id,
             "prompt": request.inputs.prompt,
             "model": request.config.model,
+            "use_brand_guidelines": request.config.brand_guidelines,
             "voice_name": request.config.voice_name,
             "language_code": request.config.language_code,
             "negative_prompt": request.config.negative_prompt,
             "seed": request.config.seed,
             "folder_id": request.inputs.output_folder,
         }
+        if (
+            request.config.brand_guidelines
+            and request.config.brand_guideline_id is not None
+        ):
+            body["brand_guideline_id"] = request.config.brand_guideline_id
 
         # Filter None values to let DTO defaults take over if needed
         body = {k: v for k, v in body.items() if v is not None}

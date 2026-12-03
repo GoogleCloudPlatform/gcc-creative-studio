@@ -19,6 +19,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Path, Query
 
 from src.auth.auth_guard import RoleChecker, get_current_user
+from src.brand_guidelines.repository.brand_guideline_repository import (
+    BrandGuidelineRepository,
+)
 from src.folders.repository.folder_repository import FolderRepository
 from src.galleries.repository.unified_gallery_repository import (
     UnifiedGalleryRepository,
@@ -96,6 +99,7 @@ async def generate_text(
     ] = None,
     current_user: UserModel = Depends(get_current_user),
     run_repository: WorkflowRunRepository = Depends(),
+    brand_guideline_repo: BrandGuidelineRepository = Depends(),
     workspace_auth: WorkspaceAuth = Depends(),
     service: WorkflowsExecutorService = Depends(),
 ):
@@ -111,6 +115,8 @@ async def generate_text(
         request,
         _resolve_downstream_auth(authorization, x_user_authorization),
         guard=guard,
+        user=current_user,
+        brand_guideline_repo=brand_guideline_repo,
     )
 
 

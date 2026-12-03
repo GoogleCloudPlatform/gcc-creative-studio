@@ -205,7 +205,7 @@ describe('BrandGuidelineDialogComponent', () => {
     expect(dialogRefSpy.close).toHaveBeenCalledWith({setDefault: true});
   });
 
-  it('groups Image and Video studio buttons on the left when showStudioActions is true', async () => {
+  it('groups Image, Video, and Audio studio buttons on the left when showStudioActions is true', async () => {
     await setup({
       workspaceId: 4,
       guideline: sampleGuideline,
@@ -216,8 +216,10 @@ describe('BrandGuidelineDialogComponent', () => {
     const el = fixture.nativeElement as HTMLElement;
     const leftButtons = Array.from(
       el.querySelectorAll('.studio-actions button'),
-    ).map(btn => btn.textContent?.replace(/image|movie/g, '').trim());
-    expect(leftButtons).toEqual(['Image', 'Video']);
+    ).map(btn =>
+      btn.textContent?.replace(/image|movie|music_note/g, '').trim(),
+    );
+    expect(leftButtons).toEqual(['Image', 'Video', 'Audio']);
   });
 
   it('sends explicit isDefault: false when unchecking default during replacement', async () => {

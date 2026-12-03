@@ -78,6 +78,25 @@ class CreateAudioDto(BaseDto):
         ge=1,
         description="The ID of the workspace for this generation.",
     )
+    context_workspace_id: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Optional active shared workspace context for brand guideline "
+            "lookup when outputs route to the personal workspace."
+        ),
+    )
+    use_brand_guidelines: bool = Field(
+        default=False,
+        description="Whether to apply workspace brand guidelines to this audio generation.",
+    )
+    brand_guideline_id: PositiveInt | None = Field(
+        default=None,
+        description=(
+            "Optional specific completed brand guideline ID within the active "
+            "shared workspace."
+        ),
+    )
 
     metadata_generation_model: GenerationModelEnum | None = Field(
         default=GenerationModelEnum.GEMINI_3_5_FLASH,
@@ -225,6 +244,14 @@ class CreateAudioDto(BaseDto):
         if self.model not in LYRIA_MUSIC_MODELS and not self.language_code:
             raise ValueError(
                 "language_code is required for Text-to-Speech models."
+            )
+
+        if (
+            self.brand_guideline_id is not None
+            and not self.use_brand_guidelines
+        ):
+            raise ValueError(
+                "brand_guideline_id requires use_brand_guidelines=True."
             )
 
         return self

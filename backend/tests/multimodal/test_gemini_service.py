@@ -2138,3 +2138,151 @@ def test_extract_and_aggregate_brand_info_structured_payload(gemini_service):
     assert merged.video_guidance == "Merged video guidance."
     assert merged.audio_guidance == "Merged audio guidance."
     assert merged.copy_guidance == "Merged copy guidance."
+
+
+def test_build_copy_system_instruction_and_tts_direction():
+    """Copy and TTS helpers prefer per-medium guidance, fall back to tone, and include donts."""
+    from src.brand_guidelines.schema.brand_guideline_model import (
+        BrandGuidelineModel,
+    )
+    from src.common.schema.media_item_model import JobStatusEnum
+
+    full_kit = BrandGuidelineModel(
+        id=1,
+        workspace_id=10,
+        name="Acme",
+        status=JobStatusEnum.COMPLETED,
+        color_palette=["#112233"],
+        copy_guidance="Write crisp active-voice headlines under 12 words.",
+        audio_guidance="Warm acoustic bed at 104 BPM; friendly Alto narrator.",
+        tone_of_voice_summary="Legacy tone summary.",
+        brand_donts=["slang", "harsh distortion"],
+    )
+    copy_sys = GeminiService.build_copy_system_instruction(full_kit)
+    assert copy_sys is not None
+    assert "**Copy Guidelines:** Write crisp active-voice headlines" in copy_sys
+    assert "Legacy tone summary." not in copy_sys
+    assert "**Avoid:** slang, harsh distortion" in copy_sys
+    assert "#112233" not in copy_sys
+
+    tts_dir = GeminiService.build_tts_brand_direction(full_kit)
+    assert tts_dir is not None
+    assert "Sonic & Vocal Style: Warm acoustic bed" in tts_dir
+    assert "Avoid: slang, harsh distortion" in tts_dir
+    assert "#112233" not in tts_dir
+
+    fallback_kit = BrandGuidelineModel(
+        id=2,
+        workspace_id=10,
+        name="Legacy",
+        status=JobStatusEnum.COMPLETED,
+        tone_of_voice_summary="Calm, trustworthy Nordic minimalism.",
+        brand_donts=[],
+    )
+    copy_fallback = GeminiService.build_copy_system_instruction(fallback_kit)
+    assert copy_fallback is not None
+    assert (
+        "**Tone of Voice:** Calm, trustworthy Nordic minimalism."
+        in copy_fallback
+    )
+    tts_fallback = GeminiService.build_tts_brand_direction(fallback_kit)
+    assert tts_fallback is not None
+    assert "Tone of Voice: Calm, trustworthy Nordic minimalism." in tts_fallback
+
+    empty_kit = BrandGuidelineModel(
+        id=3,
+        workspace_id=10,
+        name="Visual Only",
+        status=JobStatusEnum.COMPLETED,
+        visual_style_summary="Bright daylight studio.",
+        color_palette=["#0058A3"],
+    )
+    assert GeminiService.build_copy_system_instruction(empty_kit) is None
+    assert GeminiService.build_tts_brand_direction(empty_kit) is None
+
+
+@pytest.mark.anyio
+async def test_audio_brand_guidelines_apply_and_rewrite_without_hex_colors(
+    gemini_service,
+):
+    """Audio brand context uses audio_guidance/tone + negative merge, omits hex colors, and works on rewrite/iterate."""
+    from src.brand_guidelines.schema.brand_guideline_model import (
+        BrandGuidelineModel,
+    )
+    from src.common.schema.media_item_model import JobStatusEnum
+
+    kit = BrandGuidelineModel(
+        id=55,
+        workspace_id=30,
+        name="Sonic Brand",
+        status=JobStatusEnum.COMPLETED,
+        color_palette=["#0058A3", "#FFDA1A"],
+        audio_guidance="Uplifting indie folk guitar at 112 BPM with warm analog mix.",
+        brand_donts=["heavy metal", "dubstep wobble"],
+    )
+    gemini_service.brand_guideline_repo = MagicMock()
+    gemini_service.brand_guideline_repo.get_by_id = AsyncMock(return_value=kit)
+
+    dto = CreateAudioDto(
+        workspace_id=11,
+        context_workspace_id=30,
+        model=GenerationModelEnum.LYRIA_3_CLIP_PREVIEW,
+        prompt="Morning kitchen montage underscore",
+        negative_prompt="vocals",
+        use_brand_guidelines=True,
+        brand_guideline_id=55,
+    )
+
+    direct_ctx = await gemini_service.apply_brand_guidelines(
+        dto, target_type=PromptTargetEnum.AUDIO, for_rewrite=False
+    )
+    assert (
+        "**Audio & Sonic Style:** Uplifting indie folk guitar"
+        in direct_ctx.prompt
+    )
+    assert "Morning kitchen montage underscore" in direct_ctx.prompt
+    assert "#0058A3" not in direct_ctx.prompt
+    assert "**Brand Colors:**" not in direct_ctx.prompt
+    assert direct_ctx.negative_prompt == "vocals, heavy metal, dubstep wobble"
+
+    tts_dir = await gemini_service.resolve_tts_brand_direction(dto)
+    assert tts_dir is not None
+    assert "Uplifting indie folk guitar" in tts_dir
+
+    # Enhance (rewrite) injects brand sonic guidance + avoid list without mutating dto.prompt
+    gemini_service.generate_structured_prompt = MagicMock(
+        return_value="Rewritten branded audio brief"
+    )
+    rewritten = await gemini_service.enhance_prompt_from_dto(
+        dto, target_type=PromptTargetEnum.AUDIO
+    )
+    assert rewritten == "Rewritten branded audio brief"
+    sent_prompt = gemini_service.generate_structured_prompt.call_args.kwargs[
+        "original_prompt"
+    ]
+    assert "**Audio & Sonic Style:** Uplifting indie folk guitar" in sent_prompt
+    assert "**Avoid:** heavy metal, dubstep wobble" in sent_prompt
+    assert (
+        "Elements to avoid: vocals, heavy metal, dubstep wobble" in sent_prompt
+    )
+    assert dto.prompt == "Morning kitchen montage underscore"
+    assert dto.negative_prompt == "vocals"
+
+    # Iterative audio enhancement also prepends brand guidance and merges negatives
+    gemini_service.generate_structured_prompt.reset_mock()
+    iterated = await gemini_service.enhance_prompt_from_dto(
+        dto,
+        target_type=PromptTargetEnum.AUDIO,
+        reference_audio_context={
+            "uri": "gs://b/ref.mp3",
+            "mime_type": "audio/mpeg",
+            "prior_prompt": "Original warm acoustic groove",
+        },
+    )
+    assert iterated == "Rewritten branded audio brief"
+    iter_sent = gemini_service.generate_structured_prompt.call_args.kwargs[
+        "original_prompt"
+    ]
+    assert "**Audio & Sonic Style:** Uplifting indie folk guitar" in iter_sent
+    assert "Elements to avoid: vocals, heavy metal, dubstep wobble" in iter_sent
+    assert "User's iterative progression" in iter_sent

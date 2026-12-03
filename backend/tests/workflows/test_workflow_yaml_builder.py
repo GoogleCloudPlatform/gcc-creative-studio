@@ -467,6 +467,8 @@ class TestBuildWorkflowYaml:
             "model": "gemini-4-hydrogen",
             "temperature": 0.7,
             "google_search": google_search,
+            "brand_guidelines": False,
+            "brand_guideline_id": None,
         }
 
     @pytest.mark.parametrize(

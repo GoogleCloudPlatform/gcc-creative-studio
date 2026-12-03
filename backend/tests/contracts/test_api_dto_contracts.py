@@ -544,9 +544,23 @@ def test_generation_context_workspace_contract_strictness() -> None:
         }
     )
 
+    CreateAudioDto.model_validate(
+        {
+            "prompt": "synth",
+            "workspaceId": 1,
+            "contextWorkspaceId": 5,
+            "useBrandGuidelines": True,
+            "brandGuidelineId": 9,
+        }
+    )
     with pytest.raises(ValidationError):
         CreateAudioDto.model_validate(
-            {"prompt": "synth", "workspaceId": 1, "contextWorkspaceId": 5}
+            {
+                "prompt": "synth",
+                "workspaceId": 1,
+                "useBrandGuidelines": False,
+                "brandGuidelineId": 9,
+            }
         )
     with pytest.raises(ValidationError):
         ConcatenateVideosDto.model_validate(
@@ -739,21 +753,28 @@ def test_shared_workspace_generation_routes_accept_browser_payloads() -> None:
             json={
                 "prompt": "warm acoustic guitar",
                 "workspaceId": 1,
+                "contextWorkspaceId": 5,
+                "useBrandGuidelines": True,
+                "brandGuidelineId": 9,
                 "sampleCount": 1,
             },
         )
         assert audio_res.status_code == 200, audio_res.text
         assert len(stub_audio.audio_dtos) == 1
+        assert stub_audio.audio_dtos[0].context_workspace_id == 5
+        assert stub_audio.audio_dtos[0].use_brand_guidelines is True
+        assert stub_audio.audio_dtos[0].brand_guideline_id == 9
 
-        audio_extra_res = client.post(
+        audio_invalid_pin_res = client.post(
             "/api/audios/generate",
             json={
                 "prompt": "warm acoustic guitar",
                 "workspaceId": 1,
-                "contextWorkspaceId": 5,
+                "useBrandGuidelines": False,
+                "brandGuidelineId": 9,
             },
         )
-        assert audio_extra_res.status_code == 422
+        assert audio_invalid_pin_res.status_code == 422
         assert stub_auth.authorized_ids == [1, 1, 1, 1, 1]
     finally:
         app.dependency_overrides.clear()

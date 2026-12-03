@@ -35,6 +35,7 @@ import {JobStatus} from '../common/models/media-item.model';
 import {WorkspaceScope} from '../common/models/workspace.model';
 import {BrandGuidelineService} from '../common/services/brand-guideline/brand-guideline.service';
 import {UserService} from '../common/services/user.service';
+import {AudioStateService} from '../services/audio-state.service';
 import {ImageStateService} from '../services/image-state.service';
 import {VideoStateService} from '../services/video-state.service';
 import {WorkspaceStateService} from '../services/workspace/workspace-state.service';
@@ -147,6 +148,7 @@ export class BrandGuidelinesCatalogueComponent {
     private userService: UserService,
     private imageStateService: ImageStateService,
     private videoStateService: VideoStateService,
+    private audioStateService: AudioStateService,
     private dialog: MatDialog,
     private snackBar: MatSnackBar,
     private clipboard: Clipboard,
@@ -389,7 +391,7 @@ export class BrandGuidelinesCatalogueComponent {
 
   useInStudio(
     guideline: BrandGuidelineModel,
-    target: 'image' | 'video',
+    target: 'image' | 'video' | 'audio',
     event?: MouseEvent,
   ): void {
     event?.stopPropagation();
@@ -402,6 +404,12 @@ export class BrandGuidelinesCatalogueComponent {
         brandGuidelineId: guideline.id,
       });
       void this.router.navigate(['/']);
+    } else if (target === 'audio') {
+      this.audioStateService.updateState({
+        useBrandGuidelines: true,
+        brandGuidelineId: guideline.id,
+      });
+      void this.router.navigate(['/audio']);
     } else {
       this.videoStateService.updateState({
         useBrandGuidelines: true,

@@ -1587,7 +1587,12 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
         s => s.name === 'google_search',
       );
 
-      expect(settingNames).toEqual(['model', 'temperature', 'google_search']);
+      expect(settingNames).toEqual([
+        'model',
+        'temperature',
+        'google_search',
+        'brand_guidelines',
+      ]);
       expect(googleSearchSetting?.type).toBe('checkbox');
       expect(googleSearchSetting?.label).toBe(GOOGLE_SEARCH_LABEL);
       expect(googleSearchSetting?.defaultValue).toBeFalse();
