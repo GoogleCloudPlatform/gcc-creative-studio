@@ -922,6 +922,25 @@ async def test_enhance_prompt_from_dto_gemini_i2i(gemini_service):
 
 
 @pytest.mark.anyio
+async def test_enhance_prompt_from_dto_gemini_i2i_preserves_product_typography(
+    gemini_service,
+):
+    dto = CreateImagenDto(
+        prompt="Place this skincare bottle on a sunlit marble vanity",
+        generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        workspace_id=1,
+        source_asset_ids=[456],
+    )
+    res = await gemini_service.enhance_prompt_from_dto(
+        dto, PromptTargetEnum.IMAGE
+    )
+    assert "**Text & Label Fidelity:**" in res
+    assert "verbatim" in res
+    assert "product packaging, logos, and label text" in res
+    assert "Place this skincare bottle on a sunlit marble vanity" in res
+
+
+@pytest.mark.anyio
 async def test_enhance_prompt_from_dto_no_brand_guidelines(gemini_service):
     dto = CreateImagenDto(
         prompt="test prompt",
