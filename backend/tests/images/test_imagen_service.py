@@ -1308,6 +1308,333 @@ def test_gemini_generate_image_prefers_last_non_thought_image(
     )
 
 
+def _make_gemini_image_response(data: bytes = b"generated-img-bytes"):
+    from google.genai import types
+
+    return types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(
+                    role="model",
+                    parts=[
+                        types.Part(
+                            inline_data=types.Blob(
+                                data=data, mime_type="image/png"
+                            )
+                        )
+                    ],
+                )
+            )
+        ]
+    )
+
+
+def test_gemini_generate_image_i2i_adds_typography_preservation_guidance(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/product.png"
+
+    ref_img = types.Image(
+        gcs_uri="gs://bucket/reference-bottle.png",
+        mime_type="image/png",
+    )
+    user_prompt = "Place this beverage bottle on a sunlit marble counter."
+
+    image_obj, _ = gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=user_prompt,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+        reference_images=[ref_img],
+    )
+
+    assert image_obj is not None
+    sent_contents = mock_client.models.generate_content.call_args.kwargs[
+        "contents"
+    ]
+    sent_text = sent_contents[0].parts[0].text
+    assert sent_text.startswith(user_prompt)
+    assert "**Text & Label Fidelity:**" in sent_text
+    assert "verbatim" in sent_text
+    assert "spelling" in sent_text
+
+
+def test_gemini_generate_image_i2i_with_image_reference_part_adds_guidance(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/product-part.png"
+
+    image_part = types.Part.from_uri(
+        file_uri="gs://bucket/reference-box.png",
+        mime_type="image/png",
+    )
+
+    gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt="Show this product box in a studio lightbox.",
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+        reference_parts=[image_part],
+    )
+
+    sent_contents = mock_client.models.generate_content.call_args.kwargs[
+        "contents"
+    ]
+    sent_text = sent_contents[0].parts[0].text
+    assert "**Text & Label Fidelity:**" in sent_text
+
+
+def test_gemini_generate_image_text_to_image_leaves_prompt_unchanged(
+    mock_gcs_service,
+):
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/t2i.png"
+
+    user_prompt = "A minimalist ceramic mug on an oak desk"
+    gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=user_prompt,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+    )
+
+    sent_contents = mock_client.models.generate_content.call_args.kwargs[
+        "contents"
+    ]
+    assert sent_contents[0].parts[0].text == user_prompt
+
+
+def test_gemini_generate_image_video_only_reference_leaves_prompt_unchanged(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/vidref.png"
+
+    video_part = types.Part.from_uri(
+        file_uri="gs://bucket/clip.mp4",
+        mime_type="video/mp4",
+    )
+    user_prompt = "Capture a keyframe inspired by this video."
+    gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=user_prompt,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+        reference_parts=[video_part],
+    )
+
+    sent_contents = mock_client.models.generate_content.call_args.kwargs[
+        "contents"
+    ]
+    assert sent_contents[0].parts[0].text == user_prompt
+
+
+def test_gemini_generate_image_i2i_does_not_duplicate_existing_guidance(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/dedup.png"
+
+    ref_img = types.Image(
+        gcs_uri="gs://bucket/reference-label.png",
+        mime_type="image/png",
+    )
+    enhanced_prompt = (
+        "**Text & Label Fidelity:** Reproduce labels verbatim.\n\n"
+        "**User's Request:** Place product on slate table."
+    )
+    gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=enhanced_prompt,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+        reference_images=[ref_img],
+    )
+
+    sent_contents = mock_client.models.generate_content.call_args.kwargs[
+        "contents"
+    ]
+    sent_text = sent_contents[0].parts[0].text
+    assert sent_text == enhanced_prompt
+    assert sent_text.count("**Text & Label Fidelity:**") == 1
+
+
+def test_gemini_generate_image_respects_preserve_reference_text_false(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/upscale.png"
+
+    ref_img = types.Image(
+        gcs_uri="gs://bucket/reference.png",
+        mime_type="image/png",
+    )
+    upscale_prompt = "Upscale and enhance this image to ultra-high resolution."
+    gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=upscale_prompt,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+        reference_images=[ref_img],
+        preserve_reference_text=False,
+    )
+
+    sent_contents = mock_client.models.generate_content.call_args.kwargs[
+        "contents"
+    ]
+    assert sent_contents[0].parts[0].text == upscale_prompt
+
+
+def test_gemini_generate_image_rejects_non_gemini_model(mock_gcs_service):
+    with pytest.raises(ValueError, match="not a Gemini image model"):
+        gemini_generate_image(
+            gcs_service=mock_gcs_service,
+            vertexai_client=MagicMock(),
+            prompt="Place product on marble.",
+            model=GenerationModelEnum.IMAGEN_4_001,
+            bucket_name="bucket",
+        )
+
+
+def test_build_gemini_image_prompt_whitespace_only_returns_guidance():
+    from src.images.imagen_service import build_gemini_image_prompt
+    from src.multimodal.gemini_service import (
+        GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE,
+    )
+
+    result = build_gemini_image_prompt("   ", has_reference_images=True)
+    assert result == GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE
+
+
+@pytest.mark.anyio
+async def test_gemini_i2i_enhanced_prompt_not_duplicated_by_generator(
+    mock_gcs_service,
+):
+    from google.genai import types
+    from src.multimodal.gemini_service import (
+        GEMINI_I2I_TEXT_PRESERVATION_HEADER,
+        GeminiService,
+        PromptTargetEnum,
+    )
+
+    with patch("src.multimodal.gemini_service.GeminiModelSetup.init"):
+        gemini_svc = GeminiService()
+
+    dto = CreateImagenDto(
+        prompt="Place this glass jar on a wooden shelf.",
+        generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        workspace_id=1,
+        source_asset_ids=[99],
+        enhance_prompt=True,
+    )
+    enhanced = await gemini_svc.enhance_prompt_from_dto(
+        dto, PromptTargetEnum.IMAGE
+    )
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/jar.png"
+    ref_img = types.Image(
+        gcs_uri="gs://bucket/jar-ref.png", mime_type="image/png"
+    )
+
+    gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=enhanced,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+        reference_images=[ref_img],
+    )
+
+    sent_text = (
+        mock_client.models.generate_content.call_args.kwargs["contents"][0]
+        .parts[0]
+        .text
+    )
+    assert sent_text == enhanced
+    assert sent_text.count(GEMINI_I2I_TEXT_PRESERVATION_HEADER) == 1
+
+
+@pytest.mark.anyio
+async def test_upscale_image_passes_preserve_reference_text_false(
+    imagen_service,
+):
+    from google.genai import types
+
+    buf = io.BytesIO()
+    PILImage.new("RGB", (64, 64), color="white").save(buf, format="PNG")
+    imagen_service.gcs_service.download_bytes_from_gcs.return_value = (
+        buf.getvalue()
+    )
+    request_dto = UpscaleImagenDto(
+        user_image="gs://test-bucket/source.png",
+        upscale_factor="x2",
+        generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        image_preservation_factor=0.3,
+    )
+
+    with (
+        patch(
+            "src.images.imagen_service.GenAIModelSetup.get_global_client",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "src.images.imagen_service.gemini_generate_image",
+            return_value=(
+                types.GeneratedImage(
+                    image=types.Image(
+                        gcs_uri="gs://test-bucket/out.png",
+                        mime_type="image/png",
+                    )
+                ),
+                None,
+            ),
+        ) as mock_gen,
+    ):
+        await imagen_service.upscale_image(request_dto)
+
+    assert mock_gen.call_args.kwargs["preserve_reference_text"] is False
+
+
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
