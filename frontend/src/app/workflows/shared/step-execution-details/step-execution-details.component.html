@@ -435,6 +435,7 @@
       <button
         type="button"
         class="text-view-toggle"
+        [class.active]="!!textViewMap()[direction + ':' + key]"
         [id]="'step-text-view-toggle-' + stepId + '-' + direction + '-' + key + idSuffix"
         (click)="$event.stopPropagation(); toggleView(direction + ':' + key)"
         (mousedown)="$event.stopPropagation()"

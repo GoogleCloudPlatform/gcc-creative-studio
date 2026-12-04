@@ -232,7 +232,7 @@
   }
 }
 
-.text-view-toggle[aria-pressed='true'] {
+.text-view-toggle.active {
   background: hsl(250deg 80% 65% / 18%);
   border-color: hsl(250deg 80% 70% / 45%);
   color: hsl(250deg 100% 92%);

@@ -874,6 +874,19 @@ describe('StepExecutionDetailsComponent', () => {
       );
     });
 
+    it('applies the active class to the toggle button only in raw text view', async () => {
+      await render({prompt: '**in**'}, {});
+      const toggleId = 'step-text-view-toggle-s1-input-prompt';
+
+      expect(query(`#${toggleId}`)?.classList.contains('active')).toBeFalse();
+
+      await click(toggleId);
+      expect(query(`#${toggleId}`)?.classList.contains('active')).toBeTrue();
+
+      await click(toggleId);
+      expect(query(`#${toggleId}`)?.classList.contains('active')).toBeFalse();
+    });
+
     it('appends the id suffix to the toggle and copy button ids', async () => {
       component.idSuffix = '-it1';
       await render({prompt: 'in'}, {});
