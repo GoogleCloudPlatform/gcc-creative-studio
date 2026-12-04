@@ -182,7 +182,7 @@
       <div
         *ngIf="folderInputLabels()[input.key] as folderLabel"
         class="col-span-2 step-folder-input"
-        [id]="'step-folder-input-' + stepId + '-' + input.key"
+        [id]="'step-folder-input-' + stepId + '-' + input.key + idSuffix"
       >
         <span class="text-xs text-neutral-500 block mb-1">{{ input.key }}</span>
         <p class="step-folder-path">
@@ -435,11 +435,14 @@
       <button
         type="button"
         class="text-view-toggle"
-        [id]="'step-text-view-toggle-' + stepId + '-' + direction + '-' + key"
+        [id]="'step-text-view-toggle-' + stepId + '-' + direction + '-' + key + idSuffix"
+        aria-label="Raw text view"
         [attr.aria-pressed]="!!textViewMap()[direction + ':' + key]"
         (click)="$event.stopPropagation(); toggleView(direction + ':' + key)"
+        (mousedown)="$event.stopPropagation()"
+        (pointerdown)="$event.stopPropagation()"
       >
-        <mat-icon class="text-view-toggle-icon">{{
+        <mat-icon class="text-view-toggle-icon" aria-hidden="true">{{
           textViewMap()[direction + ':' + key] ? 'notes' : 'text_fields'
         }}</mat-icon>
         <span>{{
@@ -449,10 +452,12 @@
       <button
         type="button"
         class="text-copy-button"
-        [id]="'step-text-copy-' + stepId + '-' + direction + '-' + key"
+        [id]="'step-text-copy-' + stepId + '-' + direction + '-' + key + idSuffix"
         matTooltip="Copy"
         aria-label="Copy value"
         (click)="$event.stopPropagation(); copyText(value)"
+        (mousedown)="$event.stopPropagation()"
+        (pointerdown)="$event.stopPropagation()"
       >
         <mat-icon class="text-copy-icon">content_copy</mat-icon>
       </button>
@@ -465,6 +470,6 @@
     {{ formatDisplayValue(value) }}
   </p>
   <ng-template #markdownView>
-    <markdown class="step-markdown" [data]="formatDisplayValue(value)"></markdown>
+    <markdown class="step-markdown" [data]="formatMarkdownValue(value)"></markdown>
   </ng-template>
 </ng-template>

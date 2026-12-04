@@ -2376,6 +2376,36 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       expect(reachedHost).toEqual([]);
     });
 
+    it('resets the expanded state when the Results section is hidden', () => {
+      fixture.detectChanges();
+      component.resultsExpanded.set(true);
+      expect(resultsClip()).not.toBeNull();
+
+      component.stepExecution = null;
+      fixture.detectChanges();
+
+      expect(resultsClip()).toBeNull();
+      expect(component.resultsExpanded()).toBeFalse();
+    });
+
+    it('re-measures on collapse and clears overflow when content fits', () => {
+      fixture.detectChanges();
+      component.resultsOverflowing.set(true);
+      component.resultsExpanded.set(true);
+      fixture.detectChanges();
+      spyOn(window, 'requestAnimationFrame').and.callFake(
+        (callback: FrameRequestCallback): number => {
+          callback(0);
+          return 0;
+        },
+      );
+
+      component.toggleResults(new MouseEvent('click'));
+
+      expect(component.resultsExpanded()).toBeFalse();
+      expect(component.resultsOverflowing()).toBeFalse();
+    });
+
     it('disconnects the overflow observer on destroy', () => {
       const disconnectSpy = spyOn(
         ResizeObserver.prototype,

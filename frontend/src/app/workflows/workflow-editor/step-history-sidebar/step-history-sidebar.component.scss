@@ -57,9 +57,12 @@
   height: 100%;
 }
 
+$defaultSidebarSingleWidth: 40vw;
+$historyListWidth: 200px;
+
 .history-sidebar {
   display: flex;
-  width: 40vw;
+  width: max(420px, $defaultSidebarSingleWidth);
   max-width: 100vw;
   height: 100%;
   overflow: hidden;
@@ -78,7 +81,7 @@
   transition: width 0.3s ease;
 
   &.two-column {
-    width: 640px;
+    width: max(640px, calc($defaultSidebarSingleWidth + $historyListWidth));
   }
 }
 
@@ -86,7 +89,7 @@
 .history-list {
   display: flex;
   flex-direction: column;
-  width: 200px;
+  width: $historyListWidth;
   flex-shrink: 0;
   border-right: 1px solid var(--sidebar-border);
   background: var(--sidebar-inset);

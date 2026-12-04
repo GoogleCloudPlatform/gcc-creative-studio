@@ -193,16 +193,10 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
       const clip = this.resultsClip()?.nativeElement ?? null;
       if (!clip || typeof ResizeObserver === 'undefined') {
         this.resultsOverflowing.set(false);
+        this.resultsExpanded.set(false);
         return;
       }
-      const measure = (): void => {
-        if (!this.resultsExpanded()) {
-          this.resultsOverflowing.set(
-            clip.scrollHeight > clip.clientHeight + 1,
-          );
-        }
-      };
-      const observer = new ResizeObserver(measure);
+      const observer = new ResizeObserver(() => this.measureResultsOverflow());
       observer.observe(clip);
       const content = clip.firstElementChild;
       if (content) {
@@ -333,6 +327,18 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   toggleResults(event: Event): void {
     event.stopPropagation();
     this.resultsExpanded.update(expanded => !expanded);
+    if (!this.resultsExpanded()) {
+      // Collapsing does not resize the observed content, so re-measure.
+      requestAnimationFrame(() => this.measureResultsOverflow());
+    }
+  }
+
+  /** Recomputes whether the collapsed Results clip hides overflowing content. */
+  private measureResultsOverflow(): void {
+    const clip = this.resultsClip()?.nativeElement;
+    if (clip && !this.resultsExpanded()) {
+      this.resultsOverflowing.set(clip.scrollHeight > clip.clientHeight + 1);
+    }
   }
 
   private disconnectResultsObserver(): void {

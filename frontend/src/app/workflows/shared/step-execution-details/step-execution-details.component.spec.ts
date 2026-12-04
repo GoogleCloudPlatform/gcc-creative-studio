@@ -276,6 +276,32 @@ describe('StepExecutionDetailsComponent', () => {
       });
     });
 
+    it('keeps mousedown and pointerdown on text view/copy buttons from reaching the canvas', () => {
+      component.stepType = NodeTypes.GENERATE_TEXT;
+      component.inputs = {prompt: 'Generate an article'};
+      component.outputs = {generated_text: 'Generated text article'};
+      fixture.detectChanges();
+
+      const host = fixture.nativeElement as HTMLElement;
+      const reachedHost: string[] = [];
+      host.addEventListener('mousedown', () => reachedHost.push('mousedown'));
+      host.addEventListener('pointerdown', () =>
+        reachedHost.push('pointerdown'),
+      );
+      const buttons = Array.from(
+        host.querySelectorAll<HTMLButtonElement>(
+          '.text-view-toggle, .text-copy-button',
+        ),
+      );
+      for (const button of buttons) {
+        button.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
+        button.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+      }
+
+      expect(buttons.length).toBeGreaterThanOrEqual(2);
+      expect(reachedHost).toEqual([]);
+    });
+
     it('should filter inputs and outputs for generate_video and ignore legacy input_audio', () => {
       component.stepType = NodeTypes.GENERATE_VIDEO;
       component.inputs = {
@@ -831,6 +857,29 @@ describe('StepExecutionDetailsComponent', () => {
       fixture.detectChanges();
     };
 
+    it('exposes a stable accessible name and pressed state on the toggle', async () => {
+      await render({prompt: '**in**'}, {});
+      const toggleId = 'step-text-view-toggle-s1-input-prompt';
+
+      const toggle = query(`#${toggleId}`);
+      expect(toggle?.getAttribute('aria-label')).toBe('Raw text view');
+      expect(toggle?.getAttribute('aria-pressed')).toBe('false');
+
+      await click(toggleId);
+
+      const toggledButton = query(`#${toggleId}`);
+      expect(toggledButton?.getAttribute('aria-label')).toBe('Raw text view');
+      expect(toggledButton?.getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('appends the id suffix to the toggle and copy button ids', async () => {
+      component.idSuffix = '-it1';
+      await render({prompt: 'in'}, {});
+
+      expect(query('#step-text-view-toggle-s1-input-prompt-it1')).toBeTruthy();
+      expect(query('#step-text-copy-s1-input-prompt-it1')).toBeTruthy();
+    });
+
     it('renders text input and output blocks as markdown by default', async () => {
       await render({prompt: '**in**'}, {text: '**out**'});
 
@@ -898,6 +947,14 @@ describe('StepExecutionDetailsComponent', () => {
       await render({}, {text: 'a <b>c</b>'});
 
       expect(query('markdown b')?.textContent).toBe('c');
+    });
+
+    it('renders object outputs as a code block in markdown view', async () => {
+      await render({}, {data: {snake_case_key: [1, 2]}});
+
+      const block = blockOf('step-text-view-toggle-s1-output-data');
+      const code = block?.querySelector('.step-markdown pre code');
+      expect(code?.textContent).toContain('snake_case_key');
     });
 
     it('hides the toggle and copy button for empty values', async () => {

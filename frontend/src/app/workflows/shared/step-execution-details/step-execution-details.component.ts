@@ -75,6 +75,8 @@ const ASSET_KEY_PREFIX = 'asset:';
 })
 export class StepExecutionDetailsComponent implements OnInit {
   @Input() stepId = '';
+  /** Appended to element ids so they stay unique when several copies render the same step. */
+  @Input() idSuffix = '';
   @Input() mediaUrlMap: Map<string, string> = new Map();
   @Input() mode: string | null = null;
   @Input() attempts: number | null = null;
@@ -571,6 +573,14 @@ export class StepExecutionDetailsComponent implements OnInit {
       return String(value);
     }
     return JSON.stringify(value, null, 2);
+  }
+
+  /** Wraps objects/arrays in a JSON code fence so Markdown view keeps them legible. */
+  formatMarkdownValue(value: unknown): string {
+    if (value !== null && typeof value === 'object') {
+      return '```json\n' + this.formatDisplayValue(value) + '\n```';
+    }
+    return this.formatDisplayValue(value);
   }
 
   /** Switches a single text block between Markdown view and Text view. */
