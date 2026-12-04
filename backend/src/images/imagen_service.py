@@ -88,7 +88,12 @@ from src.lineage.schema.item_lineage_model import (
     LineageItemTypeEnum,
     LineageRoleEnum,
 )
-from src.multimodal.gemini_service import GeminiService, PromptTargetEnum
+from src.multimodal.gemini_service import (
+    GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE,
+    GEMINI_I2I_TEXT_PRESERVATION_HEADER,
+    GeminiService,
+    PromptTargetEnum,
+)
 from src.source_assets.repository.source_asset_repository import (
     SourceAssetRepository,
 )
@@ -519,6 +524,47 @@ def _process_vto_in_background(
         )
 
 
+def _has_reference_image_input(
+    reference_images: list[types.Image] | None,
+    reference_parts: list[types.Part] | None,
+) -> bool:
+    """Returns True when reference inputs include at least one image."""
+    if any(img.gcs_uri or img.image_bytes for img in reference_images or ()):
+        return True
+    for part in reference_parts or ():
+        file_mime = part.file_data.mime_type if part.file_data else None
+        inline_mime = part.inline_data.mime_type if part.inline_data else None
+        if (
+            isinstance(file_mime, str)
+            and file_mime.lower().startswith("image/")
+        ) or (
+            isinstance(inline_mime, str)
+            and inline_mime.lower().startswith("image/")
+        ):
+            return True
+    return False
+
+
+def build_gemini_image_prompt(
+    prompt: str,
+    *,
+    has_reference_images: bool,
+    preserve_reference_text: bool = True,
+) -> str:
+    """Appends verbatim label/typography fidelity guidance for Gemini i2i.
+
+    Leaves text-to-image prompts, opted-out callers (e.g. upscaling), and
+    prompts that already contain the fidelity directive untouched.
+    """
+    if not has_reference_images or not preserve_reference_text:
+        return prompt
+    if GEMINI_I2I_TEXT_PRESERVATION_HEADER in prompt:
+        return prompt
+    if not prompt.strip():
+        return GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE
+    return f"{prompt}\n\n{GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE}"
+
+
 def gemini_generate_image(
     gcs_service: GcsService,
     vertexai_client: Client,
@@ -530,6 +576,7 @@ def gemini_generate_image(
     aspect_ratio: str | None = None,
     google_search: bool = False,
     resolution: str | None = None,
+    preserve_reference_text: bool = True,
 ) -> types.GeneratedImage | None:
     """Generates an image using the Gemini API for text-to-image or
     image-to-image.
@@ -541,11 +588,18 @@ def gemini_generate_image(
     """
     if not model.is_gemini_image_model:
         raise ValueError(f"Model {model.value} is not a Gemini image model.")
+    effective_prompt = build_gemini_image_prompt(
+        prompt,
+        has_reference_images=_has_reference_image_input(
+            reference_images, reference_parts
+        ),
+        preserve_reference_text=preserve_reference_text,
+    )
     for attempt in range(3):
         try:
             # Build the parts for the content, including the prompt and any
             # reference images
-            parts = [types.Part.from_text(text=prompt)]
+            parts = [types.Part.from_text(text=effective_prompt)]
             if reference_images:
                 for img in reference_images:
                     # The from_image helper was removed. We now use from_uri
@@ -2710,6 +2764,7 @@ class ImagenService:
                 bucket_name=self.gcs_service.bucket_name,
                 reference_images=[image_for_api],
                 resolution=resolution,
+                preserve_reference_text=False,
             )
 
             generated_image = (
