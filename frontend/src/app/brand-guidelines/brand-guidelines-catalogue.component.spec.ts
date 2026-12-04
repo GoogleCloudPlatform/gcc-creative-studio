@@ -369,7 +369,7 @@ describe('BrandGuidelinesCatalogueComponent', () => {
     );
   });
 
-  it('shows sub-kit parent badge, opens Create Sub-Guideline, blocks parent delete with children, and detaches sub-kits', () => {
+  it('groups parent and sub-kits into a family container, sorts deterministically, blocks parent delete, and detaches sub-kits', () => {
     const parentKit: BrandGuidelineModel = {
       ...kits[0],
       childCount: 1,
@@ -379,22 +379,45 @@ describe('BrandGuidelinesCatalogueComponent', () => {
       parentGuidelineId: 101,
       parentGuidelineName: 'Acme Core',
       effective: {
-        colorPalette: ['#1A73E8', '#991B1B'],
+        colorPalette: ['#991B1B', '#1A73E8'],
         brandDonts: ['neon'],
         fieldSources: {color_palette: 'extended'},
       },
     };
-    catalogueSignal.set({10: [parentKit, subKit]});
+    const standaloneKit: BrandGuidelineModel = {
+      ...kits[0],
+      id: 103,
+      name: 'Pepsi',
+      isDefault: false,
+      childCount: 0,
+    };
+    catalogueSignal.set({10: [standaloneKit, subKit, parentKit]});
     workspaceStateService.setActiveWorkspaceId(adminTeamWs.id);
     fixture.detectChanges();
 
-    const parentBadge = (fixture.nativeElement as HTMLElement).querySelector(
-      '.card-badges-row mat-icon',
-    );
-    expect(parentBadge).toBeTruthy();
-    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
-    expect(text).toContain('Acme Core');
-    expect(text).not.toContain('Sub-kit of');
+    const sections = component.catalogueSections();
+    expect(sections.families.length).toBe(1);
+    expect(sections.families[0].parent.id).toBe(101);
+    expect(sections.families[0].children.map(c => c.id)).toEqual([102]);
+    expect(sections.standalone.map(s => s.id)).toEqual([103]);
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelectorAll('.family-card').length).toBe(1);
+    expect(el.querySelectorAll('.sub-kit-card').length).toBe(1);
+    expect(el.textContent).toContain('1 sub-kit');
+    expect(el.textContent).toContain('Palette Extended');
+    expect(el.textContent).toContain('Standalone Brand Kits');
+
+    // Filtering by a sub-kit-only category surfaces the sub-kit cleanly with its parent badge
+    component.selectCategory('Campaign');
+    fixture.detectChanges();
+    expect(component.catalogueSections().families.length).toBe(0);
+    expect(component.catalogueSections().standalone.map(s => s.id)).toEqual([
+      102,
+    ]);
+    expect(el.textContent).toContain('Acme Core');
+    component.selectCategory('All');
+    fixture.detectChanges();
 
     // Delete parent with active children is blocked before opening confirmation
     dialogSpy.open.calls.reset();
@@ -420,5 +443,19 @@ describe('BrandGuidelinesCatalogueComponent', () => {
     } as MatDialogRef<unknown>);
     component.confirmDetach(subKit);
     expect(brandServiceSpy.detachBrandGuideline).toHaveBeenCalledWith(102, 101);
+  });
+
+  it('strips raw markdown syntax from card preview summaries', () => {
+    const kit: BrandGuidelineModel = {
+      ...kits[0],
+      id: 200,
+      description: null,
+      visualStyleSummary:
+        '### Core Identity\nBuilt on **Democratic Design** and *warm* `minimalism`.',
+    };
+
+    expect(component.getCardPreviewText(kit)).toBe(
+      'Core Identity Built on Democratic Design and warm minimalism.',
+    );
   });
 });

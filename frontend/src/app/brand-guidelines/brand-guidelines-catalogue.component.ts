@@ -44,6 +44,33 @@ import {
   handleSuccessSnackbar,
 } from '../utils/handleMessageSnackbar';
 
+export interface BrandGuidelineFamily {
+  parent: BrandGuidelineModel;
+  children: BrandGuidelineModel[];
+}
+
+export interface BrandGuidelineCatalogueSections {
+  families: BrandGuidelineFamily[];
+  standalone: BrandGuidelineModel[];
+}
+
+function compareBrandGuidelines(
+  a: BrandGuidelineModel,
+  b: BrandGuidelineModel,
+): number {
+  const defDiff = Number(!!b.isDefault) - Number(!!a.isDefault);
+  if (defDiff !== 0) {
+    return defDiff;
+  }
+  const nameDiff = a.name.localeCompare(b.name, undefined, {
+    sensitivity: 'base',
+  });
+  if (nameDiff !== 0) {
+    return nameDiff;
+  }
+  return a.id - b.id;
+}
+
 @Component({
   selector: 'app-brand-guidelines-catalogue',
   templateUrl: './brand-guidelines-catalogue.component.html',
@@ -129,10 +156,11 @@ export class BrandGuidelinesCatalogueComponent {
       }
       const haystack = [
         g.name,
+        g.parentGuidelineName ?? '',
         g.description ?? '',
         g.category ?? '',
         ...(g.tags ?? []),
-        ...(g.colorPalette ?? []),
+        ...(g.effective?.colorPalette ?? g.colorPalette ?? []),
         g.toneOfVoiceSummary ?? '',
         g.visualStyleSummary ?? '',
       ]
@@ -141,6 +169,112 @@ export class BrandGuidelinesCatalogueComponent {
       return haystack.includes(q);
     });
   });
+
+  readonly catalogueSections = computed<BrandGuidelineCatalogueSections>(() => {
+    const items = this.filteredGuidelines();
+    const byId = new Map<number, BrandGuidelineModel>();
+    for (const item of items) {
+      byId.set(item.id, item);
+    }
+
+    const childrenByParent = new Map<number, BrandGuidelineModel[]>();
+    const unmatchedChildren: BrandGuidelineModel[] = [];
+
+    for (const item of items) {
+      if (item.parentGuidelineId && byId.has(item.parentGuidelineId)) {
+        const list = childrenByParent.get(item.parentGuidelineId) ?? [];
+        list.push(item);
+        childrenByParent.set(item.parentGuidelineId, list);
+      } else if (item.parentGuidelineId) {
+        unmatchedChildren.push(item);
+      }
+    }
+
+    const families: BrandGuidelineFamily[] = [];
+    const standalone: BrandGuidelineModel[] = [...unmatchedChildren];
+
+    for (const item of items) {
+      if (item.parentGuidelineId) {
+        continue;
+      }
+      const children = childrenByParent.get(item.id);
+      if (children?.length) {
+        families.push({
+          parent: item,
+          children: [...children].sort(compareBrandGuidelines),
+        });
+      } else {
+        standalone.push(item);
+      }
+    }
+
+    families.sort((a, b) => {
+      const aHasDefault =
+        !!a.parent.isDefault || a.children.some(c => !!c.isDefault);
+      const bHasDefault =
+        !!b.parent.isDefault || b.children.some(c => !!c.isDefault);
+      const defDiff = Number(bHasDefault) - Number(aHasDefault);
+      if (defDiff !== 0) {
+        return defDiff;
+      }
+      return compareBrandGuidelines(a.parent, b.parent);
+    });
+    standalone.sort(compareBrandGuidelines);
+
+    return {families, standalone};
+  });
+
+  getEffectivePalette(kit: BrandGuidelineModel): string[] {
+    return kit.effective?.colorPalette ?? kit.colorPalette ?? [];
+  }
+
+  getCardPreviewText(kit: BrandGuidelineModel): string {
+    const raw =
+      kit.description ||
+      kit.effective?.visualStyleSummary ||
+      kit.visualStyleSummary ||
+      kit.effective?.toneOfVoiceSummary ||
+      kit.toneOfVoiceSummary ||
+      '';
+    return raw
+      .replace(/^#{1,6}\s+/gm, '')
+      .replace(/^\s*[-*+]\s+/gm, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/__([^_]+)__/g, '$1')
+      .replace(/\*([^*]+)\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  getCustomizationBadges(kit: BrandGuidelineModel): string[] {
+    const sources = kit.effective?.fieldSources;
+    if (!sources) {
+      return [];
+    }
+    const labels: Record<string, string> = {
+      color_palette: 'Palette',
+      brand_donts: "Don'ts",
+      image_guidance: 'Image',
+      video_guidance: 'Video',
+      audio_guidance: 'Audio',
+      copy_guidance: 'Copy',
+      visual_style_summary: 'Visual',
+      tone_of_voice_summary: 'Tone',
+    };
+    const out: string[] = [];
+    for (const [field, src] of Object.entries(sources)) {
+      if (src === 'extended' || src === 'overridden') {
+        const label = labels[field];
+        if (label) {
+          out.push(
+            `${label} ${src === 'extended' ? 'Extended' : 'Overridden'}`,
+          );
+        }
+      }
+    }
+    return out.slice(0, 3);
+  }
 
   constructor(
     private workspaceStateService: WorkspaceStateService,
