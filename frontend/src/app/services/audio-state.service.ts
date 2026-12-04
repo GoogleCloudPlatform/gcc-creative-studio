@@ -15,7 +15,7 @@
  */
 
 import {Injectable} from '@angular/core';
-import {VoiceEnum} from '../audio/audio.constants';
+import {normalizeVoice, VoiceEnum} from '../audio/audio.constants';
 import {MODEL_CONFIGS} from '../common/config/model-config';
 
 export interface AudioState {
@@ -30,7 +30,7 @@ export interface AudioState {
   seed?: number;
   sampleCount: number;
   selectedLanguage: string;
-  selectedVoice: string;
+  selectedVoice: VoiceEnum;
 }
 
 export const DEFAULT_LYRIA_MODEL = 'lyria-3-clip-preview';
@@ -52,7 +52,7 @@ export class AudioStateService {
     seed: undefined,
     sampleCount: 1,
     selectedLanguage: 'en-US',
-    selectedVoice: 'Puck',
+    selectedVoice: VoiceEnum.PUCK,
   };
 
   getState(): AudioState {
@@ -112,14 +112,23 @@ export class AudioStateService {
           ? loadedTtsModel
           : this.defaultState.ttsModel;
 
-        const validVoices = Object.values(VoiceEnum) as string[];
-        const loadedVoice = parsedState.selectedVoice;
-        parsedState.selectedVoice =
-          typeof loadedVoice === 'string' && validVoices.includes(loadedVoice)
-            ? loadedVoice
-            : this.defaultState.selectedVoice;
+        const normalizedVoice = normalizeVoice(parsedState.selectedVoice);
+        const voiceWasSanitized = parsedState.selectedVoice !== normalizedVoice;
+        parsedState.selectedVoice = normalizedVoice;
 
-        return {...this.defaultState, ...parsedState};
+        const resolvedState = {...this.defaultState, ...parsedState};
+        if (voiceWasSanitized) {
+          try {
+            localStorage.setItem(
+              this.STORAGE_KEY,
+              JSON.stringify(resolvedState),
+            );
+          } catch {
+            // Ignore storage write-back failures on restricted browsers.
+          }
+        }
+
+        return resolvedState;
       } catch (e) {
         console.error('Failed to parse audio state', e);
         return this.defaultState;
@@ -130,7 +139,11 @@ export class AudioStateService {
 
   updateState(partialState: Partial<AudioState>) {
     const currentState = this.getState();
-    const newState = {...currentState, ...partialState};
+    const merged = {...currentState, ...partialState};
+    const newState: AudioState = {
+      ...merged,
+      selectedVoice: normalizeVoice(merged.selectedVoice),
+    };
     localStorage.setItem(this.STORAGE_KEY, JSON.stringify(newState));
   }
 

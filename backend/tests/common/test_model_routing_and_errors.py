@@ -11,22 +11,30 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Regression tests for model routing, Imagen DTO guards, and publisher error UX."""
+"""Regression tests for model routing, Imagen DTO guards, and error UX."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from fastapi import HTTPException
+from google.api_core import exceptions as gcp_exceptions
+from google.genai import errors as genai_errors
 import pytest
 from pydantic import ValidationError
 
 from src.audios.audio_constants import LanguageEnum, VoiceEnum
 from src.audios.audio_service import _process_audio_in_background
 from src.audios.dto.create_audio_dto import CreateAudioDto
-from src.common.base_dto import GenerationModelEnum
+from src.common.base_dto import GenerationModelEnum, MimeTypeEnum
+from src.common.request_context import is_agent_request
 from src.common.schema.genai_model_setup import GenAIModelSetup
 from src.common.schema.media_item_model import JobStatusEnum
 from src.common.vertex_error_utils import format_vertex_model_error
 from src.images.dto.create_imagen_dto import CreateImagenDto
-from src.images.imagen_service import _process_image_in_background
+from src.images.dto.upscale_imagen_dto import UpscaleImagenDto
+from src.images.imagen_service import (
+    ImagenService,
+    _process_image_in_background,
+)
 from src.users.user_model import UserModel, UserRoleEnum
 from src.videos.dto.create_veo_dto import CreateVeoDto
 from src.videos.veo_service import _process_video_in_background
@@ -49,6 +57,8 @@ def _mock_worker_db():
 
 
 class TestCreateImagenDtoDefaultsAndGuards:
+    """Tests for CreateImagenDto default model and 1K resolution validation."""
+
     def test_default_generation_model_is_non_deprecated_lite(self):
         dto = CreateImagenDto(prompt="A sunny mountain lake", workspace_id=1)
         assert (
@@ -80,8 +90,14 @@ class TestCreateImagenDtoDefaultsAndGuards:
 
 
 class TestVertexClientRouting:
-    def test_get_regional_client_caches_and_resolves_global_location(self):
+    """Tests for global vs. regional GenAI client selection and caching."""
+
+    def test_get_regional_client_caches_and_resolves_locations_and_agent_keys(
+        self,
+    ):
+        orig_clients = dict(GenAIModelSetup._regional_clients)
         orig_client = GenAIModelSetup._client
+        token = is_agent_request.set(False)
         try:
             GenAIModelSetup._regional_clients.clear()
             GenAIModelSetup._client = None
@@ -91,20 +107,75 @@ class TestVertexClientRouting:
                 ) as mock_cfg,
                 patch("src.common.schema.genai_model_setup.Client") as mock_cls,
             ):
+                mock_cls.side_effect = [
+                    MagicMock(name="fe_us"),
+                    MagicMock(name="agent_us"),
+                    MagicMock(name="fe_eu"),
+                ]
                 mock_cfg.PROJECT_ID = "proj-123"
                 mock_cfg.LOCATION = "global"
                 mock_cfg.INIT_VERTEX = True
 
+                assert (
+                    GenAIModelSetup.resolve_regional_location() == "us-central1"
+                )
+                assert (
+                    GenAIModelSetup.resolve_regional_location("global")
+                    == "us-central1"
+                )
+                assert (
+                    GenAIModelSetup.resolve_regional_location(" GLOBAL ")
+                    == "us-central1"
+                )
+                assert (
+                    GenAIModelSetup.resolve_regional_location("europe-west1")
+                    == "europe-west1"
+                )
+
                 c1 = GenAIModelSetup.get_regional_client()
-                c2 = GenAIModelSetup.get_regional_client()
+                c2 = GenAIModelSetup.get_regional_client("global")
                 assert c1 is c2
                 assert mock_cls.call_count == 1
                 assert mock_cls.call_args.kwargs["location"] == "us-central1"
-                assert GenAIModelSetup.resolve_regional_location() == (
-                    "us-central1"
+                assert "creative-studio/" in (
+                    mock_cls.call_args.kwargs["http_options"]["headers"][
+                        "user-agent"
+                    ]
                 )
+                assert "creative-studio/izumi" not in (
+                    mock_cls.call_args.kwargs["http_options"]["headers"][
+                        "user-agent"
+                    ]
+                )
+
+                agent_token = is_agent_request.set(True)
+                try:
+                    c_agent = GenAIModelSetup.get_regional_client()
+                    assert c_agent is not c1
+                    assert "creative-studio/izumi/" in (
+                        mock_cls.call_args.kwargs["http_options"]["headers"][
+                            "user-agent"
+                        ]
+                    )
+                finally:
+                    is_agent_request.reset(agent_token)
+
+                mock_cfg.LOCATION = "europe-west1"
+                assert (
+                    GenAIModelSetup.resolve_regional_location()
+                    == "europe-west1"
+                )
+                c_eu = GenAIModelSetup.get_regional_client()
+                assert c_eu is not c1
+                assert mock_cls.call_args.kwargs["location"] == "europe-west1"
+
+                mock_cfg.PROJECT_ID = ""
+                with pytest.raises(ValueError, match="Project ID must be set"):
+                    GenAIModelSetup.get_regional_client("asia-northeast1")
         finally:
+            is_agent_request.reset(token)
             GenAIModelSetup._regional_clients.clear()
+            GenAIModelSetup._regional_clients.update(orig_clients)
             GenAIModelSetup._client = orig_client
 
     @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
@@ -225,7 +296,7 @@ class TestVertexClientRouting:
     @patch("src.database.WorkerDatabase")
     @patch("src.videos.veo_service.GenAIModelSetup.get_regional_client")
     @patch("src.videos.veo_service.GenAIModelSetup.init")
-    def test_video_worker_uses_regional_client_for_veo(
+    def test_video_worker_uses_regional_client_and_formats_lro_error_dict(
         self,
         mock_init,
         mock_get_regional,
@@ -233,12 +304,11 @@ class TestVertexClientRouting:
     ):
         mock_worker_db.return_value.__aenter__.return_value = _mock_worker_db()
         regional_client = MagicMock(name="regional_veo_client")
-        regional_client.models.generate_videos.side_effect = RuntimeError(
-            "404 NOT_FOUND. Publisher Model "
-            "projects/my-secret-proj/locations/europe-west1/"
-            "publishers/google/models/veo-3.1-generate-001 was not found "
-            "or your project does not have access to it."
+        done_op = MagicMock(
+            done=True,
+            error={"code": 5, "message": "Publisher model not found"},
         )
+        regional_client.models.generate_videos.return_value = done_op
         mock_get_regional.return_value = regional_client
         mock_init.side_effect = AssertionError(
             "GenAIModelSetup.init() must not be used for Veo regional models"
@@ -251,6 +321,10 @@ class TestVertexClientRouting:
         )
 
         with (
+            patch(
+                "src.videos.veo_service.GenAIModelSetup.resolve_regional_location",
+                return_value="europe-west1",
+            ),
             patch(
                 "src.videos.veo_service.MediaRepository"
             ) as mock_media_repo_cls,
@@ -273,67 +347,177 @@ class TestVertexClientRouting:
         mock_get_regional.assert_called_once()
         update_payload = mock_media_repo.update.call_args[0][1]
         assert update_payload["status"] == JobStatusEnum.FAILED
-        assert "veo-3.1-generate-001" in update_payload["error_message"]
-        assert "europe-west1" in update_payload["error_message"]
-        assert "my-secret-proj" not in update_payload["error_message"]
-        assert "Vertex AI" in update_payload["error_message"]
+        assert update_payload["error_message"] == (
+            "Model 'veo-3.1-generate-001' is unavailable in this project or "
+            "region (europe-west1). Ask an admin to enable access to this "
+            "model in Vertex AI Model Garden or verify the deployment region, "
+            "or choose another model."
+        )
 
 
 class TestPublisherErrorUx:
-    def test_format_vertex_model_error_parses_nested_model_and_region(self):
-        err = RuntimeError(
+    """Tests for Vertex publisher 404/403 error formatting and worker UX."""
+
+    def test_format_vertex_model_error_exact_output_and_punctuation_handling(
+        self,
+    ):
+        err_404 = RuntimeError(
             "404 NOT_FOUND. Publisher Model "
-            "projects/secret-proj/locations/global/"
-            "publishers/google/models/gemini-3.1-flash-image was not found"
+            "`projects/secret-proj/locations/global/"
+            "publishers/google/models/gemini-3.1-flash-image.` was not found"
         )
-        msg = format_vertex_model_error(
-            err,
+        assert format_vertex_model_error(
+            err_404,
             model_name="veo-3.1-generate-001",
             location="us-central1",
+        ) == (
+            "Model 'gemini-3.1-flash-image' is unavailable in this project or "
+            "region (global). Ask an admin to enable access to this model in "
+            "Vertex AI Model Garden or verify the deployment region, or "
+            "choose another model."
         )
-        assert msg is not None
-        assert "gemini-3.1-flash-image" in msg
-        assert "(global)" in msg
-        assert "secret-proj" not in msg
+
+        err_403 = RuntimeError(
+            "403 PERMISSION_DENIED: Access denied on "
+            "projects/secret-proj/locations/europe-west1/"
+            "publishers/google/models/gemini-3-pro-image."
+        )
+        assert format_vertex_model_error(err_403) == (
+            "Access to Model 'gemini-3-pro-image' was denied (europe-west1). "
+            "Ask an admin to enable Vertex AI access and required IAM "
+            "permissions for this model, or choose another model."
+        )
 
     def test_format_vertex_model_error_handles_veo_lro_grpc_dict_codes(self):
         lro_not_found = RuntimeError(
-            {
-                "code": 5,
-                "message": "Publisher model not found",
-            }
+            {"code": 5, "message": "Publisher model not found"}
         )
-        msg_404 = format_vertex_model_error(
+        assert format_vertex_model_error(
             lro_not_found,
             model_name="veo-3.1-generate-001",
             location="europe-west1",
+        ) == (
+            "Model 'veo-3.1-generate-001' is unavailable in this project or "
+            "region (europe-west1). Ask an admin to enable access to this "
+            "model in Vertex AI Model Garden or verify the deployment region, "
+            "or choose another model."
         )
-        assert msg_404 is not None
-        assert "veo-3.1-generate-001" in msg_404
-        assert "europe-west1" in msg_404
 
-        lro_perm = RuntimeError(
-            {
-                "code": 7,
-                "message": "Permission denied",
-            }
-        )
-        msg_403 = format_vertex_model_error(
+        lro_perm = RuntimeError({"code": 7, "message": "Permission denied"})
+        assert format_vertex_model_error(
             lro_perm,
             model_name="veo-3.1-generate-001",
             location="us-central1",
+        ) == (
+            "Access to Model 'veo-3.1-generate-001' was denied (us-central1). "
+            "Ask an admin to enable Vertex AI access and required IAM "
+            "permissions for this model, or choose another model."
         )
-        assert msg_403 is not None
-        assert "denied" in msg_403.lower()
-        assert "IAM permissions" in msg_403
 
-    def test_format_vertex_model_error_ignores_non_vertex_errors(self):
+    def test_format_vertex_model_error_ignores_non_vertex_and_resource_errors(
+        self,
+    ):
         assert format_vertex_model_error(ValueError("Invalid prompt")) is None
         assert (
             format_vertex_model_error(
                 RuntimeError("Workspace 42 not found in database")
             )
             is None
+        )
+        assert (
+            format_vertex_model_error(
+                FileNotFoundError("/app/models/user_model.py not found")
+            )
+            is None
+        )
+        assert (
+            format_vertex_model_error(
+                gcp_exceptions.NotFound(
+                    "No such object: gs://bucket/models/hero.png"
+                )
+            )
+            is None
+        )
+        assert (
+            format_vertex_model_error(
+                gcp_exceptions.PermissionDenied(
+                    "Cloud Text-to-Speech API (texttospeech.googleapis.com) "
+                    "has not been enabled."
+                ),
+                model_name="chirp_3",
+            )
+            is None
+        )
+        genai_gcs_err = genai_errors.ClientError(
+            404,
+            {
+                "error": {
+                    "code": 404,
+                    "message": (
+                        "Cannot fetch content from gs://my-bucket/deleted.png: "
+                        "Object not found."
+                    ),
+                }
+            },
+        )
+        assert (
+            format_vertex_model_error(
+                genai_gcs_err,
+                model_name="gemini-3-pro-image",
+                location="global",
+            )
+            is None
+        )
+        genai_rate_limit = genai_errors.ClientError(
+            429,
+            {"error": {"code": 429, "message": "Resource exhausted"}},
+        )
+        assert (
+            format_vertex_model_error(
+                genai_rate_limit,
+                model_name="gemini-3-pro-image",
+                location="global",
+            )
+            is None
+        )
+
+    @pytest.mark.anyio
+    async def test_upscale_image_for_user_sanitizes_vertex_404(self):
+        service = ImagenService(
+            media_repo=AsyncMock(),
+            source_asset_repo=AsyncMock(),
+            gemini_service=AsyncMock(),
+            gcs_service=MagicMock(),
+            iam_signer_credentials=MagicMock(),
+        )
+        dto = UpscaleImagenDto(
+            generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+            user_image="data:image/png;base64,iVBORw0KGgo=",
+            mime_type=MimeTypeEnum.IMAGE_PNG,
+            upscale_factor="x2",
+        )
+        with patch.object(
+            service,
+            "upscale_image",
+            new=AsyncMock(
+                side_effect=RuntimeError(
+                    "404 NOT_FOUND. Publisher Model "
+                    "projects/secret-proj/locations/global/"
+                    "publishers/google/models/gemini-3.1-flash-image was not found"
+                )
+            ),
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                await service.upscale_image_for_user(
+                    request_dto=dto,
+                    user=_sample_user(),
+                )
+        assert exc_info.value.status_code == 502
+        assert exc_info.value.detail == (
+            "Model 'gemini-3.1-flash-image' is unavailable in this project or "
+            "region (global). Ask an admin to enable access to this model in "
+            "Vertex AI Model Garden or verify the deployment region, or "
+            "choose another model."
         )
 
     @patch("src.database.WorkerDatabase")
@@ -377,10 +561,9 @@ class TestPublisherErrorUx:
 
         update_payload = mock_repo.update.call_args[0][1]
         assert update_payload["status"] == JobStatusEnum.FAILED
-        assert "lyria-3-clip-preview" in update_payload["error_message"]
-        assert "Vertex AI" in update_payload["error_message"]
-        assert "internal-proj" not in update_payload["error_message"]
-        assert (
-            update_payload["error_message"]
-            != "Failed to generate any audio samples."
+        assert update_payload["error_message"] == (
+            "Model 'lyria-3-clip-preview' is unavailable in this project or "
+            "region (global). Ask an admin to enable access to this model in "
+            "Vertex AI Model Garden or verify the deployment region, or "
+            "choose another model."
         )

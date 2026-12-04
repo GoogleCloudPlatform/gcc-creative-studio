@@ -792,7 +792,7 @@ def fixture_service():
         ) as rest_client_class,
         patch(
             "src.workflows_executor.workflows_executor_service"
-            ".GenAIModelSetup.init"
+            ".GenAIModelSetup.get_global_client"
         ) as genai_init,
     ):
         rest_client_class.return_value = AsyncMock()
