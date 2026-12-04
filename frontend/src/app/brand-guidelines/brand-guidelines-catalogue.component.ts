@@ -219,7 +219,31 @@ export class BrandGuidelinesCatalogueComponent {
     if (!ws || ws.scope === WorkspaceScope.PERSONAL || !this.canManage()) {
       return;
     }
+    this.openCreateDialog(ws.id);
+  }
 
+  openCreateSubGuidelineDialog(
+    parent: BrandGuidelineModel,
+    event?: MouseEvent,
+  ): void {
+    event?.stopPropagation();
+    const ws = this.activeWorkspace();
+    if (
+      !ws ||
+      ws.scope === WorkspaceScope.PERSONAL ||
+      !this.canManage() ||
+      parent.status !== JobStatus.COMPLETED ||
+      parent.parentGuidelineId
+    ) {
+      return;
+    }
+    this.openCreateDialog(ws.id, parent);
+  }
+
+  private openCreateDialog(
+    workspaceId: number,
+    parentGuideline?: BrandGuidelineModel,
+  ): void {
     const dialogRef = this.dialog.open<
       BrandGuidelineDialogComponent,
       BrandGuidelineDialogData,
@@ -229,10 +253,12 @@ export class BrandGuidelinesCatalogueComponent {
       maxWidth: '92vw',
       panelClass: 'brand-guideline-dialog',
       data: {
-        workspaceId: ws.id,
+        workspaceId,
         guideline: null,
+        parentGuideline: parentGuideline ?? null,
         canEdit: this.canManage(),
         allowDefaultToggle: true,
+        initialMode: parentGuideline ? 'manual' : undefined,
       },
     });
 
@@ -243,7 +269,7 @@ export class BrandGuidelinesCatalogueComponent {
       if ('manualCreate' in result) {
         this.createManualGuideline(result.manualCreate);
       } else if ('file' in result && result.file && result.name) {
-        this.startUpload(ws.id, result);
+        this.startUpload(workspaceId, result);
       }
     });
   }
@@ -284,6 +310,11 @@ export class BrandGuidelinesCatalogueComponent {
     guideline: BrandGuidelineModel,
     initialMode: 'view' | 'edit' = 'view',
   ): void {
+    const parentGuideline = guideline.parentGuidelineId
+      ? (this.workspaceGuidelines().find(
+          g => g.id === guideline.parentGuidelineId,
+        ) ?? null)
+      : null;
     const dialogRef = this.dialog.open<
       BrandGuidelineDialogComponent,
       BrandGuidelineDialogData,
@@ -295,6 +326,7 @@ export class BrandGuidelinesCatalogueComponent {
       data: {
         workspaceId,
         guideline,
+        parentGuideline,
         canEdit: this.canManage(),
         showStudioActions: true,
         allowDefaultToggle: true,
@@ -310,6 +342,10 @@ export class BrandGuidelinesCatalogueComponent {
         this.useInStudio(guideline, result.useIn);
       } else if ('setDefault' in result && result.setDefault) {
         this.setDefault(guideline);
+      } else if ('createSubGuideline' in result && result.createSubGuideline) {
+        this.openCreateSubGuidelineDialog(guideline);
+      } else if ('detach' in result && result.detach) {
+        this.confirmDetach(guideline);
       } else if ('delete' in result && result.delete) {
         this.confirmDelete(guideline);
       } else if ('inlineEdit' in result) {
@@ -348,9 +384,58 @@ export class BrandGuidelinesCatalogueComponent {
       });
   }
 
+  confirmDetach(guideline: BrandGuidelineModel, event?: MouseEvent): void {
+    event?.stopPropagation();
+    if (!this.canManage() || !guideline.parentGuidelineId) {
+      return;
+    }
+    const parentLabel = guideline.parentGuidelineName || 'its parent kit';
+    const confirmRef = this.dialog.open(ConfirmationDialogComponent, {
+      data: {
+        title: 'Detach Sub-Guideline to Standalone?',
+        message: `Detach "${guideline.name}" from "${parentLabel}"? The effective inherited and extended rules shown in Preview Effective Rules will be copied onto this kit, and future updates to "${parentLabel}" will no longer flow down.`,
+        confirmLabel: 'Detach',
+        confirmColor: 'primary',
+      },
+    });
+
+    confirmRef.afterClosed().subscribe(confirmed => {
+      if (!confirmed) {
+        return;
+      }
+      this.brandGuidelineService
+        .detachBrandGuideline(guideline.id, guideline.parentGuidelineId)
+        .subscribe({
+          next: detached => {
+            handleSuccessSnackbar(
+              this.snackBar,
+              `Detached "${detached.name}" into a standalone brand kit.`,
+            );
+          },
+          error: err => {
+            handleErrorSnackbar(
+              this.snackBar,
+              err,
+              'Could not detach sub-guideline',
+            );
+          },
+        });
+    });
+  }
+
   confirmDelete(guideline: BrandGuidelineModel, event?: MouseEvent): void {
     event?.stopPropagation();
     if (!this.canManage()) {
+      return;
+    }
+    if ((guideline.childCount ?? 0) > 0) {
+      handleErrorSnackbar(
+        this.snackBar,
+        {
+          message: `Cannot delete "${guideline.name}" because ${guideline.childCount} sub-guideline(s) inherit from it. Detach or delete the sub-guidelines first.`,
+        },
+        'Delete Blocked',
+      );
       return;
     }
     const confirmRef = this.dialog.open(ConfirmationDialogComponent, {
@@ -454,6 +539,10 @@ export class BrandGuidelinesCatalogueComponent {
       .subscribe({
         next: updated => {
           handleSuccessSnackbar(this.snackBar, `Saved "${updated.name}".`);
+          const wsId = this.activeWorkspace()?.id;
+          if (wsId && (guideline.childCount ?? 0) > 0) {
+            this.loadCatalogue(wsId);
+          }
         },
         error: err => {
           handleErrorSnackbar(
@@ -484,6 +573,7 @@ export class BrandGuidelinesCatalogueComponent {
         tags: payload.tags,
         isDefault: payload.isDefault,
         replaceGuidelineId: payload.replaceGuidelineId,
+        parentGuidelineId: payload.parentGuidelineId,
       })
       .subscribe({
         next: () => {

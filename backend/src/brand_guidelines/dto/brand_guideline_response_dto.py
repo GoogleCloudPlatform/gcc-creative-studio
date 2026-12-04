@@ -13,17 +13,50 @@
 # limitations under the License.
 
 
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
 
+from src.brand_guidelines.inheritance import FieldSource
 from src.brand_guidelines.schema.brand_guideline_model import (
     BrandGuidelineModel,
 )
 
 
+class EffectiveBrandGuidelineDto(BaseModel):
+    """Merged parent + child brand rules and per-field provenance preview."""
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        alias_generator=to_camel,
+    )
+
+    color_palette: list[str] = Field(default_factory=list)
+    visual_style_summary: str | None = None
+    tone_of_voice_summary: str | None = None
+    brand_donts: list[str] = Field(default_factory=list)
+    image_guidance: str | None = None
+    video_guidance: str | None = None
+    audio_guidance: str | None = None
+    copy_guidance: str | None = None
+    field_sources: dict[str, FieldSource] = Field(default_factory=dict)
+
+
 class BrandGuidelineResponseDto(BrandGuidelineModel):
-    """Response DTO for a brand guideline, including presigned URLs."""
+    """Response DTO for a brand guideline, including presigned URLs and inheritance preview."""
 
     presigned_source_pdf_urls: list[str] = Field(
         default_factory=list,
         description="Presigned URLs for the source PDF chunks.",
+    )
+    parent_guideline_name: str | None = Field(
+        default=None,
+        description="Display name of the parent kit when this guideline is a sub-guideline.",
+    )
+    child_count: int = Field(
+        default=0,
+        description="Number of sub-guidelines currently inheriting from this kit.",
+    )
+    effective: EffectiveBrandGuidelineDto | None = Field(
+        default=None,
+        description="Resolved effective rules and per-field provenance for sub-guidelines.",
     )

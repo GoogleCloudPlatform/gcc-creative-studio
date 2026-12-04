@@ -18,9 +18,11 @@
   @if (dialogMode() === 'view' && data.guideline) {
     Brand Guideline Details
   } @else if (dialogMode() === 'edit') {
-    Edit Brand Guideline
+    {{ isSubGuideline() ? 'Edit Sub-Guideline' : 'Edit Brand Guideline' }}
   } @else if (dialogMode() === 'replace') {
     Replace Brand Guideline PDF
+  } @else if (isSubGuideline()) {
+    Create Sub-Guideline
   } @else {
     Add Brand Guideline
   }
@@ -30,9 +32,18 @@
   <div mat-dialog-content class="view-mode">
     <div class="flex flex-wrap items-center gap-2">
       <h2 class="text-xl font-semibold m-0">{{ data.guideline.name }}</h2>
+      @if (parentGuidelineName()) {
+        <span
+          class="inline-flex items-center gap-1 h-6 px-2.5 rounded-full text-xs leading-none font-medium bg-indigo-500/20 text-indigo-300 border border-indigo-400/30"
+          [matTooltip]="'Inherits live from ' + parentGuidelineName()"
+        >
+          <mat-icon class="badge-star-icon">account_tree</mat-icon>
+          <span>{{ parentGuidelineName() }}</span>
+        </span>
+      }
       @if (data.guideline.isDefault) {
         <span
-          class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs leading-none font-medium bg-amber-500/20 text-amber-300 border border-amber-400/30"
+          class="inline-flex items-center gap-1 h-6 px-2.5 rounded-full text-xs leading-none font-medium bg-amber-500/20 text-amber-300 border border-amber-400/30"
         >
           <mat-icon class="badge-star-icon">star</mat-icon>
           <span>Workspace Default</span>
@@ -40,21 +51,21 @@
       }
       @if (data.guideline.category) {
         <span
-          class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-white/10 text-neutral-200 border border-white/15"
+          class="inline-flex items-center h-6 px-2.5 rounded-full text-xs leading-none font-medium bg-white/10 text-neutral-200 border border-white/15"
         >
           {{ data.guideline.category }}
         </span>
       }
       @if (data.guideline.status === JobStatus.PROCESSING) {
         <span
-          class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs leading-none font-medium bg-blue-500/20 text-blue-300 border border-blue-400/30"
+          class="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full text-xs leading-none font-medium bg-blue-500/20 text-blue-300 border border-blue-400/30"
         >
           <span class="badge-spinner" aria-hidden="true"></span>
           <span>Processing PDF...</span>
         </span>
       } @else if (data.guideline.status === JobStatus.FAILED) {
         <span
-          class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-500/20 text-red-300 border border-red-400/30"
+          class="inline-flex items-center h-6 px-2.5 rounded-full text-xs leading-none font-medium bg-red-500/20 text-red-300 border border-red-400/30"
         >
           Extraction Failed
         </span>
@@ -89,11 +100,56 @@
       </div>
     }
 
-    @if (data.guideline.colorPalette.length) {
+    @if (hasEffectivePreview()) {
+      <div class="effective-toggle-bar">
+        <div class="mode-switcher" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            class="mode-tab"
+            [class.active]="previewEffective()"
+            [attr.aria-selected]="previewEffective()"
+            (click)="setPreviewEffective(true)"
+          >
+            <mat-icon>merge_type</mat-icon>
+            <span>Preview Effective Rules</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="mode-tab"
+            [class.active]="!previewEffective()"
+            [attr.aria-selected]="!previewEffective()"
+            (click)="setPreviewEffective(false)"
+          >
+            <mat-icon>tune</mat-icon>
+            <span>Sub-Kit Own Rules</span>
+          </button>
+        </div>
+        <span class="text-xs text-neutral-400">
+          {{
+            previewEffective()
+              ? 'Exact merged rules sent to models (live parent + sub-kit)'
+              : 'Only fields defined directly on this sub-guideline'
+          }}
+        </span>
+      </div>
+    }
+
+    @if (displayColorPalette().length) {
       <div class="detail-section">
-        <strong>Color Palette:</strong>
+        <div class="flex items-center gap-2">
+          <strong>Color Palette:</strong>
+          @if (getFieldSourceLabel('color_palette'); as badge) {
+            <span
+              class="provenance-badge"
+              [attr.data-source]="getFieldSource('color_palette')"
+              >{{ badge }}</span
+            >
+          }
+        </div>
         <div class="flex flex-wrap gap-2 mt-1.5">
-          @for (color of data.guideline.colorPalette; track color) {
+          @for (color of displayColorPalette(); track color) {
             <button
               type="button"
               class="color-swatch"
@@ -106,13 +162,20 @@
       </div>
     }
 
-    @if (data.guideline.brandDonts?.length) {
+    @if (displayBrandDonts().length) {
       <div class="detail-section">
         <div class="flex items-center gap-1.5">
           <strong>Brand Don'ts &amp; Guardrails:</strong>
           <span class="text-xs text-neutral-400">
-            ({{ data.guideline.brandDonts?.length }})
+            ({{ displayBrandDonts().length }})
           </span>
+          @if (getFieldSourceLabel('brand_donts'); as badge) {
+            <span
+              class="provenance-badge"
+              [attr.data-source]="getFieldSource('brand_donts')"
+              >{{ badge }}</span
+            >
+          }
         </div>
         <div class="flex flex-wrap gap-1.5 mt-2">
           @for (rule of visibleBrandDonts(); track rule) {
@@ -124,7 +187,7 @@
             </span>
           }
         </div>
-        @if ((data.guideline.brandDonts?.length ?? 0) > maxCollapsedDonts) {
+        @if (displayBrandDonts().length > maxCollapsedDonts) {
           <button
             type="button"
             (click)="toggleBrandDontsExpansion()"
@@ -142,7 +205,16 @@
 
     @if (data.guideline.status === JobStatus.COMPLETED) {
       <div class="detail-section">
-        <strong class="block">Prompt Directives by Medium:</strong>
+        <div class="flex items-center gap-2">
+          <strong class="block">Prompt Directives by Medium:</strong>
+          @if (getActiveMediumFieldSourceLabel(); as badge) {
+            <span
+              class="provenance-badge"
+              [attr.data-source]="getActiveMediumFieldSource()"
+              >{{ badge }}</span
+            >
+          }
+        </div>
         @if (availableMediumTabs().length) {
           <div class="mt-2">
             <div class="medium-tabs-strip" role="tablist">
@@ -173,15 +245,24 @@
       </div>
     }
 
-    @if (data.guideline.visualStyleSummary) {
+    @if (displayVisualStyle()) {
       <div class="detail-section">
-        <strong class="block">Visual Style:</strong>
+        <div class="flex items-center gap-2">
+          <strong class="block">Visual Style:</strong>
+          @if (getFieldSourceLabel('visual_style_summary'); as badge) {
+            <span
+              class="provenance-badge"
+              [attr.data-source]="getFieldSource('visual_style_summary')"
+              >{{ badge }}</span
+            >
+          }
+        </div>
         <div
           class="markdown-box mt-1.5"
           [class.collapsed]="!isVisualStyleExpanded"
         >
           <markdown
-            [data]="data.guideline.visualStyleSummary"
+            [data]="displayVisualStyle()"
             class="markdown-content"
           ></markdown>
         </div>
@@ -195,15 +276,24 @@
       </div>
     }
 
-    @if (data.guideline.toneOfVoiceSummary) {
+    @if (displayToneOfVoice()) {
       <div class="detail-section">
-        <strong class="block">Tone of Voice:</strong>
+        <div class="flex items-center gap-2">
+          <strong class="block">Tone of Voice:</strong>
+          @if (getFieldSourceLabel('tone_of_voice_summary'); as badge) {
+            <span
+              class="provenance-badge"
+              [attr.data-source]="getFieldSource('tone_of_voice_summary')"
+              >{{ badge }}</span
+            >
+          }
+        </div>
         <div
           class="markdown-box mt-1.5"
           [class.collapsed]="!isToneOfVoiceExpanded"
         >
           <markdown
-            [data]="data.guideline.toneOfVoiceSummary"
+            [data]="displayToneOfVoice()"
             class="markdown-content"
           ></markdown>
         </div>
@@ -272,6 +362,19 @@
           <button mat-button type="button" (click)="startInlineEdit()">
             Edit
           </button>
+          @if (!data.guideline.parentGuidelineId) {
+            <button
+              mat-button
+              type="button"
+              (click)="onCreateSubGuideline()"
+            >
+              Create Sub-Guideline
+            </button>
+          } @else {
+            <button mat-button type="button" (click)="onDetach()">
+              Detach to Standalone
+            </button>
+          }
         }
         @if (
           !data.guideline.isDefault &&
@@ -328,6 +431,18 @@
           <mat-icon>edit_note</mat-icon>
           <span>Create Manually</span>
         </button>
+      </div>
+    }
+
+    @if (isSubGuideline() && parentGuidelineName()) {
+      <div class="parent-context-banner mb-3">
+        <mat-icon class="parent-banner-icon">account_tree</mat-icon>
+        <div class="text-xs text-neutral-300">
+          Inheriting live from
+          <strong class="text-neutral-100">{{ parentGuidelineName() }}</strong
+          >. Parent updates flow down automatically for inherited and extended
+          fields.
+        </div>
       </div>
     }
 
@@ -392,67 +507,118 @@
 
       <!-- Interactive Color Palette Editor -->
       <div class="palette-editor">
-        <div class="flex items-center justify-between mb-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
           <label class="text-xs font-medium text-neutral-300">
             Color Palette (optional)
           </label>
-          <span class="text-xs text-neutral-500">
-            {{ paletteColors().length }} / {{ maxPaletteColors }}
-          </span>
+          <div class="flex items-center gap-2">
+            @if (isSubGuideline()) {
+              <div class="inheritance-mode-group" role="group">
+                @for (opt of inheritanceModeOptions; track opt.value) {
+                  <button
+                    type="button"
+                    class="inheritance-mode-btn"
+                    [class.active]="
+                      getInheritanceMode('color_palette') === opt.value
+                    "
+                    (click)="setInheritanceMode('color_palette', opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                }
+              </div>
+            }
+            <span class="text-xs text-neutral-500">
+              {{ paletteColors().length }} / {{ maxPaletteColors }}
+            </span>
+          </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-          <input
-            type="color"
-            class="native-color-input"
-            aria-label="Pick brand color"
-            [value]="colorPickerValue()"
-            (input)="onColorPickerChange($any($event.target).value)"
-          />
-          <input
-            type="text"
-            class="hex-text-input"
-            placeholder="#1A73E8"
-            maxlength="7"
-            aria-label="Hex color code"
-            [value]="hexInput()"
-            (input)="onHexInputChange($any($event.target).value)"
-            (keydown.enter)="addColorFromInput($event)"
-          />
-          <button
-            type="button"
-            mat-stroked-button
-            (click)="addColorFromInput()"
-          >
-            <mat-icon>add</mat-icon>
-            Add Color
-          </button>
-        </div>
-
-        @if (hexError()) {
-          <p class="text-xs text-red-400 mt-1.5 mb-0">{{ hexError() }}</p>
-        }
-
-        @if (paletteColors().length) {
-          <div class="flex flex-wrap gap-1.5 mt-2.5">
-            @for (color of paletteColors(); track color) {
-              <span class="palette-chip">
+        @if (
+          isSubGuideline() &&
+          data.parentGuideline?.colorPalette?.length &&
+          getInheritanceMode('color_palette') !== 'override'
+        ) {
+          <div class="parent-field-hint mb-2">
+            <span class="text-[11px] text-neutral-400">
+              {{
+                getInheritanceMode('color_palette') === 'inherit'
+                  ? 'Inherited from ' + parentGuidelineName() + ':'
+                  : 'Parent colors (' + parentGuidelineName() + '):'
+              }}
+            </span>
+            <div class="flex flex-wrap gap-1 mt-1">
+              @for (
+                color of (data.parentGuideline?.colorPalette ?? []).slice(0, 8);
+                track color
+              ) {
                 <span
                   class="palette-chip-dot"
                   [style.backgroundColor]="color"
+                  [matTooltip]="color"
                 ></span>
-                <span class="font-mono text-xs">{{ color }}</span>
-                <button
-                  type="button"
-                  class="palette-chip-remove"
-                  [attr.aria-label]="'Remove ' + color"
-                  (click)="removeColor(color)"
-                >
-                  <mat-icon>close</mat-icon>
-                </button>
-              </span>
-            }
+              }
+            </div>
           </div>
+        }
+
+        @if (
+          !isSubGuideline() ||
+          getInheritanceMode('color_palette') !== 'inherit'
+        ) {
+          <div class="flex flex-wrap items-center gap-2">
+            <input
+              type="color"
+              class="native-color-input"
+              aria-label="Pick brand color"
+              [value]="colorPickerValue()"
+              (input)="onColorPickerChange($any($event.target).value)"
+            />
+            <input
+              type="text"
+              class="hex-text-input"
+              placeholder="#1A73E8"
+              maxlength="7"
+              aria-label="Hex color code"
+              [value]="hexInput()"
+              (input)="onHexInputChange($any($event.target).value)"
+              (keydown.enter)="addColorFromInput($event)"
+            />
+            <button
+              type="button"
+              mat-stroked-button
+              (click)="addColorFromInput()"
+            >
+              <mat-icon>add</mat-icon>
+              Add Color
+            </button>
+          </div>
+
+          @if (hexError()) {
+            <p class="text-xs text-red-400 mt-1.5 mb-0">{{ hexError() }}</p>
+          }
+
+          @if (paletteColors().length) {
+            <div class="flex flex-wrap gap-1.5 mt-2.5">
+              @for (color of paletteColors(); track color) {
+                <span class="palette-chip">
+                  <span
+                    class="palette-chip-dot"
+                    [style.backgroundColor]="color"
+                  ></span>
+                  <span class="font-mono text-xs">{{ color }}</span>
+                  <button
+                    type="button"
+                    class="palette-chip-remove"
+                    [attr.aria-label]="'Remove ' + color"
+                    (click)="removeColor(color)"
+                  >
+                    <mat-icon>close</mat-icon>
+                  </button>
+                </span>
+              }
+            </div>
+          }
         }
       </div>
 
@@ -466,6 +632,17 @@
             {{ brandDonts().length }} / {{ maxBrandDonts }}
           </span>
         </div>
+
+        @if (isSubGuideline()) {
+          <p class="text-[11px] text-neutral-400 mt-0 mb-2">
+            Always inherits
+            {{ data.parentGuideline?.brandDonts?.length ?? 0 }} parent
+            guardrail(s) from
+            <strong class="text-neutral-300">{{ parentGuidelineName() }}</strong
+            >. Add extra sub-guideline guardrails below (detach to standalone to
+            remove parent guardrails).
+          </p>
+        }
 
         <div class="flex flex-wrap items-center gap-2">
           <input
@@ -535,88 +712,162 @@
 
         @if (showMediumDirectives()) {
           <div class="medium-accordion-body flex flex-col gap-3 pt-3">
-            <mat-form-field appearance="outline">
-              <mat-label>Image Prompt Guidance</mat-label>
-              <textarea
-                matInput
-                formControlName="imageGuidance"
-                rows="3"
-                [attr.maxlength]="maxMediumGuidanceLength"
-                placeholder="Concise (~120–250 words) still-image directives: lighting, framing, textures, photography style..."
-              ></textarea>
-              <mat-hint align="end">
-                {{ (manualForm.get('imageGuidance')?.value || '').length }} /
-                {{ maxMediumGuidanceLength }}
-              </mat-hint>
-            </mat-form-field>
-
-            <mat-form-field appearance="outline">
-              <mat-label>Video Prompt Guidance</mat-label>
-              <textarea
-                matInput
-                formControlName="videoGuidance"
-                rows="3"
-                [attr.maxlength]="maxMediumGuidanceLength"
-                placeholder="Concise (~120–250 words) video directives: camera motion, pacing, lighting transitions, cinematic mood..."
-              ></textarea>
-              <mat-hint align="end">
-                {{ (manualForm.get('videoGuidance')?.value || '').length }} /
-                {{ maxMediumGuidanceLength }}
-              </mat-hint>
-            </mat-form-field>
-
-            <mat-form-field appearance="outline">
-              <mat-label>Audio Prompt Guidance</mat-label>
-              <textarea
-                matInput
-                formControlName="audioGuidance"
-                rows="2"
-                [attr.maxlength]="maxMediumGuidanceLength"
-                placeholder="Concise sonic identity rules: musical mood, tempo, instrumentation, narrator persona..."
-              ></textarea>
-              <mat-hint align="end">
-                {{ (manualForm.get('audioGuidance')?.value || '').length }} /
-                {{ maxMediumGuidanceLength }}
-              </mat-hint>
-            </mat-form-field>
-
-            <mat-form-field appearance="outline">
-              <mat-label>Copywriting Prompt Guidance</mat-label>
-              <textarea
-                matInput
-                formControlName="copyGuidance"
-                rows="2"
-                [attr.maxlength]="maxMediumGuidanceLength"
-                placeholder="Concise copywriting rules: brand vocabulary, phrasing, mandatory disclaimers..."
-              ></textarea>
-              <mat-hint align="end">
-                {{ (manualForm.get('copyGuidance')?.value || '').length }} /
-                {{ maxMediumGuidanceLength }}
-              </mat-hint>
-            </mat-form-field>
+            @for (cfg of mediumFieldConfigs; track cfg.field) {
+              <div class="flex flex-col gap-1.5">
+                @if (isSubGuideline()) {
+                  <div
+                    class="flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span class="text-xs font-medium text-neutral-300">{{
+                      cfg.label
+                    }}</span>
+                    <div class="inheritance-mode-group" role="group">
+                      @for (opt of inheritanceModeOptions; track opt.value) {
+                        <button
+                          type="button"
+                          class="inheritance-mode-btn"
+                          [class.active]="
+                            getInheritanceMode(cfg.field) === opt.value
+                          "
+                          (click)="setInheritanceMode(cfg.field, opt.value)"
+                        >
+                          {{ opt.label }}
+                        </button>
+                      }
+                    </div>
+                  </div>
+                  @if (
+                    getInheritanceMode(cfg.field) !== 'override' &&
+                    getParentFieldPreview(cfg.field)
+                  ) {
+                    <p class="parent-field-hint m-0">
+                      Parent ({{ parentGuidelineName() }}):
+                      {{ getParentFieldPreview(cfg.field) }}
+                    </p>
+                  }
+                }
+                @if (
+                  !isSubGuideline() ||
+                  getInheritanceMode(cfg.field) !== 'inherit'
+                ) {
+                  <mat-form-field appearance="outline">
+                    <mat-label>{{ cfg.label }}</mat-label>
+                    <textarea
+                      matInput
+                      [formControlName]="cfg.controlName"
+                      [rows]="cfg.rows"
+                      [attr.maxlength]="maxMediumGuidanceLength"
+                      [placeholder]="cfg.placeholder"
+                    ></textarea>
+                    <mat-hint align="end">
+                      {{ (manualForm.get(cfg.controlName)?.value || '').length }}
+                      / {{ maxMediumGuidanceLength }}
+                    </mat-hint>
+                  </mat-form-field>
+                }
+              </div>
+            }
           </div>
         }
       </div>
 
-      <mat-form-field appearance="outline">
-        <mat-label>Visual Style Summary</mat-label>
-        <textarea
-          matInput
-          formControlName="visualStyleSummary"
-          rows="4"
-          placeholder="Describe visual identity: photography style, lighting, composition, typography, color usage..."
-        ></textarea>
-      </mat-form-field>
+      <div class="flex flex-col gap-1.5">
+        @if (isSubGuideline()) {
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-medium text-neutral-300"
+              >Visual Style Summary</span
+            >
+            <div class="inheritance-mode-group" role="group">
+              @for (opt of inheritanceModeOptions; track opt.value) {
+                <button
+                  type="button"
+                  class="inheritance-mode-btn"
+                  [class.active]="
+                    getInheritanceMode('visual_style_summary') === opt.value
+                  "
+                  (click)="
+                    setInheritanceMode('visual_style_summary', opt.value)
+                  "
+                >
+                  {{ opt.label }}
+                </button>
+              }
+            </div>
+          </div>
+          @if (
+            getInheritanceMode('visual_style_summary') !== 'override' &&
+            getParentFieldPreview('visual_style_summary')
+          ) {
+            <p class="parent-field-hint m-0">
+              Parent ({{ parentGuidelineName() }}):
+              {{ getParentFieldPreview('visual_style_summary') }}
+            </p>
+          }
+        }
+        @if (
+          !isSubGuideline() ||
+          getInheritanceMode('visual_style_summary') !== 'inherit'
+        ) {
+          <mat-form-field appearance="outline">
+            <mat-label>Visual Style Summary</mat-label>
+            <textarea
+              matInput
+              formControlName="visualStyleSummary"
+              rows="4"
+              placeholder="Describe visual identity: photography style, lighting, composition, typography, color usage..."
+            ></textarea>
+          </mat-form-field>
+        }
+      </div>
 
-      <mat-form-field appearance="outline">
-        <mat-label>Tone of Voice Summary</mat-label>
-        <textarea
-          matInput
-          formControlName="toneOfVoiceSummary"
-          rows="3"
-          placeholder="Describe brand voice, personality, mood, and messaging style..."
-        ></textarea>
-      </mat-form-field>
+      <div class="flex flex-col gap-1.5">
+        @if (isSubGuideline()) {
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-medium text-neutral-300"
+              >Tone of Voice Summary</span
+            >
+            <div class="inheritance-mode-group" role="group">
+              @for (opt of inheritanceModeOptions; track opt.value) {
+                <button
+                  type="button"
+                  class="inheritance-mode-btn"
+                  [class.active]="
+                    getInheritanceMode('tone_of_voice_summary') === opt.value
+                  "
+                  (click)="
+                    setInheritanceMode('tone_of_voice_summary', opt.value)
+                  "
+                >
+                  {{ opt.label }}
+                </button>
+              }
+            </div>
+          </div>
+          @if (
+            getInheritanceMode('tone_of_voice_summary') !== 'override' &&
+            getParentFieldPreview('tone_of_voice_summary')
+          ) {
+            <p class="parent-field-hint m-0">
+              Parent ({{ parentGuidelineName() }}):
+              {{ getParentFieldPreview('tone_of_voice_summary') }}
+            </p>
+          }
+        }
+        @if (
+          !isSubGuideline() ||
+          getInheritanceMode('tone_of_voice_summary') !== 'inherit'
+        ) {
+          <mat-form-field appearance="outline">
+            <mat-label>Tone of Voice Summary</mat-label>
+            <textarea
+              matInput
+              formControlName="toneOfVoiceSummary"
+              rows="3"
+              placeholder="Describe brand voice, personality, mood, and messaging style..."
+            ></textarea>
+          </mat-form-field>
+        }
+      </div>
 
       @if (!hasManualContent) {
         <p class="text-xs text-amber-300 m-0">
@@ -675,6 +926,18 @@
           <mat-icon>edit_note</mat-icon>
           <span>Create Manually</span>
         </button>
+      </div>
+    }
+
+    @if (isSubGuideline() && parentGuidelineName()) {
+      <div class="parent-context-banner mb-3">
+        <mat-icon class="parent-banner-icon">account_tree</mat-icon>
+        <div class="text-xs text-neutral-300">
+          Creating a sub-guideline under
+          <strong class="text-neutral-100">{{ parentGuidelineName() }}</strong
+          >. Extracted rules from this addendum PDF will default to
+          <strong>Extend</strong> on top of the parent kit.
+        </div>
       </div>
     }
 

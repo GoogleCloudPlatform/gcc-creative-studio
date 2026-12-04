@@ -506,4 +506,110 @@ describe('BrandGuidelineDialogComponent', () => {
     expect(component.visibleBrandDonts().length).toBe(8);
     expect(component.hiddenBrandDontsCount()).toBe(0);
   });
+
+  it('renders sub-guideline provenance badges, toggles effective preview, and emits detach/createSubGuideline', async () => {
+    const parentKit: BrandGuidelineModel = {
+      ...sampleGuideline,
+      id: 7,
+      name: 'Core Brand',
+      colorPalette: ['#0058A3'],
+      brandDonts: ['neon colors'],
+      imageGuidance: 'Bright Scandinavian daylight.',
+    };
+    const subKit: BrandGuidelineModel = {
+      ...sampleGuideline,
+      id: 12,
+      name: 'Q4 Holiday',
+      parentGuidelineId: 7,
+      parentGuidelineName: 'Core Brand',
+      inheritanceModes: {color_palette: 'extend', image_guidance: 'override'},
+      colorPalette: ['#B91C1C'],
+      brandDonts: ['plastic glitter'],
+      imageGuidance: 'Warm candlelight studio.',
+      effective: {
+        colorPalette: ['#0058A3', '#B91C1C'],
+        visualStyleSummary: 'Bright natural lighting.',
+        toneOfVoiceSummary: 'Clear and confident.',
+        brandDonts: ['neon colors', 'plastic glitter'],
+        imageGuidance: 'Warm candlelight studio.',
+        fieldSources: {
+          color_palette: 'extended',
+          visual_style_summary: 'inherited',
+          tone_of_voice_summary: 'inherited',
+          brand_donts: 'extended',
+          image_guidance: 'overridden',
+        },
+      },
+    };
+
+    await setup({
+      workspaceId: 4,
+      guideline: subKit,
+      parentGuideline: parentKit,
+      canEdit: true,
+    });
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Core Brand');
+    expect(el.textContent).not.toContain('Sub-kit of');
+    expect(component.displayColorPalette()).toEqual(['#0058A3', '#B91C1C']);
+    expect(component.displayBrandDonts()).toEqual([
+      'neon colors',
+      'plastic glitter',
+    ]);
+    expect(component.getFieldSourceLabel('color_palette')).toBe('Extended');
+    expect(component.getFieldSourceLabel('image_guidance')).toBe('Overridden');
+    expect(component.getFieldSourceLabel('visual_style_summary')).toBe(
+      'Inherited',
+    );
+
+    // Toggle to Sub-Kit Own Rules
+    component.setPreviewEffective(false);
+    fixture.detectChanges();
+    expect(component.displayColorPalette()).toEqual(['#B91C1C']);
+    expect(component.displayBrandDonts()).toEqual(['plastic glitter']);
+
+    expect(buttonLabels()).toContain('Detach to Standalone');
+    component.onDetach();
+    expect(dialogRefSpy.close).toHaveBeenCalledWith({detach: true});
+
+    // Root kit shows Create Sub-Guideline action
+    TestBed.resetTestingModule();
+    await setup({workspaceId: 4, guideline: parentKit, canEdit: true});
+    expect(buttonLabels()).toContain('Create Sub-Guideline');
+    component.onCreateSubGuideline();
+    expect(dialogRefSpy.close).toHaveBeenCalledWith({createSubGuideline: true});
+  });
+
+  it('submits manual sub-guideline with parentGuidelineId and inheritanceModes without requiring local content', async () => {
+    const parentKit: BrandGuidelineModel = {
+      ...sampleGuideline,
+      id: 7,
+      name: 'Core Brand',
+    };
+    await setup({
+      workspaceId: 4,
+      guideline: null,
+      parentGuideline: parentKit,
+      canEdit: true,
+      initialMode: 'manual',
+    });
+
+    component.manualForm.patchValue({name: 'Holiday Sub-Kit'});
+    component.setInheritanceMode('color_palette', 'extend');
+    component.onHexInputChange('#B91C1C');
+    component.addColorFromInput();
+    expect(component.canSubmitManualOrEdit).toBeTrue();
+
+    component.onSaveManualOrEdit();
+    expect(dialogRefSpy.close).toHaveBeenCalledWith({
+      manualCreate: jasmine.objectContaining({
+        workspaceId: 4,
+        name: 'Holiday Sub-Kit',
+        parentGuidelineId: 7,
+        inheritanceModes: {color_palette: 'extend'},
+        colorPalette: ['#B91C1C'],
+      }),
+    });
+  });
 });

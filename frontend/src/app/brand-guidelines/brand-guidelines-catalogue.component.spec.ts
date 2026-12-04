@@ -137,6 +137,7 @@ describe('BrandGuidelinesCatalogueComponent', () => {
         'createManualBrandGuideline',
         'updateBrandGuideline',
         'setDefaultBrandGuideline',
+        'detachBrandGuideline',
         'deleteBrandGuideline',
       ],
       {
@@ -169,6 +170,9 @@ describe('BrandGuidelinesCatalogueComponent', () => {
     );
     brandServiceSpy.updateBrandGuideline.and.returnValue(
       of({...kits[0], name: 'Acme Core Updated'}),
+    );
+    brandServiceSpy.detachBrandGuideline.and.returnValue(
+      of({...kits[1], parentGuidelineId: null, parentGuidelineName: null}),
     );
     brandServiceSpy.deleteBrandGuideline.and.returnValue(of(void 0));
 
@@ -363,5 +367,58 @@ describe('BrandGuidelinesCatalogueComponent', () => {
       101,
       editPayload,
     );
+  });
+
+  it('shows sub-kit parent badge, opens Create Sub-Guideline, blocks parent delete with children, and detaches sub-kits', () => {
+    const parentKit: BrandGuidelineModel = {
+      ...kits[0],
+      childCount: 1,
+    };
+    const subKit: BrandGuidelineModel = {
+      ...kits[1],
+      parentGuidelineId: 101,
+      parentGuidelineName: 'Acme Core',
+      effective: {
+        colorPalette: ['#1A73E8', '#991B1B'],
+        brandDonts: ['neon'],
+        fieldSources: {color_palette: 'extended'},
+      },
+    };
+    catalogueSignal.set({10: [parentKit, subKit]});
+    workspaceStateService.setActiveWorkspaceId(adminTeamWs.id);
+    fixture.detectChanges();
+
+    const parentBadge = (fixture.nativeElement as HTMLElement).querySelector(
+      '.card-badges-row mat-icon',
+    );
+    expect(parentBadge).toBeTruthy();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('Acme Core');
+    expect(text).not.toContain('Sub-kit of');
+
+    // Delete parent with active children is blocked before opening confirmation
+    dialogSpy.open.calls.reset();
+    component.confirmDelete(parentKit);
+    expect(dialogSpy.open).not.toHaveBeenCalled();
+    expect(brandServiceSpy.deleteBrandGuideline).not.toHaveBeenCalled();
+
+    // Create sub-guideline opens dialog with parentGuideline pre-populated
+    dialogSpy.open.and.returnValue({
+      afterClosed: () => of(undefined),
+    } as MatDialogRef<unknown>);
+    component.openCreateSubGuidelineDialog(parentKit);
+    expect(dialogSpy.open).toHaveBeenCalled();
+    const openConfig = dialogSpy.open.calls.mostRecent().args[1] as {
+      data: {parentGuideline?: BrandGuidelineModel; initialMode?: string};
+    };
+    expect(openConfig.data.parentGuideline?.id).toBe(101);
+    expect(openConfig.data.initialMode).toBe('manual');
+
+    // Detach confirms and invokes service
+    dialogSpy.open.and.returnValue({
+      afterClosed: () => of(true),
+    } as MatDialogRef<unknown>);
+    component.confirmDetach(subKit);
+    expect(brandServiceSpy.detachBrandGuideline).toHaveBeenCalledWith(102, 101);
   });
 });

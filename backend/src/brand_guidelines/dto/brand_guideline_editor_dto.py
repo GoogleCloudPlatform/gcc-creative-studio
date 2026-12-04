@@ -24,6 +24,11 @@ from pydantic import (
     model_validator,
 )
 
+from src.brand_guidelines.inheritance import (
+    InheritanceMode,
+    normalize_inheritance_modes,
+)
+
 HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 MAX_BRAND_DONTS = 30
 MAX_BRAND_DONT_LENGTH = 120
@@ -170,6 +175,14 @@ class CreateManualBrandGuidelineDto(BaseModel):
         default=None,
         description="Whether to mark this guideline as the workspace default.",
     )
+    parent_guideline_id: PositiveInt | None = Field(
+        default=None,
+        description="Optional parent root brand guideline ID in the same shared workspace.",
+    )
+    inheritance_modes: dict[str, InheritanceMode] = Field(
+        default_factory=dict,
+        description="Optional per-field inheritance modes ('inherit' | 'extend' | 'override').",
+    )
 
     @field_validator("name")
     @classmethod
@@ -208,9 +221,20 @@ class CreateManualBrandGuidelineDto(BaseModel):
     def _validate_palette(cls, v: list[str]) -> list[str]:
         return _normalize_color_palette(v)
 
+    @field_validator("inheritance_modes", mode="before")
+    @classmethod
+    def _validate_inheritance_modes(
+        cls, v: dict[str, str] | None
+    ) -> dict[str, str]:
+        return normalize_inheritance_modes(v)
+
     @model_validator(mode="after")
     def _require_content(self) -> "CreateManualBrandGuidelineDto":
-        if not any(getattr(self, field) for field in CONTENT_FIELDS):
+        if self.inheritance_modes and self.parent_guideline_id is None:
+            raise ValueError("inheritance_modes requires parent_guideline_id.")
+        if self.parent_guideline_id is None and not any(
+            getattr(self, field) for field in CONTENT_FIELDS
+        ):
             raise ValueError(
                 "Provide at least one style, voice, or per-medium guidance summary."
             )
@@ -285,6 +309,10 @@ class UpdateBrandGuidelineDto(BaseModel):
         max_length=MAX_MEDIUM_GUIDANCE_LENGTH,
         description="Updated copywriting guidance (null or blank to clear).",
     )
+    inheritance_modes: dict[str, InheritanceMode] | None = Field(
+        default=None,
+        description="Updated per-field inheritance modes for a sub-guideline.",
+    )
 
     @field_validator("name")
     @classmethod
@@ -331,11 +359,26 @@ class UpdateBrandGuidelineDto(BaseModel):
             return None
         return _normalize_color_palette(v)
 
+    @field_validator("inheritance_modes", mode="before")
+    @classmethod
+    def _validate_inheritance_modes(
+        cls, v: dict[str, str] | None
+    ) -> dict[str, str] | None:
+        if v is None:
+            return None
+        return normalize_inheritance_modes(v)
+
     @model_validator(mode="after")
     def _validate_patch_fields(self) -> "UpdateBrandGuidelineDto":
         if not self.model_fields_set:
             raise ValueError("At least one field must be provided to update.")
-        for non_nullable in ("name", "tags", "color_palette", "brand_donts"):
+        for non_nullable in (
+            "name",
+            "tags",
+            "color_palette",
+            "brand_donts",
+            "inheritance_modes",
+        ):
             if (
                 non_nullable in self.model_fields_set
                 and getattr(self, non_nullable) is None

@@ -17,6 +17,7 @@ import datetime
 from pydantic import Field
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -25,7 +26,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.common.base_repository import BaseDocument
@@ -51,6 +52,14 @@ class BrandGuideline(Base):
             postgresql_where=text(
                 "is_default IS TRUE AND workspace_id IS NOT NULL"
             ),
+        ),
+        Index(
+            "ix_brand_guidelines_parent_guideline_id",
+            "parent_guideline_id",
+        ),
+        CheckConstraint(
+            "parent_guideline_id IS NULL OR parent_guideline_id <> id",
+            name="ck_brand_guidelines_no_self_parent",
         ),
     )
 
@@ -85,6 +94,21 @@ class BrandGuideline(Base):
     workspace_id: Mapped[int | None] = mapped_column(
         ForeignKey("workspaces.id"),
         nullable=True,
+    )
+    parent_guideline_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "brand_guidelines.id",
+            name="fk_brand_guidelines_parent_guideline_id",
+            ondelete="RESTRICT",
+        ),
+        nullable=True,
+    )
+    inheritance_modes: Mapped[dict[str, str]] = mapped_column(
+        JSONB,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+        nullable=False,
     )
 
     source_pdf_gcs_uris: Mapped[list[str]] = mapped_column(
@@ -150,6 +174,14 @@ class BrandGuidelineModel(BaseDocument):
     workspace_id: int | None = Field(
         default=None,
         description="If set, this guideline is linked to a single workspace. If null, it's global.",
+    )
+    parent_guideline_id: int | None = Field(
+        default=None,
+        description="Optional parent root brand guideline ID for live sub-guideline inheritance.",
+    )
+    inheritance_modes: dict[str, str] = Field(
+        default_factory=dict,
+        description="Per-field inheritance modes ('inherit' | 'extend' | 'override') for sub-guidelines.",
     )
 
     # --- Source File (The user's input) ---
