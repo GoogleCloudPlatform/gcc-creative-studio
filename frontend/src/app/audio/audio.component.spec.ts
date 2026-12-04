@@ -50,6 +50,8 @@ import {
 } from '../services/audio-state.service';
 import {GalleryService} from '../gallery/gallery.service';
 import {SourceAssetService} from '../common/services/source-asset.service';
+import {NotificationService} from '../common/services/notification.service';
+import {useTestBedAppInjector} from '../testing/app-injector.testing';
 import {GenerationModelEnum} from '../services/audio/audio.service';
 
 describe('AudioComponent', () => {
@@ -153,13 +155,37 @@ describe('AudioComponent', () => {
             'openFromComponent',
           ]),
         },
+        {
+          provide: NotificationService,
+          useValue: jasmine.createSpyObj('NotificationService', ['show']),
+        },
       ],
       schemas: [CUSTOM_ELEMENTS_SCHEMA],
     }).compileComponents();
 
+    useTestBedAppInjector();
+
     fixture = TestBed.createComponent(AudioComponent);
     component = fixture.componentInstance;
     fixture.detectChanges();
+  });
+
+  const teardownFixture = (target?: ComponentFixture<AudioComponent>): void => {
+    if (!target) {
+      return;
+    }
+    const videos = target.nativeElement?.querySelectorAll?.('video') ?? [];
+    videos.forEach((video: HTMLVideoElement) => {
+      video.pause();
+      video.removeAttribute('src');
+      video.querySelectorAll('source').forEach(source => source.remove());
+      video.load();
+    });
+    target.destroy();
+  };
+
+  afterEach(() => {
+    teardownFixture(fixture);
   });
 
   const getFlowBox = (): FlowPromptBoxComponent =>
@@ -731,8 +757,9 @@ describe('AudioComponent', () => {
     );
     const replaceSpy = spyOn(history, 'replaceState').and.callThrough();
 
+    let freshFixture: ComponentFixture<AudioComponent> | undefined;
     try {
-      const freshFixture = TestBed.createComponent(AudioComponent);
+      freshFixture = TestBed.createComponent(AudioComponent);
       freshFixture.detectChanges();
       const freshComponent = freshFixture.componentInstance;
       expect(freshComponent.referenceAudio?.id).toBe(901);
@@ -749,6 +776,7 @@ describe('AudioComponent', () => {
         }),
       );
     } finally {
+      teardownFixture(freshFixture);
       history.replaceState(originalState, '');
     }
   });
