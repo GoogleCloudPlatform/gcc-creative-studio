@@ -857,19 +857,21 @@ describe('StepExecutionDetailsComponent', () => {
       fixture.detectChanges();
     };
 
-    it('exposes a stable accessible name and pressed state on the toggle', async () => {
+    it('names the toggle by its visible view label without aria overrides', async () => {
       await render({prompt: '**in**'}, {});
       const toggleId = 'step-text-view-toggle-s1-input-prompt';
 
       const toggle = query(`#${toggleId}`);
-      expect(toggle?.getAttribute('aria-label')).toBe('Raw text view');
-      expect(toggle?.getAttribute('aria-pressed')).toBe('false');
+      expect(toggle?.querySelector('span')?.textContent?.trim()).toBe(
+        'Text view',
+      );
 
       await click(toggleId);
 
       const toggledButton = query(`#${toggleId}`);
-      expect(toggledButton?.getAttribute('aria-label')).toBe('Raw text view');
-      expect(toggledButton?.getAttribute('aria-pressed')).toBe('true');
+      expect(toggledButton?.querySelector('span')?.textContent?.trim()).toBe(
+        'Markdown view',
+      );
     });
 
     it('appends the id suffix to the toggle and copy button ids', async () => {

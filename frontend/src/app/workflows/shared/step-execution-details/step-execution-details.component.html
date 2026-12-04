@@ -436,8 +436,6 @@
         type="button"
         class="text-view-toggle"
         [id]="'step-text-view-toggle-' + stepId + '-' + direction + '-' + key + idSuffix"
-        aria-label="Raw text view"
-        [attr.aria-pressed]="!!textViewMap()[direction + ':' + key]"
         (click)="$event.stopPropagation(); toggleView(direction + ':' + key)"
         (mousedown)="$event.stopPropagation()"
         (pointerdown)="$event.stopPropagation()"
