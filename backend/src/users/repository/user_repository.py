@@ -35,13 +35,16 @@ class UserRepository(BaseRepository[User, UserModel]):
         email: str,
         include_deleted: bool = False,
     ) -> UserModel | None:
-        """Finds a single user by their email address."""
+        """Finds a single user by their email address (case-insensitive)."""
+        normalized_email = email.strip().lower()
         result = await self.db.execute(
             select(self.model)
-            .where(self.model.email == email)
+            .where(func.lower(self.model.email) == normalized_email)
+            .order_by(self.model.id.asc())
+            .limit(1)
             .execution_options(include_deleted=include_deleted),
         )
-        user = result.scalar_one_or_none()
+        user = result.scalars().first()
         if not user:
             return None
         return self.schema.model_validate(user)
