@@ -60,7 +60,10 @@ import {
   EnrichedSourceAsset,
   GenerationParameters,
 } from '../fun-templates/media-template.model';
-import {ImageStateService} from '../services/image-state.service';
+import {
+  clampResolutionForModel,
+  ImageStateService,
+} from '../services/image-state.service';
 import {SearchService} from '../services/search/search.service';
 import {WorkspaceStateService} from '../services/workspace/workspace-state.service';
 import {GalleryService} from '../gallery/gallery.service';
@@ -396,11 +399,6 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       this.searchRequest.lighting = state.lighting;
       this.searchRequest.addWatermark = state.watermark;
       this.searchRequest.googleSearch = state.googleSearch;
-      this.searchRequest.resolution = state.resolution as
-        | '1K'
-        | '2K'
-        | '4K'
-        | undefined;
       this.searchRequest.style = state.style;
       this.searchRequest.colorAndTone = state.colorAndTone;
       this.searchRequest.numberOfMedia = state.numberOfMedia;
@@ -416,6 +414,10 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       this.selectedGenerationModelObject =
         this.generationModels.find(m => m.value === state.model) ||
         this.generationModels[0];
+      this.searchRequest.resolution = clampResolutionForModel(
+        this.selectedGenerationModelObject.value,
+        state.resolution,
+      );
 
       this.selectedAspectRatio =
         this.aspectRatioOptions.find(r => r.value === state.aspectRatio)
@@ -507,6 +509,11 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
 
   private applyModelSettings(model: GenerationModelConfig) {
     const capabilities = model.capabilities;
+
+    this.searchRequest.resolution = clampResolutionForModel(
+      model.value,
+      this.searchRequest.resolution,
+    );
 
     // Enable/Disable aspect ratios based on capabilities and mode
     this.aspectRatioOptions.forEach(r => {
@@ -682,7 +689,13 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   onResolutionChanged(resolution: '1K' | '2K' | '4K') {
-    this.searchRequest.resolution = resolution;
+    const modelValue =
+      this.selectedGenerationModelObject?.value ||
+      this.searchRequest.generationModel;
+    this.searchRequest.resolution = clampResolutionForModel(
+      modelValue,
+      resolution,
+    );
     this.saveState();
   }
 

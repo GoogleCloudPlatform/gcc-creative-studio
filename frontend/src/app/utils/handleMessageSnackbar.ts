@@ -19,9 +19,85 @@ import {AppInjector} from '../app-injector';
 import {isSessionHandledError} from '../common/services/auth-token.utils';
 import {NotificationService} from '../common/services/notification.service';
 
+const VERTEX_MODEL_PATH_RE =
+  /(?:publishers\/google\/)?models\/([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)/;
+const VERTEX_RESOURCE_MODEL_RE =
+  /(?:locations\/[A-Za-z0-9-]+\/|publishers\/google\/)models\/([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)/;
+const VERTEX_LOCATION_PATH_RE = /locations\/([A-Za-z0-9-]+)/;
+const NON_MODEL_RESOURCE_MARKERS = [
+  'gs://',
+  'storage.googleapis.com',
+  'storage.objects.',
+  'texttospeech.googleapis.com',
+  'youtube.com',
+  'youtu.be',
+];
+
+function formatVertexPublisherError(message: string): string | null {
+  const lower = message.toLowerCase();
+  if (NON_MODEL_RESOURCE_MARKERS.some(marker => lower.includes(marker))) {
+    return null;
+  }
+
+  const vertexModelMatch = message.match(VERTEX_RESOURCE_MODEL_RE);
+  const modelMatch = vertexModelMatch || message.match(VERTEX_MODEL_PATH_RE);
+  const locationMatch = message.match(VERTEX_LOCATION_PATH_RE);
+  const hasVertexContext =
+    Boolean(vertexModelMatch) ||
+    lower.includes('publisher model') ||
+    lower.includes('publishers/google/models/') ||
+    lower.includes('aiplatform') ||
+    lower.includes('vertex');
+
+  if (!hasVertexContext) {
+    return null;
+  }
+
+  const isNotFound =
+    lower.includes('not_found') ||
+    lower.includes('was not found') ||
+    lower.includes('not found') ||
+    /\b404\b/.test(lower);
+  const isPermissionDenied =
+    lower.includes('permission_denied') ||
+    lower.includes('permission denied') ||
+    lower.includes('does not have access') ||
+    lower.includes('has not been enabled') ||
+    lower.includes('access denied') ||
+    /\b403\b/.test(lower);
+
+  if (!isNotFound && !isPermissionDenied) {
+    return null;
+  }
+
+  const subject = modelMatch
+    ? `Model '${modelMatch[1]}'`
+    : 'The selected model';
+  const locSuffix = locationMatch ? ` (${locationMatch[1]})` : '';
+
+  if (isNotFound) {
+    return (
+      `${subject} is unavailable in this project or region${locSuffix}. ` +
+      'Ask an admin to enable access to this model in Vertex AI Model Garden ' +
+      'or verify the deployment region, or choose another model.'
+    );
+  }
+
+  return (
+    `Access to ${subject} was denied${locSuffix}. Ask an admin to enable ` +
+    'Vertex AI access and required IAM permissions for this model, or choose ' +
+    'another model.'
+  );
+}
+
 function cleanErrorMessage(message: string): string {
   if (!message || typeof message !== 'string') {
     return (message as any) || 'Something went wrong';
+  }
+
+  const vertexFriendly = formatVertexPublisherError(message);
+  if (vertexFriendly) {
+    return vertexFriendly;
   }
 
   let cleanMsg = message;

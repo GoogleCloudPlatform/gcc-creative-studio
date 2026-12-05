@@ -188,11 +188,11 @@ class MockGenAIClient:
 mock_client_instance = MockGenAIClient()
 
 
-def mock_get_client(cls):
+def mock_get_client(cls, *_args, **_kwargs):
     return mock_client_instance
 
 
-def mock_get_omni_client(cls):
+def mock_get_omni_client(cls, *_args, **_kwargs):
     return mock_client_instance
 
 
@@ -319,6 +319,7 @@ def setup_e2e_mocks():
     GenAIModelSetup._client = None
     GenAIModelSetup._omni_client = None
     GenAIModelSetup._global_client = None
+    GenAIModelSetup._regional_clients.clear()
 
 
 # --- 4. Authenticated Clients Fixtures ---

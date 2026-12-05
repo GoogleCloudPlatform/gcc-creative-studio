@@ -64,7 +64,7 @@ def fixture_service():
         patch("src.workflows_executor.workflows_executor_service.RestClient"),
         patch(
             "src.workflows_executor.workflows_executor_service."
-            "GenAIModelSetup.init"
+            "GenAIModelSetup.get_global_client"
         ),
     ):
         yield WorkflowsExecutorService()

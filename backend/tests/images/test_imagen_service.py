@@ -823,7 +823,7 @@ class TestImagenServiceMethods:
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync(
     mock_genai_init,
     mock_worker_db_class,
@@ -905,7 +905,7 @@ def test_process_image_in_background_sync(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_gemini_model(
     mock_genai_init,
     mock_worker_db_class,
@@ -974,7 +974,7 @@ def test_process_image_in_background_sync_gemini_model(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_with_upscale(
     mock_genai_init,
     mock_worker_db_class,
@@ -1050,7 +1050,7 @@ def test_process_image_in_background_sync_with_upscale(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_gemini_image_to_image(
     mock_genai_init,
     mock_worker_db_class,
@@ -1311,7 +1311,7 @@ def test_gemini_generate_image_prefers_last_non_thought_image(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_regional_client")
 def test_process_vto_in_background_sync(
     mock_genai_init,
     mock_worker_db_class,
@@ -1645,7 +1645,7 @@ def test_process_upload_upscale_in_background_sync_new_file(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_regional_client")
 def test_process_vto_in_background_sync_media_item(
     mock_genai_init,
     mock_worker_db_class,
@@ -1742,7 +1742,7 @@ def test_process_vto_in_background_sync_media_item(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_edit_image(
     mock_genai_init,
     mock_worker_db_class,
@@ -1950,7 +1950,7 @@ def test_vto_dto_validation_failures():
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_video_ref_source_asset(
     mock_genai_init,
     mock_worker_db_class,
@@ -2066,7 +2066,7 @@ def test_create_imagen_dto_flash_lite_accepts_video_references():
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_flash_lite_forwards_video_reference(
     mock_genai_init,
     mock_worker_db_class,
@@ -2151,7 +2151,7 @@ def test_process_image_in_background_flash_lite_forwards_video_reference(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_video_ref_media_item(
     mock_genai_init,
     mock_worker_db_class,
@@ -2229,7 +2229,7 @@ def test_process_image_in_background_sync_video_ref_media_item(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_video_ref_youtube_url(
     mock_genai_init,
     mock_worker_db_class,
@@ -2332,7 +2332,7 @@ def test_create_imagen_dto_youtube_url_validator():
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_video_ref_media_item_out_of_bounds(
     mock_genai_init,
     mock_worker_db_class,
@@ -2393,7 +2393,7 @@ def test_process_image_in_background_sync_video_ref_media_item_out_of_bounds(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_no_images_generated(
     mock_genai_init,
     mock_worker_db_class,
@@ -2448,7 +2448,7 @@ def test_process_image_in_background_sync_no_images_generated(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_regional_client")
 def test_process_image_in_background_sync_imagen_text_to_image(
     mock_genai_init,
     mock_worker_db_class,
@@ -2496,7 +2496,7 @@ def test_process_image_in_background_sync_imagen_text_to_image(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_regional_client")
 def test_process_image_in_background_sync_imagen_edit_image(
     mock_genai_init,
     mock_worker_db_class,
@@ -2560,7 +2560,7 @@ def test_process_image_in_background_sync_imagen_edit_image(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_with_metadata_generation(
     mock_genai_init,
     mock_worker_db_class,
@@ -2633,7 +2633,7 @@ def test_process_image_in_background_with_metadata_generation(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_video_ref_source_asset_youtube_resolved(
     mock_genai_init,
     mock_worker_db_class,
@@ -2741,7 +2741,7 @@ def test_process_image_in_background_sync_video_ref_source_asset_youtube_resolve
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_video_ref_media_item_youtube_resolved(
     mock_genai_init,
     mock_worker_db_class,
@@ -2851,7 +2851,7 @@ def test_process_image_in_background_sync_video_ref_media_item_youtube_resolved(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.images.imagen_service.WorkerDatabase")
 @patch("src.multimodal.gemini_service.GeminiModelSetup.init")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_applies_brand_guidelines_without_enhance_prompt(
     mock_genai_init,
     mock_gemini_model_init,
@@ -3464,7 +3464,13 @@ class TestImagenWorkersRejectUnauthorizedReferences:
             patch.multiple(
                 "src.images.imagen_service",
                 WorkerDatabase=self._mock_db(),
-                GenAIModelSetup=MagicMock(init=MagicMock(return_value=client)),
+                GenAIModelSetup=MagicMock(
+                    get_global_client=MagicMock(return_value=client),
+                    get_regional_client=MagicMock(return_value=client),
+                    resolve_regional_location=MagicMock(
+                        return_value="us-central1"
+                    ),
+                ),
                 MediaRepository=MagicMock(return_value=media_repo),
                 SourceAssetRepository=MagicMock(return_value=AsyncMock()),
                 GcsService=MagicMock(return_value=gcs),
@@ -3669,7 +3675,13 @@ class TestImagenWorkersRejectUnauthorizedReferences:
             patch.multiple(
                 "src.images.imagen_service",
                 WorkerDatabase=self._mock_db(),
-                GenAIModelSetup=MagicMock(init=MagicMock(return_value=client)),
+                GenAIModelSetup=MagicMock(
+                    get_global_client=MagicMock(return_value=client),
+                    get_regional_client=MagicMock(return_value=client),
+                    resolve_regional_location=MagicMock(
+                        return_value="us-central1"
+                    ),
+                ),
                 MediaRepository=MagicMock(return_value=media_repo),
                 SourceAssetRepository=MagicMock(return_value=sa_repo),
                 GcsService=MagicMock(return_value=gcs),
@@ -3975,7 +3987,13 @@ class TestImagenWorkersRejectUnauthorizedReferences:
             patch.multiple(
                 "src.images.imagen_service",
                 WorkerDatabase=self._mock_db(),
-                GenAIModelSetup=MagicMock(init=MagicMock(return_value=client)),
+                GenAIModelSetup=MagicMock(
+                    get_global_client=MagicMock(return_value=client),
+                    get_regional_client=MagicMock(return_value=client),
+                    resolve_regional_location=MagicMock(
+                        return_value="us-central1"
+                    ),
+                ),
                 MediaRepository=MagicMock(return_value=media_repo),
                 SourceAssetRepository=MagicMock(return_value=sa_repo),
                 GcsService=MagicMock(),
@@ -4020,7 +4038,11 @@ class TestImagenWorkersRejectUnauthorizedReferences:
         with patch.multiple(
             "src.images.imagen_service",
             WorkerDatabase=self._mock_db(),
-            GenAIModelSetup=MagicMock(init=MagicMock(return_value=client_2)),
+            GenAIModelSetup=MagicMock(
+                get_global_client=MagicMock(return_value=client_2),
+                get_regional_client=MagicMock(return_value=client_2),
+                resolve_regional_location=MagicMock(return_value="us-central1"),
+            ),
             MediaRepository=MagicMock(return_value=media_repo_2),
             SourceAssetRepository=MagicMock(return_value=AsyncMock()),
             GcsService=MagicMock(),

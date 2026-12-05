@@ -258,6 +258,11 @@ describe('HomeComponent', () => {
   });
 
   it('should update searchRequest and save state when selecting a resolution', () => {
+    const nanoBananaPro = component.generationModels.find(
+      m => m.value === 'gemini-3-pro-image',
+    )!;
+    component.selectModel(nanoBananaPro);
+
     component.onResolutionChanged('2K');
     expect(component.searchRequest.resolution).toBe('2K');
     expect(mockImageStateService.updateState).toHaveBeenCalled();
@@ -265,6 +270,13 @@ describe('HomeComponent', () => {
     component.onResolutionChanged('4K');
     expect(component.searchRequest.resolution).toBe('4K');
     expect(mockImageStateService.updateState).toHaveBeenCalled();
+
+    const nanoBanana2Lite = component.generationModels.find(
+      m => m.value === 'gemini-3.1-flash-lite-image',
+    )!;
+    component.selectModel(nanoBanana2Lite);
+    component.onResolutionChanged('4K');
+    expect(component.searchRequest.resolution).toBe('1K');
   });
 
   describe('auto aspect ratio for Ingredients to Image mode', () => {
@@ -331,6 +343,21 @@ describe('HomeComponent', () => {
       expect(component.selectedGenerationModelObject?.value).toBe(
         firstVideoCapableModel.value,
       );
+    });
+
+    it('should clamp 2K/4K resolution to 1K when selecting Nano Banana 2 Lite', () => {
+      const nanoBananaPro = component.generationModels.find(
+        m => m.value === 'gemini-3-pro-image',
+      )!;
+      const nanoBanana2Lite = component.generationModels.find(
+        m => m.value === 'gemini-3.1-flash-lite-image',
+      )!;
+      component.selectModel(nanoBananaPro);
+      component.onResolutionChanged('4K');
+      expect(component.searchRequest.resolution).toBe('4K');
+
+      component.selectModel(nanoBanana2Lite);
+      expect(component.searchRequest.resolution).toBe('1K');
     });
   });
 
