@@ -14,8 +14,14 @@
  * limitations under the License.
  */
 
+import {Clipboard} from '@angular/cdk/clipboard';
 import {Component, Input, OnInit, computed, signal} from '@angular/core';
+import {MatSnackBar} from '@angular/material/snack-bar';
 import {Router} from '@angular/router';
+import {
+  handleErrorSnackbar,
+  handleSuccessSnackbar,
+} from '../../../utils/handleMessageSnackbar';
 import {
   DynamicStepRecord,
   LoopItemType,
@@ -69,6 +75,8 @@ const ASSET_KEY_PREFIX = 'asset:';
 })
 export class StepExecutionDetailsComponent implements OnInit {
   @Input() stepId = '';
+  /** Appended to element ids so they stay unique when several copies render the same step. */
+  @Input() idSuffix = '';
   @Input() mediaUrlMap: Map<string, string> = new Map();
   @Input() mode: string | null = null;
   @Input() attempts: number | null = null;
@@ -78,11 +86,22 @@ export class StepExecutionDetailsComponent implements OnInit {
   @Input() showInputs = true;
   /** Whether the Outputs block is rendered. */
   @Input() showOutputs = true;
+  /** Whether the "inputs"/"outputs" labels are rendered (sidebar hides them). */
+  @Input() showLabels = true;
 
   private readonly stepTypeState = signal<string>('');
   private readonly inputsState = signal<DynamicStepRecord>({});
   private readonly outputsState = signal<DynamicStepRecord>({});
   private readonly folderPathsState = signal<FolderPathMap>(new Map());
+  /** Text block ids (`input:<key>` / `output:<key>`) switched to raw Text view. */
+  private readonly textViewKeys = signal<ReadonlySet<string>>(new Set());
+  /** Text block id → `true` when the block is shown raw instead of as Markdown. */
+  readonly textViewMap = computed<Readonly<Record<string, boolean>>>(() =>
+    [...this.textViewKeys()].reduce<Record<string, boolean>>((map, key) => {
+      map[key] = true;
+      return map;
+    }, {}),
+  );
 
   @Input() set stepType(value: string | null) {
     this.stepTypeState.set(value ?? '');
@@ -178,7 +197,11 @@ export class StepExecutionDetailsComponent implements OnInit {
   NodeTypes = NodeTypes;
   readonly loopItemsKey = LOOP_ITEMS_KEY;
 
-  constructor(private router: Router) {}
+  constructor(
+    private router: Router,
+    private clipboard: Clipboard,
+    private snackBar: MatSnackBar,
+  ) {}
 
   ngOnInit(): void {}
 
@@ -550,5 +573,36 @@ export class StepExecutionDetailsComponent implements OnInit {
       return String(value);
     }
     return JSON.stringify(value, null, 2);
+  }
+
+  /** Wraps objects/arrays in a JSON code fence so Markdown view keeps them legible. */
+  formatMarkdownValue(value: unknown): string {
+    if (value !== null && typeof value === 'object') {
+      return '```json\n' + this.formatDisplayValue(value) + '\n```';
+    }
+    return this.formatDisplayValue(value);
+  }
+
+  /** Switches a single text block between Markdown view and Text view. */
+  toggleView(blockId: string): void {
+    this.textViewKeys.update(keys => {
+      const next = new Set(keys);
+      if (!next.delete(blockId)) next.add(blockId);
+      return next;
+    });
+  }
+
+  /** Copies the raw value exactly as Text view displays it. */
+  copyText(value: unknown): void {
+    const copied = this.clipboard.copy(this.formatDisplayValue(value));
+    if (copied) {
+      handleSuccessSnackbar(this.snackBar, 'Copied to clipboard!');
+      return;
+    }
+    handleErrorSnackbar(
+      this.snackBar,
+      new Error('Could not copy to clipboard.'),
+      'Copy step value',
+    );
   }
 }

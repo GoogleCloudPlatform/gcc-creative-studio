@@ -122,8 +122,10 @@
                   [inputs]="selectedInputs()"
                   [outputs]="selectedOutputs()"
                   [showOutputs]="false"
+                  [showLabels]="false"
                   [mediaUrlMap]="mediaUrlMap"
                   [folderPaths]="folderPaths"
+                  [idSuffix]="'-sidebar'"
                 ></app-step-execution-details>
               } @else {
                 <p class="history-empty">No inputs recorded.</p>
@@ -158,8 +160,10 @@
                   [inputs]="selectedInputs()"
                   [outputs]="selectedOutputs()"
                   [showInputs]="false"
+                  [showLabels]="false"
                   [mediaUrlMap]="mediaUrlMap"
                   [folderPaths]="folderPaths"
+                  [idSuffix]="'-sidebar'"
                 ></app-step-execution-details>
               } @else {
                 <p class="history-empty">No outputs recorded.</p>

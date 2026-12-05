@@ -16,6 +16,7 @@
 
 import {
   Component,
+  ElementRef,
   EventEmitter,
   Input,
   OnChanges,
@@ -24,8 +25,10 @@ import {
   Output,
   SimpleChanges,
   computed,
+  effect,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import {
   AbstractControl,
@@ -170,6 +173,40 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   private readonly loopEndingOutputVisibleState = signal<boolean>(false);
   /** Output definitions of {@link localConfig}, mirrored for reactivity. */
   private readonly configOutputs = signal<StepOutput[]>([]);
+  /** Whether the Results box is expanded past its height cap. */
+  readonly resultsExpanded = signal<boolean>(false);
+  /** Whether the collapsed Results content overflows its height cap. */
+  readonly resultsOverflowing = signal<boolean>(false);
+  /** Label of the Results expand/collapse button. */
+  readonly resultsToggleLabel = computed<string>(() =>
+    this.resultsExpanded() ? 'Show less' : 'Show more',
+  );
+  private readonly resultsClip =
+    viewChild<ElementRef<HTMLElement>>('resultsClip');
+  private resultsObserver: ResizeObserver | null = null;
+  /**
+   * Re-attaches the overflow observer whenever the Results clip is rendered,
+   * since the Results section is conditionally shown.
+   */
+  protected readonly resultsOverflowEffect = effect(
+    onCleanup => {
+      const clip = this.resultsClip()?.nativeElement ?? null;
+      if (!clip || typeof ResizeObserver === 'undefined') {
+        this.resultsOverflowing.set(false);
+        this.resultsExpanded.set(false);
+        return;
+      }
+      const observer = new ResizeObserver(() => this.measureResultsOverflow());
+      observer.observe(clip);
+      const content = clip.firstElementChild;
+      if (content) {
+        observer.observe(content);
+      }
+      this.resultsObserver = observer;
+      onCleanup(() => this.disconnectResultsObserver());
+    },
+    {allowSignalWrites: true},
+  );
 
   /** Execution entry for this step in the selected run (history-based). */
   @Input() set stepExecution(value: StepEntry | null) {
@@ -285,6 +322,29 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   private wiredInputs = new Set<string>();
   compatibleOutputs: {[key: string]: any[]} = {};
   newVariableName = '';
+
+  /** Toggles the Results height cap; the click never reaches the canvas. */
+  toggleResults(event: Event): void {
+    event.stopPropagation();
+    this.resultsExpanded.update(expanded => !expanded);
+    if (!this.resultsExpanded()) {
+      // Collapsing does not resize the observed content, so re-measure.
+      requestAnimationFrame(() => this.measureResultsOverflow());
+    }
+  }
+
+  /** Recomputes whether the collapsed Results clip hides overflowing content. */
+  private measureResultsOverflow(): void {
+    const clip = this.resultsClip()?.nativeElement;
+    if (clip && !this.resultsExpanded()) {
+      this.resultsOverflowing.set(clip.scrollHeight > clip.clientHeight + 1);
+    }
+  }
+
+  private disconnectResultsObserver(): void {
+    this.resultsObserver?.disconnect();
+    this.resultsObserver = null;
+  }
 
   toggleCollapse(event?: Event): void {
     if (event) {
@@ -537,6 +597,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.disconnectResultsObserver();
     if (this.settingsSubscription) {
       this.settingsSubscription.unsubscribe();
     }
