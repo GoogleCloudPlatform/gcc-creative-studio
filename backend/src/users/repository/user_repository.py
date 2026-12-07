@@ -40,7 +40,9 @@ class UserRepository(BaseRepository[User, UserModel]):
         result = await self.db.execute(
             select(self.model)
             .where(func.lower(self.model.email) == normalized_email)
-            .order_by(self.model.id.asc())
+            .order_by(
+                self.model.deleted_at.is_(None).desc(), self.model.id.asc()
+            )
             .limit(1)
             .execution_options(include_deleted=include_deleted),
         )

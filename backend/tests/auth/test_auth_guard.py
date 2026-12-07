@@ -199,6 +199,72 @@ class TestGetCurrentUser:
 
     @pytest.mark.anyio
     @patch("src.auth.auth_guard.auth.verify_id_token")
+    async def test_mixed_case_allowed_email_admits_lowercase_token_email(
+        self, mock_verify, mock_user_service, mock_request
+    ):
+        config_service.ALLOWED_EMAILS_STR = "Test@Example.COM"
+        mock_verify.return_value = {
+            "email": "test@example.com",
+            "name": "Test User",
+        }
+
+        user = await get_current_user(
+            request=mock_request,
+            token="valid_token",
+            user_service=mock_user_service,
+        )
+
+        assert user is not None
+
+    @pytest.mark.anyio
+    @patch("src.auth.auth_guard.auth.verify_id_token")
+    async def test_allowed_org_matches_hd_claim_case_insensitively(
+        self, mock_verify, mock_user_service, mock_request
+    ):
+        config_service.ALLOWED_ORGS_STR = "Example.com"
+        mock_verify.return_value = {
+            "email": "test@example.com",
+            "name": "Test User",
+            "hd": "EXAMPLE.COM",
+        }
+
+        user = await get_current_user(
+            request=mock_request,
+            token="valid_token",
+            user_service=mock_user_service,
+        )
+
+        assert user is not None
+
+    @pytest.mark.anyio
+    @patch("src.auth.auth_guard.auth.verify_id_token")
+    async def test_allowed_orgs_rejects_token_without_hd_claim(
+        self, mock_verify, mock_user_service, mock_request
+    ):
+        config_service.ALLOWED_ORGS_STR = "example.com"
+        mock_verify.return_value = {
+            "email": "test@example.com",
+            "name": "Test User",
+        }
+
+        with pytest.raises(HTTPException) as exc_info:
+            await get_current_user(
+                request=mock_request,
+                token="valid_token",
+                user_service=mock_user_service,
+            )
+
+        assert exc_info.value.status_code == 401
+
+    def test_allowlist_properties_are_lowercased_and_trimmed(self):
+        config_service.ALLOWED_EMAILS_STR = " Bob@X.com , ,alice@y.org"
+        config_service.ALLOWED_ORGS_STR = "Example.COM, other.org ,"
+
+        assert config_service.ALLOWED_EMAILS == {"bob@x.com", "alice@y.org"}
+        assert config_service.ALLOWED_ORGS == {"example.com", "other.org"}
+
+    @pytest.mark.anyio
+    @patch("src.auth.auth_guard.auth.verify_id_token")
     async def test_get_current_user_allowed_emails_fail(
         self, mock_verify, mock_user_service, mock_request, caplog
     ):

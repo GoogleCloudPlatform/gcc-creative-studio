@@ -16,7 +16,7 @@ import datetime
 from enum import Enum
 
 from pydantic import Field, field_validator
-from sqlalchemy import DateTime, String, func
+from sqlalchemy import DateTime, Index, String, func
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -64,6 +64,9 @@ class User(Base):
         nullable=True,
     )
     deleted_by: Mapped[int | None] = mapped_column(nullable=True)
+
+    # Serves case-insensitive email lookups done on every authenticated call.
+    __table_args__ = (Index("ix_users_email_lower", func.lower(email)),)
 
 
 class UserModel(BaseDocument):
