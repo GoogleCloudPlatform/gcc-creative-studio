@@ -233,6 +233,40 @@ class TestGetCurrentUser:
         ] == [logging.WARNING]
 
     @pytest.mark.anyio
+    @patch("src.auth.auth_guard.auth.verify_id_token")
+    async def test_get_current_user_allowed_emails_and_orgs_case_insensitive(
+        self, mock_verify, mock_user_service, mock_request, mock_user
+    ):
+        config_service.ENVIRONMENT = "local"
+        config_service.ALLOWED_EMAILS_STR = "Partner@External.ORG"
+        config_service.ALLOWED_ORGS_STR = "Allowed.COM"
+        mock_user_service.create_user_if_not_exists.return_value = mock_user
+
+        mock_verify.return_value = {
+            "email": "partner@external.org",
+            "name": "Partner User",
+            "hd": "external.org",
+        }
+        result_email = await get_current_user(
+            request=mock_request,
+            token="valid_token",
+            user_service=mock_user_service,
+        )
+        assert result_email == mock_user
+
+        mock_verify.return_value = {
+            "email": "Teammate@Allowed.com",
+            "name": "Teammate User",
+            "hd": "ALLOWED.com",
+        }
+        result_org = await get_current_user(
+            request=mock_request,
+            token="valid_token",
+            user_service=mock_user_service,
+        )
+        assert result_org == mock_user
+
+    @pytest.mark.anyio
     @patch("src.auth.auth_guard.id_token.verify_oauth2_token")
     @patch("src.auth.auth_guard.auth.verify_id_token")
     async def test_local_expired_firebase_falls_back_to_oidc_success(
