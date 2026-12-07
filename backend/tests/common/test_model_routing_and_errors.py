@@ -18,6 +18,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi import HTTPException
 from google.api_core import exceptions as gcp_exceptions
 from google.genai import errors as genai_errors
+from google.genai._gaos.errors.createinteraction import (
+    CreateInteractionClientError,
+    CreateInteractionClientErrorData,
+)
+from google.genai._gaos.types.interactions.error import (
+    Error as InteractionsError,
+)
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -38,6 +46,8 @@ from src.images.imagen_service import (
 from src.users.user_model import UserModel, UserRoleEnum
 from src.videos.dto.create_veo_dto import CreateVeoDto
 from src.videos.veo_service import _process_video_in_background
+from src.workflows.queue.failure_classifier import ErrorCategory, classify
+from src.workflows_executor.step_errors import job_failed_error
 
 
 def _sample_user() -> UserModel:
@@ -348,7 +358,7 @@ class TestVertexClientRouting:
         update_payload = mock_media_repo.update.call_args[0][1]
         assert update_payload["status"] == JobStatusEnum.FAILED
         assert update_payload["error_message"] == (
-            "Model 'veo-3.1-generate-001' is unavailable in this project or "
+            "Model 'veo-3.1-generate-001' is not available in this project or "
             "region (europe-west1). Ask an admin to enable access to this "
             "model in Vertex AI Model Garden or verify the deployment region, "
             "or choose another model."
@@ -371,7 +381,7 @@ class TestPublisherErrorUx:
             model_name="veo-3.1-generate-001",
             location="us-central1",
         ) == (
-            "Model 'gemini-3.1-flash-image' is unavailable in this project or "
+            "Model 'gemini-3.1-flash-image' is not available in this project or "
             "region (global). Ask an admin to enable access to this model in "
             "Vertex AI Model Garden or verify the deployment region, or "
             "choose another model."
@@ -397,7 +407,7 @@ class TestPublisherErrorUx:
             model_name="veo-3.1-generate-001",
             location="europe-west1",
         ) == (
-            "Model 'veo-3.1-generate-001' is unavailable in this project or "
+            "Model 'veo-3.1-generate-001' is not available in this project or "
             "region (europe-west1). Ask an admin to enable access to this "
             "model in Vertex AI Model Garden or verify the deployment region, "
             "or choose another model."
@@ -514,7 +524,7 @@ class TestPublisherErrorUx:
                 )
         assert exc_info.value.status_code == 502
         assert exc_info.value.detail == (
-            "Model 'gemini-3.1-flash-image' is unavailable in this project or "
+            "Model 'gemini-3.1-flash-image' is not available in this project or "
             "region (global). Ask an admin to enable access to this model in "
             "Vertex AI Model Garden or verify the deployment region, or "
             "choose another model."
@@ -562,8 +572,177 @@ class TestPublisherErrorUx:
         update_payload = mock_repo.update.call_args[0][1]
         assert update_payload["status"] == JobStatusEnum.FAILED
         assert update_payload["error_message"] == (
-            "Model 'lyria-3-clip-preview' is unavailable in this project or "
+            "Model 'lyria-3-clip-preview' is not available in this project or "
             "region (global). Ask an admin to enable access to this model in "
             "Vertex AI Model Garden or verify the deployment region, or "
             "choose another model."
+        )
+
+    def test_formatted_404_and_403_errors_do_not_trigger_transient_retries(
+        self,
+    ):
+        msg_404 = format_vertex_model_error(
+            RuntimeError(
+                "404 NOT_FOUND. Publisher Model "
+                "projects/secret-proj/locations/global/"
+                "publishers/google/models/gemini-3-pro-image was not found"
+            )
+        )
+        msg_403 = format_vertex_model_error(
+            RuntimeError(
+                "403 PERMISSION_DENIED: Access denied on "
+                "projects/secret-proj/locations/global/"
+                "publishers/google/models/gemini-3-pro-image"
+            )
+        )
+        assert msg_404 is not None
+        assert msg_403 is not None
+
+        for msg in (msg_404, msg_403):
+            classification = classify({"error_message": msg})
+            assert classification.category != ErrorCategory.TRANSIENT
+            assert job_failed_error(msg).status_code != 503
+
+    def test_format_vertex_model_error_handles_create_interaction_errors(
+        self,
+    ):
+        err_404 = CreateInteractionClientError(
+            data=CreateInteractionClientErrorData(
+                error=InteractionsError(
+                    code="not_found",
+                    message="Model resource was not found",
+                )
+            ),
+            raw_response=httpx.Response(
+                404,
+                text=(
+                    '{"error": {"code": "not_found", "message": '
+                    '"projects/secret-proj/locations/global/'
+                    'publishers/google/models/lyria-3-clip-preview"}}'
+                ),
+            ),
+        )
+        assert format_vertex_model_error(err_404) == (
+            "Model 'lyria-3-clip-preview' is not available in this project or "
+            "region (global). Ask an admin to enable access to this model in "
+            "Vertex AI Model Garden or verify the deployment region, or "
+            "choose another model."
+        )
+
+        err_403 = CreateInteractionClientError(
+            data=CreateInteractionClientErrorData(
+                error=InteractionsError(
+                    code="permission_denied",
+                    message="Caller lacks permission",
+                )
+            ),
+            raw_response=httpx.Response(
+                403,
+                text=(
+                    '{"error": {"code": "permission_denied", "message": '
+                    '"projects/secret-proj/locations/global/'
+                    'publishers/google/models/lyria-3-clip-preview"}}'
+                ),
+            ),
+        )
+        assert format_vertex_model_error(err_403) == (
+            "Access to Model 'lyria-3-clip-preview' was denied (global). "
+            "Ask an admin to enable Vertex AI access and required IAM "
+            "permissions for this model, or choose another model."
+        )
+
+        err_gcs_body = CreateInteractionClientError(
+            data=CreateInteractionClientErrorData(
+                error=InteractionsError(
+                    code="not_found",
+                    message="Object missing",
+                )
+            ),
+            raw_response=httpx.Response(
+                404,
+                text=(
+                    '{"error": {"message": "Cannot read '
+                    'gs://my-bucket/ref.mp3"}}'
+                ),
+            ),
+        )
+        assert (
+            format_vertex_model_error(
+                err_gcs_body,
+                model_name="lyria-3-clip-preview",
+                location="global",
+            )
+            is None
+        )
+
+        err_400 = CreateInteractionClientError(
+            data=CreateInteractionClientErrorData(
+                error=InteractionsError(
+                    code="invalid_argument",
+                    message="Parameter not found in request",
+                )
+            ),
+            raw_response=httpx.Response(400, text="{}"),
+        )
+        assert (
+            format_vertex_model_error(
+                err_400,
+                model_name="lyria-3-clip-preview",
+                location="global",
+            )
+            is None
+        )
+
+        err_bytes_body = RuntimeError("404 NOT_FOUND")
+        err_bytes_body.body = (  # type: ignore[attr-defined]
+            b'{"error": {"message": "projects/secret/locations/global/'
+            b'publishers/google/models/lyria-3-clip-preview"}}'
+        )
+        assert format_vertex_model_error(err_bytes_body) == (
+            "Model 'lyria-3-clip-preview' is not available in this project or "
+            "region (global). Ask an admin to enable access to this model in "
+            "Vertex AI Model Garden or verify the deployment region, or "
+            "choose another model."
+        )
+
+    def test_format_vertex_model_error_enforces_status_code_precedence(self):
+        err_400 = genai_errors.ClientError(
+            400,
+            {
+                "error": {
+                    "code": 400,
+                    "message": (
+                        "Invalid argument: parameter not found for "
+                        "projects/p/locations/global/publishers/google/"
+                        "models/gemini-3-pro-image"
+                    ),
+                }
+            },
+        )
+        assert (
+            format_vertex_model_error(
+                err_400,
+                model_name="gemini-3-pro-image",
+                location="global",
+            )
+            is None
+        )
+
+        err_403_with_not_found_text = genai_errors.ClientError(
+            403,
+            {
+                "error": {
+                    "code": 403,
+                    "message": (
+                        "Publisher model projects/p/locations/global/"
+                        "publishers/google/models/gemini-3-pro-image "
+                        "not found or caller lacks permission"
+                    ),
+                }
+            },
+        )
+        assert format_vertex_model_error(err_403_with_not_found_text) == (
+            "Access to Model 'gemini-3-pro-image' was denied (global). "
+            "Ask an admin to enable Vertex AI access and required IAM "
+            "permissions for this model, or choose another model."
         )

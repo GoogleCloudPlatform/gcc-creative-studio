@@ -47,7 +47,7 @@ describe('handleErrorSnackbar', () => {
 
     const displayed = notificationSpy.show.calls.mostRecent().args[0] as string;
     expect(displayed).toBe(
-      "Model 'gemini-3-pro-image' is unavailable in this project or region " +
+      "Model 'gemini-3-pro-image' is not available in this project or region " +
         '(europe-west1). Ask an admin to enable access to this model in ' +
         'Vertex AI Model Garden or verify the deployment region, or choose ' +
         'another model.',
@@ -67,7 +67,7 @@ describe('handleErrorSnackbar', () => {
 
     const displayed = notificationSpy.show.calls.mostRecent().args[0] as string;
     expect(displayed).toBe(
-      "Model 'gemini-3-pro-image' is unavailable in this project or region " +
+      "Model 'gemini-3-pro-image' is not available in this project or region " +
         '(global). Ask an admin to enable access to this model in Vertex AI ' +
         'Model Garden or verify the deployment region, or choose another model.',
     );
@@ -108,7 +108,7 @@ describe('handleErrorSnackbar', () => {
     );
 
     const alreadyFormatted =
-      "Model 'gemini-3-pro-image' is unavailable in this project or region " +
+      "Model 'gemini-3-pro-image' is not available in this project or region " +
       '(global). Ask an admin to enable access to this model in Vertex AI ' +
       'Model Garden or verify the deployment region, or choose another model.';
     handleErrorSnackbar(
@@ -118,6 +118,19 @@ describe('handleErrorSnackbar', () => {
     );
     expect(notificationSpy.show.calls.mostRecent().args[0]).toBe(
       alreadyFormatted,
+    );
+
+    const alreadyFormatted403 =
+      "Access to Model 'gemini-3-pro-image' was denied (global). Ask an " +
+      'admin to enable Vertex AI access and required IAM permissions for ' +
+      'this model, or choose another model.';
+    handleErrorSnackbar(
+      {} as MatSnackBar,
+      {message: alreadyFormatted403},
+      'Image generation',
+    );
+    expect(notificationSpy.show.calls.mostRecent().args[0]).toBe(
+      alreadyFormatted403,
     );
   });
 });

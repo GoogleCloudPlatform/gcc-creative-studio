@@ -55,14 +55,30 @@ _NON_MODEL_RESOURCE_MARKERS = (
 
 def _extract_error_code(error: Exception) -> int | None:
     """Extracts an HTTP or gRPC integer status code from an exception."""
-    code = getattr(error, "code", None)
-    if isinstance(code, int) and not isinstance(code, bool):
-        return code
+    for attr in ("code", "status_code"):
+        val = getattr(error, attr, None)
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
     if error.args and isinstance(error.args[0], dict):
         dict_code = error.args[0].get("code")
         if isinstance(dict_code, int) and not isinstance(dict_code, bool):
             return dict_code
     return None
+
+
+def _extract_error_text(error: Exception) -> str:
+    """Combines str(error) with any HTTP response body payload text."""
+    raw = str(error)
+    raw_body = getattr(error, "body", None)
+    if isinstance(raw_body, bytes):
+        body_text = raw_body.decode("utf-8", errors="replace")
+    elif isinstance(raw_body, str):
+        body_text = raw_body
+    else:
+        body_text = ""
+    if body_text.strip():
+        return f"{raw}\n{body_text}" if raw else body_text
+    return raw
 
 
 def _is_vertex_sdk_exception(error: Exception) -> bool:
@@ -86,12 +102,15 @@ def format_vertex_model_error(
     Returns ``None`` for non-matching errors (including GCS/input-asset and
     Cloud Text-to-Speech errors) so callers keep existing handling.
     """
-    raw = str(error)
+    code = _extract_error_code(error)
+    if code is not None and code not in (404, 5, 403, 7):
+        return None
+
+    raw = _extract_error_text(error)
     lower = raw.lower()
     if any(marker in lower for marker in _NON_MODEL_RESOURCE_MARKERS):
         return None
 
-    code = _extract_error_code(error)
     vertex_model_match = _VERTEX_RESOURCE_MODEL_RE.search(raw)
     model_match = vertex_model_match or _MODEL_PATH_RE.search(raw)
     loc_match = _LOCATION_PATH_RE.search(raw)
@@ -109,12 +128,13 @@ def format_vertex_model_error(
     if not has_vertex_context:
         return None
 
-    has_not_found = code in (404, 5) or any(
-        marker in lower for marker in _NOT_FOUND_MARKERS
-    )
-    has_permission = code in (403, 7) or any(
-        marker in lower for marker in _PERMISSION_MARKERS
-    )
+    if code in (404, 5):
+        has_not_found, has_permission = True, False
+    elif code in (403, 7):
+        has_not_found, has_permission = False, True
+    else:
+        has_not_found = any(marker in lower for marker in _NOT_FOUND_MARKERS)
+        has_permission = any(marker in lower for marker in _PERMISSION_MARKERS)
 
     if not has_not_found and not has_permission:
         return None
@@ -128,7 +148,8 @@ def format_vertex_model_error(
 
     if has_not_found:
         return (
-            f"{subject} is unavailable in this project or region{loc_suffix}. "
+            f"{subject} is not available in this project or "
+            f"region{loc_suffix}. "
             "Ask an admin to enable access to this model in Vertex AI Model "
             "Garden or verify the deployment region, or choose another model."
         )

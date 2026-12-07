@@ -77,7 +77,7 @@ function formatVertexPublisherError(message: string): string | null {
 
   if (isNotFound) {
     return (
-      `${subject} is unavailable in this project or region${locSuffix}. ` +
+      `${subject} is not available in this project or region${locSuffix}. ` +
       'Ask an admin to enable access to this model in Vertex AI Model Garden ' +
       'or verify the deployment region, or choose another model.'
     );
