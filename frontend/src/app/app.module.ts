@@ -89,7 +89,6 @@ import {MediaLightboxComponent} from './common/components/media-lightbox/media-l
 import {SourceAssetGalleryComponent} from './common/components/source-asset-gallery/source-asset-gallery.component';
 import {AssignTagsDialogComponent} from './common/components/assign-tags-dialog/assign-tags-dialog.component';
 import {SharedModule} from './common/shared.module';
-import {AddVoiceDialogComponent} from './components/add-voice-dialog/add-voice-dialog.component';
 import {FooterComponent} from './footer/footer.component';
 import {FunTemplatesComponent} from './fun-templates/fun-templates.component';
 import {MediaDetailComponent} from './gallery/media-detail/media-detail.component';
@@ -149,7 +148,6 @@ import {SafeUrlPipe} from './common/pipes/safe-url.pipe';
     WorkbenchComponent,
     ChatInterfaceComponent,
     AudioComponent,
-    AddVoiceDialogComponent,
     WorkflowListComponent,
     WorkflowEditorComponent,
     WorkflowWelcomeViewComponent,
