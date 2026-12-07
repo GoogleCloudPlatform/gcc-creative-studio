@@ -22,14 +22,24 @@ import {
   tick,
 } from '@angular/core/testing';
 import {MatDialog} from '@angular/material/dialog';
+import {MatSnackBar} from '@angular/material/snack-bar';
+import {MatTooltip, MatTooltipModule} from '@angular/material/tooltip';
+import {By} from '@angular/platform-browser';
 import {MatPaginatorModule} from '@angular/material/paginator';
 import {NoopAnimationsModule} from '@angular/platform-browser/animations';
 import {Router} from '@angular/router';
-import {BehaviorSubject, of} from 'rxjs';
+import {BehaviorSubject, of, Subject} from 'rxjs';
 import {AuthService} from '../../common/services/auth.service';
 import {WorkflowModel, WorkflowRunStatusEnum} from '../workflow.models';
 import {WorkflowService} from '../workflow.service';
-import {WorkflowListComponent} from './workflow-list.component';
+import {NotificationService} from '../../common/services/notification.service';
+import {useTestBedAppInjector} from '../../testing/app-injector.testing';
+import {WorkflowRunLauncherService} from '../shared/workflow-run-launcher.service';
+import {ExecutionResponse} from '../workflow.models';
+import {
+  BATCH_SUBMITTED_MESSAGE,
+  WorkflowListComponent,
+} from './workflow-list.component';
 
 describe('WorkflowListComponent', () => {
   let component: WorkflowListComponent;
@@ -38,6 +48,9 @@ describe('WorkflowListComponent', () => {
   let mockRouter: jasmine.SpyObj<Router>;
   let mockDialog: jasmine.SpyObj<MatDialog>;
   let mockAuthService: jasmine.SpyObj<AuthService>;
+  let mockRunLauncher: jasmine.SpyObj<WorkflowRunLauncherService>;
+  let mockSnackBar: jasmine.SpyObj<MatSnackBar>;
+  let mockNotification: jasmine.SpyObj<NotificationService>;
 
   let workflowsSubject: BehaviorSubject<WorkflowModel[]>;
   let isLoadingSubject: BehaviorSubject<boolean>;
@@ -91,18 +104,31 @@ describe('WorkflowListComponent', () => {
     mockRouter = jasmine.createSpyObj('Router', ['navigate']);
     mockDialog = jasmine.createSpyObj('MatDialog', ['open']);
     mockAuthService = jasmine.createSpyObj('AuthService', ['isAuthenticated']);
+    mockRunLauncher = jasmine.createSpyObj<WorkflowRunLauncherService>(
+      'WorkflowRunLauncherService',
+      ['openRun', 'openBatch'],
+    );
+    mockSnackBar = jasmine.createSpyObj<MatSnackBar>('MatSnackBar', ['open']);
+    mockNotification = jasmine.createSpyObj<NotificationService>(
+      'NotificationService',
+      ['show'],
+    );
 
     await TestBed.configureTestingModule({
       declarations: [WorkflowListComponent],
-      imports: [MatPaginatorModule, NoopAnimationsModule],
+      imports: [MatPaginatorModule, MatTooltipModule, NoopAnimationsModule],
       providers: [
         {provide: WorkflowService, useValue: mockWorkflowService},
         {provide: Router, useValue: mockRouter},
         {provide: MatDialog, useValue: mockDialog},
         {provide: AuthService, useValue: mockAuthService},
+        {provide: WorkflowRunLauncherService, useValue: mockRunLauncher},
+        {provide: MatSnackBar, useValue: mockSnackBar},
+        {provide: NotificationService, useValue: mockNotification},
       ],
       schemas: [CUSTOM_ELEMENTS_SCHEMA, NO_ERRORS_SCHEMA],
     }).compileComponents();
+    useTestBedAppInjector();
   });
 
   it('should create without ExpressionChangedAfterItHasBeenCheckedError when workflows are preloaded (closing a workflow)', () => {
@@ -116,6 +142,21 @@ describe('WorkflowListComponent', () => {
     expect(component).toBeTruthy();
     expect(component.dataSource.data.length).toBe(2);
     expect(component.dataSource.paginator).toBe(component.paginator);
+  });
+
+  it('shows the full description in a tooltip and none when it is empty', () => {
+    workflowsSubject.next([
+      sampleWorkflows[0],
+      {...sampleWorkflows[1], description: ''},
+    ]);
+    fixture = TestBed.createComponent(WorkflowListComponent);
+    fixture.detectChanges();
+    const tooltips = fixture.debugElement
+      .queryAll(By.css('.info-group p.description'))
+      .map(el => el.injector.get(MatTooltip));
+    expect(tooltips.length).toBe(2);
+    expect(tooltips[0].message).toBe(sampleWorkflows[0].description);
+    expect(tooltips[1].message).toBe('');
   });
 
   it('should navigate to create a new workflow', () => {
@@ -282,5 +323,103 @@ describe('WorkflowListComponent', () => {
 
     const oneHourAgo = new Date(Date.now() - 3600000).toISOString();
     expect(component.formatTimeAgo(oneHourAgo)).toBe('1 hour ago');
+  });
+
+  describe('run buttons', () => {
+    const workflow = sampleWorkflows[0];
+    let clickEvent: jasmine.SpyObj<MouseEvent>;
+
+    beforeEach(() => {
+      fixture = TestBed.createComponent(WorkflowListComponent);
+      component = fixture.componentInstance;
+      fixture.detectChanges();
+      clickEvent = jasmine.createSpyObj<MouseEvent>('MouseEvent', [
+        'stopPropagation',
+      ]);
+    });
+
+    it('renders Run and Batch run buttons on each card', () => {
+      const host: HTMLElement = fixture.nativeElement;
+      expect(host.querySelector('#workflow-run-btn-wf-1')).not.toBeNull();
+      expect(host.querySelector('#workflow-batch-run-btn-wf-2')).not.toBeNull();
+    });
+
+    it('clicking Run does not open the editor', () => {
+      mockRunLauncher.openRun.and.returnValue(of(null));
+      const runButton: HTMLElement = fixture.nativeElement.querySelector(
+        '#workflow-run-btn-wf-1',
+      );
+
+      runButton.click();
+
+      expect(mockRunLauncher.openRun).toHaveBeenCalledWith(
+        workflow,
+        jasmine.any(Function),
+      );
+      expect(mockRouter.navigate).not.toHaveBeenCalled();
+    });
+
+    it('clicking Batch run does not open the editor', () => {
+      mockRunLauncher.openBatch.and.returnValue(of(false));
+      const batchButton: HTMLElement = fixture.nativeElement.querySelector(
+        '#workflow-batch-run-btn-wf-1',
+      );
+
+      batchButton.click();
+
+      expect(mockRunLauncher.openBatch).toHaveBeenCalledWith(workflow);
+      expect(mockRouter.navigate).not.toHaveBeenCalled();
+    });
+
+    it('marks the row busy while the run request is in flight and stays on the list', () => {
+      const response$ = new Subject<ExecutionResponse | null>();
+      mockRunLauncher.openRun.and.callFake((_wf, onStart) => {
+        onStart?.();
+        return response$;
+      });
+
+      component.runWorkflow(workflow, clickEvent);
+
+      expect(clickEvent.stopPropagation).toHaveBeenCalled();
+      expect(component.runningWorkflowId()).toBe('wf-1');
+
+      component.runWorkflow(workflow, clickEvent);
+      expect(mockRunLauncher.openRun).toHaveBeenCalledTimes(1);
+
+      response$.next({run_id: 'run-1', execution_id: 'run-1'});
+      response$.complete();
+
+      expect(component.runningWorkflowId()).toBeNull();
+      expect(mockRouter.navigate).not.toHaveBeenCalled();
+    });
+
+    it('resets the busy row when the run dialog is cancelled', () => {
+      mockRunLauncher.openRun.and.returnValue(of(null));
+
+      component.runWorkflow(workflow, clickEvent);
+
+      expect(component.runningWorkflowId()).toBeNull();
+    });
+
+    it('shows a toast after a batch is submitted', () => {
+      mockRunLauncher.openBatch.and.returnValue(of(true));
+
+      component.batchRunWorkflow(workflow, clickEvent);
+
+      expect(clickEvent.stopPropagation).toHaveBeenCalled();
+      expect(mockNotification.show).toHaveBeenCalledTimes(1);
+      const [message, kind] = mockNotification.show.calls.mostRecent().args;
+      expect(message).toBe(BATCH_SUBMITTED_MESSAGE);
+      expect(kind).toBe('success');
+      expect(mockRouter.navigate).not.toHaveBeenCalled();
+    });
+
+    it('shows no toast when the batch dialog closes without submitting', () => {
+      mockRunLauncher.openBatch.and.returnValue(of(false));
+
+      component.batchRunWorkflow(workflow, clickEvent);
+
+      expect(mockNotification.show).not.toHaveBeenCalled();
+    });
   });
 });

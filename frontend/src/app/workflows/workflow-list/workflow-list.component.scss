@@ -111,6 +111,7 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+    width: calc(100% - 300px);
 
     h2 {
       font-size: 16px;
@@ -127,7 +128,6 @@
       color: #c4c7c5;
       margin: 0;
       font-weight: 400;
-      max-width: 600px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -135,7 +135,7 @@
 
     .meta-row {
       display: flex;
-      align-items: left;
+      align-items: start;
       gap: 12px;
       font-size: 11px;
       color: #8e918f;
@@ -161,7 +161,8 @@
 
   .actions-group {
     display: flex;
-    gap: 4px;
+    align-items: center;
+    gap: 8px;
 
     button {
       color: #c4c7c5;

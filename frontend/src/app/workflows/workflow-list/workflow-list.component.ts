@@ -21,8 +21,10 @@ import {
   OnDestroy,
   OnInit,
   ViewChild,
+  signal,
 } from '@angular/core';
 import {MatDialog} from '@angular/material/dialog';
+import {MatSnackBar} from '@angular/material/snack-bar';
 import {MatPaginator} from '@angular/material/paginator';
 import {MatSort} from '@angular/material/sort';
 import {MatTableDataSource} from '@angular/material/table';
@@ -39,6 +41,10 @@ import {ConfirmationDialogComponent} from '../../common/components/confirmation-
 import {WorkflowModel, WorkflowRunStatusEnum} from '../workflow.models';
 import {WorkflowService} from '../workflow.service';
 import {AuthService} from '../../common/services/auth.service';
+import {handleSuccessSnackbar} from '../../utils/handleMessageSnackbar';
+import {WorkflowRunLauncherService} from '../shared/workflow-run-launcher.service';
+
+export const BATCH_SUBMITTED_MESSAGE = 'Batch run submitted!';
 
 @Component({
   selector: 'app-workflow-list',
@@ -74,6 +80,8 @@ export class WorkflowListComponent implements OnInit, OnDestroy, AfterViewInit {
   public isLoading = false;
   public errorMessage: string | null = null;
   public obs$!: Observable<WorkflowModel[]>;
+  /** Id of the workflow whose run request is in flight; disables its buttons. */
+  readonly runningWorkflowId = signal<string | null>(null);
 
   constructor(
     private workflowService: WorkflowService,
@@ -81,6 +89,8 @@ export class WorkflowListComponent implements OnInit, OnDestroy, AfterViewInit {
     public dialog: MatDialog,
     public authService: AuthService,
     private cdr: ChangeDetectorRef,
+    private runLauncher: WorkflowRunLauncherService,
+    private snackBar: MatSnackBar,
   ) {}
 
   ngOnInit(): void {
@@ -152,6 +162,23 @@ export class WorkflowListComponent implements OnInit, OnDestroy, AfterViewInit {
           },
         });
       }
+    });
+  }
+
+  runWorkflow(workflow: WorkflowModel, event: MouseEvent): void {
+    event.stopPropagation();
+    if (this.runningWorkflowId()) return;
+    this.runLauncher
+      .openRun(workflow, () => this.runningWorkflowId.set(workflow.id))
+      .subscribe(() => this.runningWorkflowId.set(null));
+  }
+
+  batchRunWorkflow(workflow: WorkflowModel, event: MouseEvent): void {
+    event.stopPropagation();
+    if (this.runningWorkflowId()) return;
+    this.runLauncher.openBatch(workflow).subscribe(submitted => {
+      if (submitted)
+        handleSuccessSnackbar(this.snackBar, BATCH_SUBMITTED_MESSAGE);
     });
   }
 

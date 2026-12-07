@@ -33,20 +33,17 @@ import {
   handleErrorSnackbar,
   handleSuccessSnackbar,
 } from '../../utils/handleMessageSnackbar';
-import {RunWorkflowModalComponent} from '../workflow-editor/run-workflow-modal/run-workflow-modal.component';
 import {
   isNonTerminalRunStatus,
-  NodeTypes,
   QUEUE_REASON_LABELS,
   QueueReason,
   WorkflowModel,
   WorkflowRunStatus,
   WorkflowRunStatusEnum,
   WorkflowRunSummary,
-  WorkflowStep,
 } from '../workflow.models';
 import {WorkflowService} from '../workflow.service';
-import {BatchExecutionModalComponent} from './batch-execution-modal/batch-execution-modal.component';
+import {WorkflowRunLauncherService} from '../shared/workflow-run-launcher.service';
 import {ExecutionDetailsModalComponent} from './execution-details-modal/execution-details-modal.component';
 import {WorkflowExecutionPollingService} from './workflow-execution-polling.service';
 
@@ -127,6 +124,7 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
     private dialog: MatDialog,
     private snackBar: MatSnackBar,
     public authService: AuthService,
+    private runLauncher: WorkflowRunLauncherService,
   ) {
     this.canRunBatch.set(
       Boolean(
@@ -331,17 +329,7 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   }
 
   private openBatchDialog(workflow: WorkflowModel): void {
-    const dialogRef = this.dialog.open(BatchExecutionModalComponent, {
-      width: '900px',
-      maxWidth: '95vw',
-      maxHeight: '90vh',
-      data: {
-        workflow,
-      },
-      panelClass: 'batch-execution-modal',
-    });
-
-    dialogRef.afterClosed().subscribe(() => {
+    this.runLauncher.openBatch(workflow).subscribe(() => {
       this.loadRuns(true);
     });
   }
@@ -371,38 +359,12 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   }
 
   private openRunDialog(workflow: WorkflowModel): void {
-    const id = this.workflowId();
-    if (!id) return;
-
-    const userInputStep = workflow.steps?.find(
-      (s: WorkflowStep) => s.type === NodeTypes.USER_INPUT,
-    );
-
-    const dialogRef = this.dialog.open(RunWorkflowModalComponent, {
-      width: '600px',
-      data: {userInputStep},
-    });
-
-    dialogRef.afterClosed().subscribe(result => {
-      if (result) {
-        this.isLoading.set(true);
-        this.workflowService.executeWorkflow(id, result).subscribe({
-          next: res => {
-            this.isLoading.set(false);
-            const isQueued = res.status === WorkflowRunStatusEnum.QUEUED;
-            handleSuccessSnackbar(
-              this.snackBar,
-              isQueued ? 'Workflow run queued!' : 'Workflow execution started!',
-            );
-            this.loadRuns(true);
-          },
-          error: err => {
-            this.isLoading.set(false);
-            handleErrorSnackbar(this.snackBar, err, 'Workflow execution');
-          },
-        });
-      }
-    });
+    this.runLauncher
+      .openRun(workflow, () => this.isLoading.set(true))
+      .subscribe(response => {
+        this.isLoading.set(false);
+        if (response) this.loadRuns(true);
+      });
   }
 
   private startPolling(): void {

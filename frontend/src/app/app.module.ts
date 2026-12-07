@@ -102,7 +102,7 @@ import {VtoComponent} from './vto/vto.component';
 import {WorkbenchComponent} from './workbench/workbench.component';
 import {ProjectSwitcherComponent} from './workbench/components/project-switcher/project-switcher.component';
 import {ChatInterfaceComponent} from './workbench/components/chat-interface/chat-interface.component';
-import {BatchExecutionModalComponent} from './workflows/execution-history/batch-execution-modal/batch-execution-modal.component';
+import {BatchExecutionModalComponent} from './workflows/shared/batch-execution-modal/batch-execution-modal.component';
 import {ExecutionDetailsModalComponent} from './workflows/execution-history/execution-details-modal/execution-details-modal.component';
 import {ExecutionHistoryComponent} from './workflows/execution-history/execution-history.component';
 import {StepExecutionDetailsComponent} from './workflows/shared/step-execution-details/step-execution-details.component';

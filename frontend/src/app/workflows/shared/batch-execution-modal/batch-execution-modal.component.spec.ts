@@ -30,7 +30,7 @@ import {
 } from '../../../common/models/folder.model';
 import {FolderService} from '../../../common/services/folder.service';
 import {WorkspaceStateService} from '../../../services/workspace/workspace-state.service';
-import {RunFolderService} from '../../shared/run-folder.service';
+import {RunFolderService} from '../run-folder.service';
 import {
   BatchExecutionResponse,
   NodeTypes,

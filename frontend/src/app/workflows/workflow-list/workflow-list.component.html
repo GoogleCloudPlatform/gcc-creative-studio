@@ -75,7 +75,7 @@
             <!-- Info Left -->
             <div class="info-group">
               <h2>{{ wf.name }}</h2>
-              <p class="description">
+              <p class="description" [matTooltip]="wf.description || ''">
                 {{ wf.description || 'No description provided' }}
               </p>
 
@@ -90,7 +90,25 @@
             </div>
 
             <!-- Actions Right (Always visible or hover? Screenshot shows them clearly) -->
-            <div class="actions-group">
+            <div class="actions-group" (click)="$event.stopPropagation()">
+              <studio-button
+                [id]="'workflow-run-btn-' + wf.id"
+                variant="cta"
+                size="small"
+                [disabled]="runningWorkflowId() === wf.id"
+                (click)="runWorkflow(wf, $event)"
+              >
+                Run
+              </studio-button>
+              <studio-button
+                [id]="'workflow-batch-run-btn-' + wf.id"
+                variant="primary"
+                size="small"
+                [disabled]="runningWorkflowId() === wf.id"
+                (click)="batchRunWorkflow(wf, $event)"
+              >
+                Batch run
+              </studio-button>
               <button
                 mat-icon-button
                 (click)="$event.stopPropagation(); navigateToHistory(wf)"

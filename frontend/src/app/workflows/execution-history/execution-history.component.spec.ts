@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import {WorkflowRunLauncherService} from '../shared/workflow-run-launcher.service';
 import {NO_ERRORS_SCHEMA} from '@angular/core';
 import {ComponentFixture, TestBed} from '@angular/core/testing';
 import {MatDialog} from '@angular/material/dialog';
@@ -35,6 +36,7 @@ describe('ExecutionHistoryComponent', () => {
   let workflowServiceSpy: jasmine.SpyObj<WorkflowService>;
   let pollingServiceSpy: jasmine.SpyObj<WorkflowExecutionPollingService>;
   let dialogSpy: jasmine.SpyObj<MatDialog>;
+  let runLauncherSpy: jasmine.SpyObj<WorkflowRunLauncherService>;
   let snackBarSpy: jasmine.SpyObj<MatSnackBar>;
   let authServiceSpy: jasmine.SpyObj<AuthService>;
   let workspaceState: WorkspaceStateService;
@@ -84,6 +86,10 @@ describe('ExecutionHistoryComponent', () => {
       ['pollRuns', 'pollExecutions'],
     );
     dialogSpy = jasmine.createSpyObj<MatDialog>('MatDialog', ['open']);
+    runLauncherSpy = jasmine.createSpyObj<WorkflowRunLauncherService>(
+      'WorkflowRunLauncherService',
+      ['openRun', 'openBatch'],
+    );
     snackBarSpy = jasmine.createSpyObj<MatSnackBar>('MatSnackBar', ['open']);
     authServiceSpy = jasmine.createSpyObj<AuthService>('AuthService', [
       'isUserAdmin',
@@ -125,6 +131,7 @@ describe('ExecutionHistoryComponent', () => {
           useValue: pollingServiceSpy,
         },
         {provide: MatDialog, useValue: dialogSpy},
+        {provide: WorkflowRunLauncherService, useValue: runLauncherSpy},
         {provide: MatSnackBar, useValue: snackBarSpy},
         {provide: AuthService, useValue: authServiceSpy},
       ],
@@ -321,5 +328,50 @@ describe('ExecutionHistoryComponent', () => {
       'wf-123',
       'run-queued-1',
     );
+  });
+
+  describe('run launching', () => {
+    let loadRunsSpy: jasmine.Spy;
+
+    beforeEach(() => {
+      loadRunsSpy = spyOn(component, 'loadRuns');
+    });
+
+    it('delegates Run to the launcher and reloads runs after a successful run', () => {
+      runLauncherSpy.openRun.and.callFake((_workflow, onStart) => {
+        onStart?.();
+        expect(component.isLoading()).toBeTrue();
+        return of({run_id: 'run-1', execution_id: 'run-1'});
+      });
+
+      component.runWorkflow();
+
+      expect(runLauncherSpy.openRun).toHaveBeenCalledWith(
+        jasmine.objectContaining({id: 'wf-123'}),
+        jasmine.any(Function),
+      );
+      expect(component.isLoading()).toBeFalse();
+      expect(loadRunsSpy).toHaveBeenCalledWith(true);
+    });
+
+    it('does not reload runs when the run dialog is cancelled', () => {
+      runLauncherSpy.openRun.and.returnValue(of(null));
+
+      component.runWorkflow();
+
+      expect(component.isLoading()).toBeFalse();
+      expect(loadRunsSpy).not.toHaveBeenCalled();
+    });
+
+    it('delegates Batch run to the launcher and reloads runs after it closes', () => {
+      runLauncherSpy.openBatch.and.returnValue(of(false));
+
+      component.openBatchExecution();
+
+      expect(runLauncherSpy.openBatch).toHaveBeenCalledWith(
+        jasmine.objectContaining({id: 'wf-123'}),
+      );
+      expect(loadRunsSpy).toHaveBeenCalledWith(true);
+    });
   });
 });
