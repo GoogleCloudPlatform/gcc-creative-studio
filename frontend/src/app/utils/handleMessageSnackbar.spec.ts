@@ -92,6 +92,107 @@ describe('handleErrorSnackbar', () => {
     );
   });
 
+  it('gives explicit HTTP status codes precedence over not-found text markers', () => {
+    const raw400Error =
+      '400 INVALID_ARGUMENT: Requested entity was not found in payload for ' +
+      'projects/p/locations/global/publishers/google/models/gemini-3-pro-image';
+    handleErrorSnackbar(
+      {} as MatSnackBar,
+      {message: raw400Error},
+      'Image generation',
+    );
+    const displayed400 = notificationSpy.show.calls.mostRecent()
+      .args[0] as string;
+    expect(displayed400).toBe(raw400Error);
+    expect(displayed400).not.toContain('is not available');
+
+    const raw503Error =
+      'Vertex AI call failed with 503 UNAVAILABLE: backend shard not found ' +
+      'for projects/p/locations/global/publishers/google/models/gemini-3-pro-image';
+    handleErrorSnackbar(
+      {} as MatSnackBar,
+      {message: raw503Error},
+      'Image generation',
+    );
+    const displayed503 = notificationSpy.show.calls.mostRecent()
+      .args[0] as string;
+    expect(displayed503).toBe(raw503Error);
+    expect(displayed503).not.toContain('is not available');
+
+    const raw403WithNotFoundText =
+      '403 PERMISSION_DENIED: Resource ' +
+      'projects/p/locations/global/publishers/google/models/gemini-3-pro-image ' +
+      'was not found or caller lacks permission';
+    handleErrorSnackbar(
+      {} as MatSnackBar,
+      {message: raw403WithNotFoundText},
+      'Image generation',
+    );
+    const displayed403 = notificationSpy.show.calls.mostRecent()
+      .args[0] as string;
+    expect(displayed403).toBe(
+      "Access to Model 'gemini-3-pro-image' was denied (global). Ask an " +
+        'admin to enable Vertex AI access and required IAM permissions for ' +
+        'this model, or choose another model.',
+    );
+    expect(displayed403).not.toContain('is not available');
+  });
+
+  it('handles prefixed status codes, Title-Case SDK errors, separators, and embedded dicts', () => {
+    const modelPath =
+      'projects/p/locations/global/publishers/google/models/gemini-3-pro-image';
+    const expected403 =
+      "Access to Model 'gemini-3-pro-image' was denied (global). Ask an " +
+      'admin to enable Vertex AI access and required IAM permissions for ' +
+      'this model, or choose another model.';
+    const expected404 =
+      "Model 'gemini-3-pro-image' is not available in this project or region " +
+      '(global). Ask an admin to enable access to this model in Vertex AI ' +
+      'Model Garden or verify the deployment region, or choose another model.';
+
+    const assertDisplayed = (rawMessage: string, expected: string) => {
+      handleErrorSnackbar(
+        {} as MatSnackBar,
+        {message: rawMessage},
+        'Image generation',
+      );
+      expect(notificationSpy.show.calls.mostRecent().args[0]).toBe(expected);
+    };
+
+    const raw400WithInnerError404 = `Request failed: 400 INVALID_ARGUMENT: inner error 404 for ${modelPath}`;
+    assertDisplayed(raw400WithInnerError404, raw400WithInnerError404);
+    assertDisplayed(
+      `Request failed: 403 PERMISSION_DENIED: inner error 404 for ${modelPath}`,
+      expected403,
+    );
+
+    assertDisplayed(
+      `ClientError: 403 Forbidden. Resource ${modelPath} was not found`,
+      expected403,
+    );
+    const raw503TitleCase = `ServerError: 503 Service Unavailable. Resource ${modelPath} not found`;
+    assertDisplayed(raw503TitleCase, raw503TitleCase);
+
+    const rawColon400 = `Backend error: 400 Parameter not found for ${modelPath}`;
+    assertDisplayed(rawColon400, rawColon400);
+    assertDisplayed(
+      `Backend error: 403 Resource ${modelPath} was not found`,
+      expected403,
+    );
+    const rawEquals400 = `Vertex request failed (status=400): item not found for ${modelPath}`;
+    assertDisplayed(rawEquals400, rawEquals400);
+
+    const rawDict400 =
+      "{'error': {'code': 400, 'message': 'Publisher Model " +
+      `${modelPath} was not found'}}`;
+    assertDisplayed(rawDict400, rawDict400);
+    assertDisplayed(
+      "500 Internal Server Error: {'error': {'code': 404, 'message': " +
+        `'Publisher Model ${modelPath} was not found'}}`,
+      expected404,
+    );
+  });
+
   it('leaves non-Vertex 404/403 errors and GCS/generic models paths untouched', () => {
     const gcsError = 'Source asset gs://bucket/models/jacket.png was not found';
     handleErrorSnackbar({} as MatSnackBar, {message: gcsError}, 'Upload');

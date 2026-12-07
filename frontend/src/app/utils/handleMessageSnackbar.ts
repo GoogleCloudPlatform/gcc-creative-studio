@@ -33,7 +33,29 @@ const NON_MODEL_RESOURCE_MARKERS = [
   'youtu.be',
 ];
 
+const EXPLICIT_HTTP_STATUS_PATTERNS = [
+  /['"](?:code|status_?code)['"]\s*:\s*([45]\d{2})\b/i,
+  /^\s*(?:http(?:\/[\d.]+)?\s+|error(?:\s*[:=]\s*|\s+))?([45]\d{2})\b/i,
+  /\b([45]\d{2})\s+(?:INVALID_ARGUMENT|FAILED_PRECONDITION|OUT_OF_RANGE|UNAUTHENTICATED|PERMISSION[\s_]DENIED|NOT[\s_]FOUND|ALREADY_EXISTS|RESOURCE_EXHAUSTED|ABORTED|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|BAD[\s_]REQUEST|UNAUTHORIZED|FORBIDDEN|TOO[\s_]MANY[\s_]REQUESTS|INTERNAL[\s_]SERVER[\s_]ERROR|BAD[\s_]GATEWAY|SERVICE[\s_]UNAVAILABLE|GATEWAY[\s_]TIMEOUT)\b/i,
+  /\b(?:http(?:\/[\d.]+)?|status(?:_?code)?|error)(?:\s*[:=]\s*|\s+)([45]\d{2})\b/i,
+];
+
+function extractExplicitHttpStatus(message: string): number | null {
+  for (const pattern of EXPLICIT_HTTP_STATUS_PATTERNS) {
+    const match = message.match(pattern);
+    if (match && match[1]) {
+      return Number(match[1]);
+    }
+  }
+  return null;
+}
+
 function formatVertexPublisherError(message: string): string | null {
+  const explicitCode = extractExplicitHttpStatus(message);
+  if (explicitCode !== null && explicitCode !== 404 && explicitCode !== 403) {
+    return null;
+  }
+
   const lower = message.toLowerCase();
   if (NON_MODEL_RESOURCE_MARKERS.some(marker => lower.includes(marker))) {
     return null;
@@ -53,18 +75,26 @@ function formatVertexPublisherError(message: string): string | null {
     return null;
   }
 
-  const isNotFound =
-    lower.includes('not_found') ||
-    lower.includes('was not found') ||
-    lower.includes('not found') ||
-    /\b404\b/.test(lower);
-  const isPermissionDenied =
-    lower.includes('permission_denied') ||
-    lower.includes('permission denied') ||
-    lower.includes('does not have access') ||
-    lower.includes('has not been enabled') ||
-    lower.includes('access denied') ||
-    /\b403\b/.test(lower);
+  let isNotFound = false;
+  let isPermissionDenied = false;
+  if (explicitCode === 404) {
+    isNotFound = true;
+  } else if (explicitCode === 403) {
+    isPermissionDenied = true;
+  } else {
+    isNotFound =
+      lower.includes('not_found') ||
+      lower.includes('was not found') ||
+      lower.includes('not found') ||
+      /\b404\b/.test(lower);
+    isPermissionDenied =
+      lower.includes('permission_denied') ||
+      lower.includes('permission denied') ||
+      lower.includes('does not have access') ||
+      lower.includes('has not been enabled') ||
+      lower.includes('access denied') ||
+      /\b403\b/.test(lower);
+  }
 
   if (!isNotFound && !isPermissionDenied) {
     return null;
