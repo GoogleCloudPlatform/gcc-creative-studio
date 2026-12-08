@@ -25,14 +25,13 @@ import {
   PLATFORM_ID,
   signal,
 } from '@angular/core';
-import {MatChipInputEvent} from '@angular/material/chips';
 import {MatDialog} from '@angular/material/dialog';
 import {MatIconRegistry} from '@angular/material/icon';
 import {MatSnackBar} from '@angular/material/snack-bar';
 import {DomSanitizer, SafeResourceUrl} from '@angular/platform-browser';
 import {Router} from '@angular/router';
 import {isPlatformBrowser} from '@angular/common';
-import {finalize, first, map, Observable} from 'rxjs';
+import {finalize, first, map, Observable, Subscription} from 'rxjs';
 import {AssetTypeEnum} from '../admin/source-assets-management/source-asset.model';
 import {ImageCropperDialogComponent} from '../common/components/image-cropper-dialog/image-cropper-dialog.component';
 import {ConfirmationDialogComponent} from '../common/components/confirmation-dialog/confirmation-dialog.component';
@@ -45,6 +44,8 @@ import {
   MODEL_CONFIGS,
 } from '../common/config/model-config';
 import {JobStatus, MediaItem} from '../common/models/media-item.model';
+import {BrandGuidelineModel} from '../common/models/brand-guideline.model';
+import {BrandGuidelineService} from '../common/services/brand-guideline/brand-guideline.service';
 import {
   AssetReferenceDto,
   ReferenceImage,
@@ -120,6 +121,11 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
   parentMediaItemId: number | null = null;
   parentMediaIndex = 0;
   private concatenateSelectorTimer: ReturnType<typeof setTimeout> | null = null;
+  brandColors: string[] = [];
+  isLoadingBrandColors = false;
+  private brandColorsFetchSub?: Subscription;
+  private activeBrandColorsWorkspaceId: number | null = null;
+  private subscriptions = new Subscription();
   currentMode = 'Text to Video';
   modes = [
     {value: 'Text to Video', icon: 'description', label: 'Text to Video'},
@@ -157,9 +163,6 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     resolution: '1K',
   };
 
-  // --- Negative Prompt Chips ---
-  negativePhrases: string[] = [];
-
   // --- Dropdown Options ---
   generationModels: GenerationModelConfig[] = [];
   selectedGenerationModel = '';
@@ -169,53 +172,7 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
       {value: '9:16', viewValue: '9:16 \n Vertical', disabled: false},
     ];
   selectedAspectRatio = this.aspectRatioOptions[0].viewValue;
-  videoStyles = [
-    'Cinematic',
-    'Fantasy',
-    'Modern',
-    'Monochrome',
-    'Photorealistic',
-    'Realistic',
-    'Sketch',
-    'Vintage',
-  ];
-  lightings = [
-    'Ambient',
-    'Backlighting',
-    'Cinematic',
-    'Dramatic',
-    'Dramatic Light',
-    'Exposure',
-    'Golden Hour',
-    'Low Lighting',
-    'Multiexposure',
-    'Natural',
-    'Studio',
-    'Studio Light',
-  ];
-  colorsAndTones = [
-    'Black & White',
-    'Cool',
-    'Golden',
-    'Monochrome',
-    'Muted',
-    'Pastel',
-    'Toned',
-    'Vibrant',
-    'Warm',
-  ];
   numberOfVideosOptions = [1, 2, 3, 4];
-  compositions = [
-    'Closeup',
-    'Knolling',
-    'Landscape photography',
-    'Photographed through window',
-    'Shallow depth of field',
-    'Shot from above',
-    'Shot from below',
-    'Surface detail',
-    'Wide angle',
-  ];
 
   constructor(
     private sanitizer: DomSanitizer,
@@ -226,6 +183,7 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     public dialog: MatDialog,
     private http: HttpClient,
     private workspaceStateService: WorkspaceStateService,
+    private brandGuidelineService: BrandGuidelineService,
     private sourceAssetService: SourceAssetService,
     private videoStateService: VideoStateService,
 
@@ -274,6 +232,49 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   ngOnInit(): void {
+    this.subscriptions.add(
+      this.workspaceStateService.activeWorkspaceId$.subscribe(workspaceId => {
+        if (workspaceId === this.activeBrandColorsWorkspaceId) {
+          return;
+        }
+        this.activeBrandColorsWorkspaceId = workspaceId;
+        this.brandColorsFetchSub?.unsubscribe();
+        this.brandColorsFetchSub = undefined;
+        this.isLoadingBrandColors = false;
+        if (
+          workspaceId !== null &&
+          !this.workspaceStateService.isPersonalWorkspaceActive() &&
+          this.brandGuidelineService.hasCachedWorkspaceGuideline(workspaceId)
+        ) {
+          this.brandColors = this.extractBrandPalette(
+            this.brandGuidelineService.getCachedWorkspaceGuideline(workspaceId),
+          );
+        } else {
+          this.brandColors = [];
+        }
+      }),
+    );
+
+    this.subscriptions.add(
+      this.brandGuidelineService.cacheCleared$.subscribe(() => {
+        this.brandColorsFetchSub?.unsubscribe();
+        this.brandColorsFetchSub = undefined;
+        this.isLoadingBrandColors = false;
+        const workspaceId = this.workspaceStateService.getActiveWorkspaceId();
+        if (
+          workspaceId !== null &&
+          !this.workspaceStateService.isPersonalWorkspaceActive() &&
+          this.brandGuidelineService.hasCachedWorkspaceGuideline(workspaceId)
+        ) {
+          this.brandColors = this.extractBrandPalette(
+            this.brandGuidelineService.getCachedWorkspaceGuideline(workspaceId),
+          );
+        } else {
+          this.brandColors = [];
+        }
+      }),
+    );
+
     this.restoreState();
     if (this.pendingRemixState) {
       this.applyRemixState(this.pendingRemixState);
@@ -284,26 +285,102 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.brandColorsFetchSub?.unsubscribe();
+    this.brandColorsFetchSub = undefined;
+    this.subscriptions.unsubscribe();
     if (this.concatenateSelectorTimer !== null) {
       clearTimeout(this.concatenateSelectorTimer);
       this.concatenateSelectorTimer = null;
     }
   }
 
+  private clearLegacyPromptModifiers(): void {
+    this.searchRequest.style = null;
+    this.searchRequest.lighting = null;
+    this.searchRequest.colorAndTone = null;
+    this.searchRequest.composition = null;
+    this.searchRequest.negativePrompt = '';
+  }
+
+  private extractBrandPalette(
+    guideline: BrandGuidelineModel | null | undefined,
+  ): string[] {
+    if (!guideline || !Array.isArray(guideline.colorPalette)) {
+      return [];
+    }
+    return guideline.colorPalette.filter(
+      (c): c is string => typeof c === 'string' && c.trim().length > 0,
+    );
+  }
+
+  onColorPickerOpened(): void {
+    const workspaceId = this.workspaceStateService.getActiveWorkspaceId();
+    if (
+      !workspaceId ||
+      this.workspaceStateService.isPersonalWorkspaceActive()
+    ) {
+      this.brandColorsFetchSub?.unsubscribe();
+      this.brandColorsFetchSub = undefined;
+      this.brandColors = [];
+      this.isLoadingBrandColors = false;
+      return;
+    }
+
+    if (this.brandGuidelineService.hasCachedWorkspaceGuideline(workspaceId)) {
+      this.brandColors = this.extractBrandPalette(
+        this.brandGuidelineService.getCachedWorkspaceGuideline(workspaceId),
+      );
+      this.isLoadingBrandColors = false;
+      return;
+    }
+
+    this.brandColorsFetchSub?.unsubscribe();
+    this.isLoadingBrandColors = true;
+    this.brandColors = [];
+    this.brandColorsFetchSub = this.brandGuidelineService
+      .getBrandGuidelineForWorkspace(workspaceId)
+      .pipe(
+        finalize(() => {
+          if (
+            this.workspaceStateService.getActiveWorkspaceId() === workspaceId
+          ) {
+            this.isLoadingBrandColors = false;
+          }
+        }),
+      )
+      .subscribe({
+        next: guideline => {
+          if (
+            this.workspaceStateService.getActiveWorkspaceId() === workspaceId
+          ) {
+            this.brandColors = this.extractBrandPalette(guideline);
+          }
+        },
+        error: () => {
+          if (
+            this.workspaceStateService.getActiveWorkspaceId() === workspaceId
+          ) {
+            this.brandColors = [];
+          }
+        },
+      });
+  }
+
   public saveState() {
+    this.clearLegacyPromptModifiers();
     this.videoStateService.updateState({
       prompt: this.searchRequest.prompt,
       aspectRatio: this.searchRequest.aspectRatio,
       resolution: this.searchRequest.resolution,
       model: this.searchRequest.generationModel,
-      style: this.searchRequest.style,
-      colorAndTone: this.searchRequest.colorAndTone,
-      lighting: this.searchRequest.lighting,
+      style: null,
+      colorAndTone: null,
+      lighting: null,
       numberOfMedia: this.searchRequest.numberOfMedia,
       durationSeconds: this.searchRequest.durationSeconds,
-      composition: this.searchRequest.composition,
+      composition: null,
       generateAudio: this.searchRequest.generateAudio,
-      negativePrompt: this.searchRequest.negativePrompt || '',
+      negativePrompt: '',
       useBrandGuidelines: this.searchRequest.useBrandGuidelines,
       enhancePrompt: this.searchRequest.enhancePrompt || false,
       mode: this.currentMode,
@@ -319,9 +396,6 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     this.searchRequest.aspectRatio = state.aspectRatio;
     this.searchRequest.resolution = state.resolution || '1K';
     this.searchRequest.generationModel = state.model;
-    this.searchRequest.style = state.style;
-    this.searchRequest.colorAndTone = state.colorAndTone;
-    this.searchRequest.lighting = state.lighting;
     this.searchRequest.numberOfMedia =
       state.model === 'gemini-omni-flash-preview' ||
       state.model === 'gemini-omni-1.1-flash-preview' ||
@@ -330,20 +404,15 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
         : state.numberOfMedia;
     this.selectedOutputs.set(this.searchRequest.numberOfMedia || 1);
     this.searchRequest.durationSeconds = state.durationSeconds;
-    this.searchRequest.composition = state.composition;
     this.searchRequest.generateAudio = state.generateAudio;
-    this.searchRequest.negativePrompt = state.negativePrompt;
     this.searchRequest.useBrandGuidelines = state.useBrandGuidelines;
     this.searchRequest.enhancePrompt = state.enhancePrompt;
+    this.clearLegacyPromptModifiers();
     this.currentMode = state.mode || 'Text to Video';
     this.selectedMode.set(this.currentMode);
     this.referenceImages = state.referenceImages || [];
     this.referenceImagesType = state.referenceImagesType || 'ASSET';
     this.referenceVideos = state.referenceVideos || [];
-
-    this.negativePhrases = state.negativePrompt
-      ? state.negativePrompt.split(', ').filter(Boolean)
-      : [];
 
     // Update selected options for UI
     const modelOption = this.generationModels.find(
@@ -480,36 +549,8 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     this.saveState();
   }
 
-  selectVideoStyle(style: string): void {
-    this.searchRequest.style === style
-      ? (this.searchRequest.style = null)
-      : (this.searchRequest.style = style);
-    this.saveState();
-  }
-
-  selectLighting(lighting: string): void {
-    this.searchRequest.lighting === lighting
-      ? (this.searchRequest.lighting = null)
-      : (this.searchRequest.lighting = lighting);
-    this.saveState();
-  }
-
-  selectColor(color: string): void {
-    this.searchRequest.colorAndTone === color
-      ? (this.searchRequest.colorAndTone = null)
-      : (this.searchRequest.colorAndTone = color);
-    this.saveState();
-  }
-
   selectNumberOfVideos(num: number): void {
     this.searchRequest.numberOfMedia = num;
-    this.saveState();
-  }
-
-  selectComposition(composition: string): void {
-    this.searchRequest.composition === composition
-      ? (this.searchRequest.composition = null)
-      : (this.searchRequest.composition = composition);
     this.saveState();
   }
 
@@ -520,22 +561,6 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     }
   }
 
-  addNegativePhrase(event: MatChipInputEvent): void {
-    const value = (event.value || '').trim();
-    if (value) this.negativePhrases.push(value);
-    this.searchRequest.negativePrompt = this.negativePhrases.join(', ');
-
-    // Clear the input value
-    event.chipInput!.clear();
-    this.saveState();
-  }
-
-  removeNegativePhrase(phrase: string): void {
-    const index = this.negativePhrases.indexOf(phrase);
-    if (index >= 0) this.negativePhrases.splice(index, 1);
-    this.searchRequest.negativePrompt = this.negativePhrases.join(', ');
-    this.saveState();
-  }
   onPromptChanged(prompt: string) {
     this.searchRequest.prompt = prompt;
     this.service.videoPrompt = prompt;
@@ -766,8 +791,15 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
         index: v.index,
       }));
 
+    this.clearLegacyPromptModifiers();
+
     const payload: VeoRequest = {
       ...this.searchRequest,
+      style: null,
+      lighting: null,
+      colorAndTone: null,
+      composition: null,
+      negativePrompt: '',
       startImageAssetId:
         this.currentMode === 'Frames to Video' &&
         !this._input1IsVideo &&
@@ -919,29 +951,8 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     if (this.templateParams.durationSeconds)
       this.searchRequest.durationSeconds = this.templateParams.durationSeconds;
 
-    if (this.templateParams.style) {
-      this.searchRequest.style = this.templateParams.style;
-    }
-
-    if (this.templateParams.lighting) {
-      this.searchRequest.lighting = this.templateParams.lighting;
-    }
-
-    if (this.templateParams.colorAndTone) {
-      this.searchRequest.colorAndTone = this.templateParams.colorAndTone;
-    }
-
-    if (this.templateParams.composition) {
-      this.searchRequest.composition = this.templateParams.composition;
-    }
-
-    if (this.templateParams.negativePrompt) {
-      this.negativePhrases = this.templateParams.negativePrompt
-        .split(',')
-        .map((p: string) => p.trim())
-        .filter(Boolean);
-      this.searchRequest.negativePrompt = this.negativePhrases.join(', ');
-    }
+    // Legacy prompt-modifier fields are ignored on Video Studio.
+    this.clearLegacyPromptModifiers();
 
     this.saveState();
   }

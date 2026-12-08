@@ -41,3 +41,8 @@ textarea {
   border: 2px solid #3b82f6;
   border-radius: 0.5rem; // Match rounded-lg
 }
+
+.color-picker-trigger--open.mat-mdc-icon-button {
+  background-color: #262626 !important;
+  color: #ffffff !important;
+}

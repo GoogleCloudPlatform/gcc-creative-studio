@@ -115,6 +115,7 @@
     <!-- Prompt Area -->
     <div class="mt-4">
       <textarea
+        #promptTextarea
         (input)="onPromptInput($event)"
         (keydown.control.enter)="onPromptCtrlEnter($event)"
         (keydown.meta.enter)="onPromptCtrlEnter($event)"
@@ -547,8 +548,129 @@
         }
       </div>
 
-      <!-- Right: Generate Button -->
-      <div class="flex items-center gap-2">
+      <!-- Right: Color Picker & Generate Buttons -->
+      <div class="relative flex items-center gap-2">
+        @if (showColorPicker) {
+          <button
+            #colorPickerTrigger
+            type="button"
+            mat-icon-button
+            data-testid="prompt-color-picker-trigger"
+            aria-label="Insert brand or hex color"
+            aria-haspopup="dialog"
+            [attr.aria-expanded]="isColorPickerOpen()"
+            matTooltip="Insert brand or hex color"
+            (click)="toggleColorPicker($event)"
+            [disabled]="isLoading"
+            class="!text-neutral-300 hover:!text-white hover:!bg-neutral-800 !rounded-full"
+            [class.color-picker-trigger--open]="isColorPickerOpen()"
+          >
+            <mat-icon>palette</mat-icon>
+          </button>
+
+          @if (isColorPickerOpen()) {
+            <div
+              #colorPickerMenu
+              role="dialog"
+              aria-label="Prompt color picker"
+              data-testid="prompt-color-picker-popover"
+              (click)="$event.stopPropagation()"
+              class="absolute right-0 bottom-full z-30 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-neutral-700 bg-neutral-800 p-3.5 text-white shadow-xl"
+            >
+              <div
+                class="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 mb-2"
+              >
+                Workspace Brand Swatches
+              </div>
+
+              @if (isLoadingBrandColors) {
+                <p
+                  data-testid="brand-colors-loading"
+                  class="text-xs text-neutral-400 py-1"
+                >
+                  Loading brand palette...
+                </p>
+              } @else if (normalizedBrandColors().length > 0) {
+                <div
+                  data-testid="brand-colors-grid"
+                  class="flex flex-wrap gap-1.5"
+                >
+                  @for (hex of normalizedBrandColors(); track hex) {
+                    <button
+                      type="button"
+                      data-testid="brand-color-swatch"
+                      [attr.aria-label]="'Insert brand color ' + hex"
+                      [matTooltip]="'Insert ' + hex"
+                      (click)="insertColorHex(hex)"
+                      class="inline-flex items-center gap-1.5 rounded-lg border border-neutral-600/80 bg-neutral-900/80 px-2 py-1 text-xs font-mono text-neutral-200 transition-colors hover:border-neutral-400 hover:bg-neutral-700"
+                    >
+                      <span
+                        class="h-3.5 w-3.5 rounded-sm border border-white/25 flex-shrink-0"
+                        [style.backgroundColor]="hex"
+                      ></span>
+                      <span class="tabular-nums">{{ hex }}</span>
+                    </button>
+                  }
+                </div>
+              } @else {
+                <p
+                  data-testid="brand-colors-empty"
+                  class="text-xs text-neutral-400 py-1"
+                >
+                  No workspace brand palette configured yet.
+                </p>
+              }
+
+              <div class="border-t border-neutral-700/80 my-3"></div>
+
+              <div
+                class="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 mb-2"
+              >
+                Custom Hex
+              </div>
+
+              <div class="flex items-center gap-2">
+                <input
+                  type="color"
+                  data-testid="custom-color-input"
+                  aria-label="Pick custom hex color"
+                  [value]="customColorHex()"
+                  (input)="onCustomColorInput($event)"
+                  class="h-9 w-10 cursor-pointer rounded-md border border-neutral-600 bg-transparent p-0.5 flex-shrink-0"
+                />
+                <span
+                  data-testid="custom-color-readout"
+                  class="flex-1 rounded-md bg-neutral-900 px-2.5 py-1.5 font-mono text-xs text-neutral-200 tabular-nums border border-neutral-700"
+                >
+                  {{ customColorHex() }}
+                </span>
+                @if (supportsEyeDropper) {
+                  <button
+                    type="button"
+                    data-testid="eyedropper-color-btn"
+                    aria-label="Pick color from screen"
+                    matTooltip="Pick color from screen"
+                    [disabled]="isEyeDropperActive()"
+                    (click)="openEyeDropper()"
+                    class="inline-flex h-9 w-9 items-center justify-center rounded-md border border-neutral-600 bg-neutral-700 text-neutral-200 transition-colors hover:bg-neutral-600 hover:text-white disabled:opacity-50"
+                  >
+                    <mat-icon class="!h-4 !w-4 !text-base leading-none"
+                      >colorize</mat-icon
+                    >
+                  </button>
+                }
+                <button
+                  type="button"
+                  data-testid="insert-custom-color-btn"
+                  (click)="insertColorHex(customColorHex())"
+                  class="rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-500"
+                >
+                  Insert
+                </button>
+              </div>
+            </div>
+          }
+        }
         <button
           mat-raised-button
           class="!bg-white !rounded-full"
