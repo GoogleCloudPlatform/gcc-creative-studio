@@ -26,7 +26,11 @@ import {MatSnackBar} from '@angular/material/snack-bar';
 import {NoopAnimationsModule} from '@angular/platform-browser/animations';
 import {MatIconTestingModule} from '@angular/material/icon/testing';
 import {By} from '@angular/platform-browser';
-import {isGeminiOmniModel, MODEL_CONFIGS} from '../../config/model-config';
+import {
+  isGeminiOmniModel,
+  MODEL_CONFIGS,
+  NANO_BANANA_3_MODEL_ID,
+} from '../../config/model-config';
 
 describe('FlowPromptBoxComponent', () => {
   let component: FlowPromptBoxComponent;
@@ -840,6 +844,199 @@ describe('FlowPromptBoxComponent', () => {
       expect(emitSpy).not.toHaveBeenCalled();
       expect(windowKeydown).not.toHaveBeenCalled();
     });
+  });
+
+  describe('Nano Banana 3 Support', () => {
+    const nb3 = MODEL_CONFIGS.find(m => m.value === NANO_BANANA_3_MODEL_ID)!;
+    const nb2 = MODEL_CONFIGS.find(m => m.value === 'gemini-3.1-flash-image')!;
+    const nb2Lite = MODEL_CONFIGS.find(
+      m => m.value === 'gemini-3.1-flash-lite-image',
+    )!;
+    const legacyNanoBanana = MODEL_CONFIGS.find(
+      m => m.value === 'gemini-2.5-flash-image',
+    )!;
+
+    beforeEach(() => {
+      component.generationModels = MODEL_CONFIGS;
+    });
+
+    it('exposes 1K, 2K, 4K, and 8K in ALL_RESOLUTIONS and dropdown only for NB3', () => {
+      expect(component.ALL_RESOLUTIONS).toEqual(['1K', '2K', '4K', '8K']);
+
+      component.selectedGenerationModel = nb3.viewValue;
+      component.mode = 'Text to Image';
+      component.isSettingsMenuOpen.set(true);
+      component.isSettingsDropdownOpen.set('resolution');
+      fixture.detectChanges();
+
+      expect(component.supportedResolutions()).toEqual([
+        '1K',
+        '2K',
+        '4K',
+        '8K',
+      ]);
+      expect(component.visibleResolutions()).toEqual(['1K', '2K', '4K', '8K']);
+      const nb3ResButtons = fixture.debugElement
+        .queryAll(By.css('div.max-h-80 button'))
+        .map(btn => btn.nativeElement.textContent.trim());
+      expect(nb3ResButtons).toEqual(['1K', '2K', '4K', '8K']);
+
+      // Non-NB3 models do not expose 8K and block selectResolution('8K')
+      component.selectedGenerationModel = nb2.viewValue;
+      fixture.detectChanges();
+      expect(component.visibleResolutions()).toEqual(['1K', '2K', '4K']);
+      spyOn(component.resolutionChanged, 'emit');
+      component.selectResolution('8K');
+      expect(component.resolutionChanged.emit).not.toHaveBeenCalled();
+    });
+
+    it('auto-clamps outputs to 1 on 8K selection, disables >1 options, and shows the 8K hint', () => {
+      component.selectedGenerationModel = nb3.viewValue;
+      component.mode = 'Text to Image';
+      component.outputs = 4;
+      spyOn(component.resolutionChanged, 'emit');
+      spyOn(component.outputsChanged, 'emit');
+
+      component.selectResolution('8K');
+      component.isSettingsMenuOpen.set(true);
+      component.isSettingsDropdownOpen.set('outputs');
+      fixture.detectChanges();
+
+      expect(component.selectedResolution()).toBe('8K');
+      expect(component.resolutionChanged.emit).toHaveBeenCalledWith('8K');
+      expect(component.outputs).toBe(1);
+      expect(component.effectiveOutputs()).toBe(1);
+      expect(component.outputsChanged.emit).toHaveBeenCalledWith(1);
+
+      const hint = fixture.debugElement.query(
+        By.css('[data-testid="outputs-8k-hint"]'),
+      );
+      expect(hint).toBeTruthy();
+      expect(hint.nativeElement.textContent).toContain(
+        '8K generates 1 output at a time',
+      );
+
+      const outputButtons = fixture.debugElement
+        .queryAll(By.css('button'))
+        .filter(btn =>
+          ['x1', 'x2', 'x3', 'x4'].includes(
+            btn.nativeElement.textContent.trim(),
+          ),
+        );
+      const findBtn = (label: string) =>
+        outputButtons.find(
+          btn => btn.nativeElement.textContent.trim() === label,
+        )!;
+      expect(findBtn('x1').nativeElement.disabled).toBeFalse();
+      expect(findBtn('x2').nativeElement.disabled).toBeTrue();
+      expect(findBtn('x3').nativeElement.disabled).toBeTrue();
+      expect(findBtn('x4').nativeElement.disabled).toBeTrue();
+
+      // Programmatic call while 8K is active also clamps to 1
+      component.selectOutputs(3);
+      expect(component.outputsChanged.emit).toHaveBeenCalledWith(1);
+    });
+
+    it('clamps 8K back to 1K and removes 8K output lock when switching to Nano Banana 2 Lite', fakeAsync(() => {
+      component.selectedGenerationModel = nb3.viewValue;
+      component.mode = 'Text to Image';
+      component.selectResolution('8K');
+      spyOn(component.resolutionChanged, 'emit');
+
+      component.selectInternalModel(nb2Lite);
+      tick();
+      component.selectedGenerationModel = nb2Lite.viewValue;
+      component.isSettingsMenuOpen.set(true);
+      fixture.detectChanges();
+
+      expect(component.selectedResolution()).toBe('1K');
+      expect(component.resolutionChanged.emit).toHaveBeenCalledWith('1K');
+      expect(component.is8kResolution()).toBeFalse();
+      expect(
+        fixture.debugElement.query(By.css('[data-testid="outputs-8k-hint"]')),
+      ).toBeNull();
+    }));
+
+    it('supports up to 14 reference images on NB3 while preserving legacy 2-image limit', () => {
+      component.mode = 'Ingredients to Image';
+      component.selectedGenerationModel = nb3.viewValue;
+      component.referenceImages = Array.from({length: 13}, (_, idx) => ({
+        previewUrl: `https://example.com/ref-${idx}.png`,
+        sourceAssetId: idx + 1,
+      }));
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.textContent).toContain('13/14');
+      spyOn(component.openImageSelectorForReference, 'emit');
+      const addRefBtn = fixture.debugElement.query(
+        By.css('button[aria-label="Add reference images"]'),
+      );
+      addRefBtn.triggerEventHandler('click', {});
+      expect(component.openImageSelectorForReference.emit).toHaveBeenCalled();
+
+      // At 14/14, clicking is blocked
+      (
+        component.openImageSelectorForReference.emit as jasmine.Spy
+      ).calls.reset();
+      component.referenceImages = [
+        ...component.referenceImages,
+        {previewUrl: 'https://example.com/ref-14.png', sourceAssetId: 14},
+      ];
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('14/14');
+      addRefBtn.triggerEventHandler('click', {});
+      expect(
+        component.openImageSelectorForReference.emit,
+      ).not.toHaveBeenCalled();
+
+      // Legacy Nano Banana keeps maxReferenceImages = 2
+      component.selectedGenerationModel = legacyNanoBanana.viewValue;
+      component.referenceImages = [];
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('0/2');
+    });
+
+    it('hides and blocks YouTube externalUrl for NB3 and clears lingering URL on switch', fakeAsync(() => {
+      component.mode = 'Video to Image';
+      component.selectedGenerationModel = nb2.viewValue;
+      component.externalUrl = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+      fixture.detectChanges();
+
+      expect(
+        fixture.debugElement.query(By.css('img[alt="YouTube preview"]')),
+      ).toBeTruthy();
+
+      spyOn(component.clearExternalUrl, 'emit');
+      spyOn(component.openVideoUrlInputForReference, 'emit');
+
+      // Switching to NB3 via internal dropdown clears lingering URL immediately
+      component.selectInternalModel(nb3);
+      component.selectedGenerationModel = nb3.viewValue;
+      fixture.detectChanges();
+
+      expect(component.externalUrl).toBeNull();
+      expect(component.clearExternalUrl.emit).toHaveBeenCalled();
+      expect(component.canUseExternalVideoUrl()).toBeFalse();
+
+      const labels = fixture.debugElement
+        .queryAll(By.css('span.text-\\[8px\\]'))
+        .map(el => el.nativeElement.textContent.trim());
+      expect(labels).not.toContain('YouTube Link');
+      expect(labels).toContain('Video Ref');
+
+      // Direct call to open YouTube URL input is blocked on NB3
+      component.onOpenVideoUrlInputForReference();
+      expect(
+        component.openVideoUrlInputForReference.emit,
+      ).not.toHaveBeenCalled();
+
+      // Binding an externalUrl while NB3 is active clears it and notifies parent
+      (component.clearExternalUrl.emit as jasmine.Spy).calls.reset();
+      component.externalUrl = 'https://youtu.be/dQw4w9WgXcQ';
+      tick();
+      expect(component.externalUrl).toBeNull();
+      expect(component.clearExternalUrl.emit).toHaveBeenCalled();
+    }));
   });
 
   describe('Prompt Color Swatch & Hex/Eyedropper Picker', () => {

@@ -86,8 +86,11 @@
         <button
           (click)="toggleSettingsMenu(); $event.stopPropagation()"
           class="rounded-md bg-neutral-800 px-2 py-1 cursor-pointer hover:bg-neutral-700"
+          [matTooltip]="
+            is8kResolution() ? '8K generates 1 output at a time' : ''
+          "
         >
-          x{{ outputs }}
+          x{{ effectiveOutputs() }}
         </button>
         <!-- Duration -->
         @if (hasDurationOptions()) {
@@ -449,7 +452,7 @@
         <!-- Only for Video to Image mode -->
         @if (mode === 'Video to Image') {
           <!-- Video Reference Slot -->
-          @if (!externalUrl) {
+          @if (!externalUrl || !canUseExternalVideoUrl()) {
             <div
               class="relative h-20 w-20 cursor-pointer rounded-xl border-2 border-dashed border-neutral-700 bg-neutral-800 transition-colors hover:border-neutral-500 hover:bg-neutral-700 flex flex-col items-center justify-center"
               (click)="!referenceVideo && openVideoSelectorForReference.emit()"
@@ -492,10 +495,10 @@
           }
 
           <!-- Video Reference YouTube Link Slot -->
-          @if (!referenceVideo) {
+          @if (!referenceVideo && canUseExternalVideoUrl()) {
             <div
               class="relative h-20 w-20 cursor-pointer rounded-xl border-2 border-dashed border-neutral-700 bg-neutral-800 transition-colors hover:border-neutral-500 hover:bg-neutral-700 flex flex-col items-center justify-center"
-              (click)="!externalUrl && openVideoUrlInputForReference.emit()"
+              (click)="!externalUrl && onOpenVideoUrlInputForReference()"
               [matTooltip]="externalUrl || ''"
             >
               @if (!externalUrl) {
@@ -922,7 +925,7 @@
             "
             class="relative w-full flex items-center justify-between rounded-lg bg-neutral-700 px-3 py-2 text-left text-sm"
           >
-            <span>x{{ outputs }}</span>
+            <span>x{{ effectiveOutputs() }}</span>
             <mat-icon
               class="transition-transform"
               [class.rotate-180]="isSettingsDropdownOpen() === 'outputs'"
@@ -930,6 +933,14 @@
               expand_more
             </mat-icon>
           </button>
+          @if (is8kResolution()) {
+            <p
+              class="mt-1 text-[11px] leading-tight text-amber-300"
+              data-testid="outputs-8k-hint"
+            >
+              8K generates 1 output at a time.
+            </p>
+          }
           @if (isSettingsDropdownOpen() === 'outputs') {
             <div
               class="absolute right-0 top-full z-30 mt-1 w-full rounded-lg bg-neutral-700 p-1 shadow-lg"
@@ -943,19 +954,22 @@
               @if (!isOmniModel()) {
                 <button
                   (click)="selectOutputs(2)"
-                  class="block w-full px-3 py-1.5 text-left text-sm rounded hover:bg-neutral-600"
+                  class="block w-full px-3 py-1.5 text-left text-sm rounded hover:enabled:bg-neutral-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                  [disabled]="is8kResolution()"
                 >
                   x2
                 </button>
                 <button
                   (click)="selectOutputs(3)"
-                  class="block w-full px-3 py-1.5 text-left text-sm rounded hover:bg-neutral-600"
+                  class="block w-full px-3 py-1.5 text-left text-sm rounded hover:enabled:bg-neutral-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                  [disabled]="is8kResolution()"
                 >
                   x3
                 </button>
                 <button
                   (click)="selectOutputs(4)"
-                  class="block w-full px-3 py-1.5 text-left text-sm rounded hover:bg-neutral-600"
+                  class="block w-full px-3 py-1.5 text-left text-sm rounded hover:enabled:bg-neutral-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                  [disabled]="is8kResolution()"
                 >
                   x4
                 </button>
@@ -1040,7 +1054,7 @@
               <div
                 class="absolute left-0 top-full z-30 mt-1 w-full rounded-lg bg-neutral-700 p-1 shadow-lg max-h-80 overflow-y-auto"
               >
-                @for (resolution of ALL_RESOLUTIONS; track resolution) {
+                @for (resolution of visibleResolutions(); track resolution) {
                   <button
                     (click)="selectResolution(resolution)"
                     class="block w-full px-3 py-1.5 text-left text-sm rounded hover:enabled:bg-neutral-600 disabled:opacity-50 disabled:cursor-not-allowed whitespace-pre-wrap"
