@@ -77,14 +77,33 @@ def test_url_config_and_model_resolution() -> None:
         "locations/global/publishers/google/models/gemini-nano-banana-3:"
         "generateContent"
     )
+    assert build_vertex_generate_url("demo-proj", location="   ") == (
+        "https://aiplatform.googleapis.com/v1beta1/projects/demo-proj/"
+        "locations/global/publishers/google/models/gemini-nano-banana-3:"
+        "generateContent"
+    )
     assert (
         build_vertex_generate_url(
             "demo-proj", "gemini-nano-banana-3", location="us-central1"
         )
-        == "https://aiplatform.googleapis.com/v1beta1/projects/demo-proj/"
-        "locations/global/publishers/google/models/"
+        == "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/"
+        "demo-proj/locations/us-central1/publishers/google/models/"
         "gemini-nano-banana-3:generateContent"
     )
+    regional_adapter = NanoBanana3Adapter(
+        project_id="demo-proj",
+        model_id="gemini-nano-banana-3",
+        location="US-CENTRAL1",
+    )
+    assert regional_adapter.location == "us-central1"
+    assert regional_adapter._url == (
+        "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/"
+        "demo-proj/locations/us-central1/publishers/google/models/"
+        "gemini-nano-banana-3:generateContent"
+    )
+    for bad_loc in ("us-central1.evil.com", "global/foo", "-bad"):
+        with pytest.raises(ValueError, match="Invalid Vertex AI location"):
+            build_vertex_generate_url("demo-proj", location=bad_loc)
 
 
 def test_build_generate_payload_standard_and_constraints() -> None:
@@ -214,6 +233,37 @@ def test_parse_generate_response_skips_thoughts_and_caps_part_summary() -> None:
     }
     res_many = parse_generate_response(many_parts_resp)
     assert len(res_many.part_summary) == 20
+
+    # Empty, whitespace-only, or missing inlineData.data must not emit 0-byte images.
+    empty_inline_resp = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"inlineData": {"mimeType": "image/png", "data": ""}},
+                        {"inlineData": {"mimeType": "image/png"}},
+                        {
+                            "inlineData": {
+                                "mimeType": "image/jpeg",
+                                "data": "   \n ",
+                            }
+                        },
+                        {
+                            "inlineData": {
+                                "mimeType": "image/png",
+                                "data": _b64(b"non-empty"),
+                            }
+                        },
+                    ]
+                }
+            }
+        ]
+    }
+    res_empty = parse_generate_response(empty_inline_resp)
+    assert len(res_empty.images) == 1
+    assert res_empty.images[0].data == b"non-empty"
+    with pytest.raises(NanoBanana3ApiError, match="Expected 2.*got 1"):
+        parse_upscale_response(empty_inline_resp, expected_count=2)
 
 
 def test_upscale_payload_and_response_strict_order() -> None:

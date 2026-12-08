@@ -48,6 +48,7 @@ OutputMimeType = Literal["image/png", "image/jpeg"]
 
 _STANDARD_THINKING_LEVELS = frozenset({"MINIMAL", "LOW", "MEDIUM", "HIGH"})
 _RETRYABLE_STATUS_CODES = frozenset({429, 503})
+_LOCATION_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _BEARER_TOKEN_RE = re.compile(
     r"(?i)\b(bearer)\s+[A-Za-z0-9\-_~+/]+(?:\.[A-Za-z0-9\-_~+/]+)*=*"
 )
@@ -157,20 +158,34 @@ def scrub_auth_secrets(text: str, token: str | None = None) -> str:
     return redact_secrets(cleaned)
 
 
+def _normalize_location(location: str | None) -> str:
+    clean = (
+        location or NB3_GLOBAL_LOCATION
+    ).strip().lower() or NB3_GLOBAL_LOCATION
+    if not _LOCATION_RE.fullmatch(clean):
+        raise ValueError(f"Invalid Vertex AI location: {location!r}")
+    return clean
+
+
 def build_vertex_generate_url(
     project_id: str,
     model_id: str | None = None,
     location: str = NB3_GLOBAL_LOCATION,
 ) -> str:
-    """Builds the global Vertex v1beta1 generateContent endpoint URL."""
+    """Builds the Vertex v1beta1 generateContent endpoint URL."""
     clean_project = (project_id or "").strip()
     if not clean_project:
         raise ValueError("project_id is required for Nano Banana 3 URL.")
     resolved_model = resolve_nano_banana_3_vertex_model(model_id)
-    _ = location  # Nano Banana 3 serves strictly on the global v1beta1 host.
+    clean_location = _normalize_location(location)
+    host = (
+        NB3_GLOBAL_HOST
+        if clean_location == NB3_GLOBAL_LOCATION
+        else f"https://{clean_location}-aiplatform.googleapis.com"
+    )
     return (
-        f"{NB3_GLOBAL_HOST}/v1beta1/projects/{clean_project}/"
-        f"locations/{NB3_GLOBAL_LOCATION}/publishers/google/"
+        f"{host}/v1beta1/projects/{clean_project}/"
+        f"locations/{clean_location}/publishers/google/"
         f"models/{resolved_model}:generateContent"
     )
 
@@ -438,7 +453,7 @@ def parse_generate_response(response_json: dict[str, Any]) -> Nb3GenerateResult:
                     ) from exc
             else:
                 raw_bytes = b""
-            if base_mime.startswith("image/"):
+            if base_mime.startswith("image/") and raw_bytes:
                 out_mime = base_mime if ";" in mime else (mime or base_mime)
                 images.append(Nb3OutputImage(raw_bytes, out_mime))
         elif raw_part.get("text"):
@@ -481,9 +496,9 @@ class NanoBanana3Adapter:
     ) -> None:
         self.project_id = project_id
         self.model_id = resolve_nano_banana_3_vertex_model(model_id)
-        self.location = NB3_GLOBAL_LOCATION
+        self.location = _normalize_location(location)
         self._url = build_vertex_generate_url(
-            project_id, model_id=self.model_id, location=location
+            project_id, model_id=self.model_id, location=self.location
         )
         self.timeout_seconds = timeout_seconds
         self.max_retries = max(0, max_retries)
