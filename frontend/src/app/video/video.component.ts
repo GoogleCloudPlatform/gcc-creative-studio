@@ -42,6 +42,7 @@ import {
 import {
   GenerationModelConfig,
   MODEL_CONFIGS,
+  ResolutionTier,
 } from '../common/config/model-config';
 import {JobStatus, MediaItem} from '../common/models/media-item.model';
 import {BrandGuidelineModel} from '../common/models/brand-guideline.model';
@@ -539,7 +540,10 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     this.saveState();
   }
 
-  onResolutionChanged(resolution: '1K' | '2K' | '4K') {
+  onResolutionChanged(resolution: ResolutionTier) {
+    if (resolution === '8K') {
+      return;
+    }
     this.searchRequest.resolution = resolution;
     this.saveState();
   }

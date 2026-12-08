@@ -830,5 +830,20 @@ describe('VideoComponent', () => {
       expect(component.brandColors).toEqual([]);
       expect(component.isLoadingBrandColors).toBeFalse();
     });
+
+    it('ignores 8K ResolutionTier in onResolutionChanged while persisting supported video resolutions', () => {
+      const videoStateService = TestBed.inject(VideoStateService);
+      const updateSpy = videoStateService.updateState as jasmine.Spy;
+      component.searchRequest.resolution = '2K';
+      updateSpy.calls.reset();
+
+      component.onResolutionChanged('8K');
+      expect(component.searchRequest.resolution).toBe('2K');
+      expect(updateSpy).not.toHaveBeenCalled();
+
+      component.onResolutionChanged('4K');
+      expect(component.searchRequest.resolution).toBe('4K');
+      expect(updateSpy).toHaveBeenCalled();
+    });
   });
 });

@@ -100,6 +100,16 @@ export interface BaseGalleryItem {
   presignedUrls?: string[];
   originalPresignedUrls?: string[];
   presignedThumbnailUrls?: string[];
+  batchId?: string | null;
+  hasAlpha?: boolean | null;
+  backgroundMode?: string | null;
+  outputFormat?: string | null;
+  thinkingLevel?: string | null;
+  ultraHighReferenceDetail?: boolean | null;
+  imageSearch?: boolean | null;
+  urlContext?: boolean | null;
+  useBrandGuidelines?: boolean;
+  enhancePrompt?: boolean;
 
   errorMessage?: string;
 
@@ -161,6 +171,16 @@ export interface MediaItemMetadata {
   rawData?: any;
   audioAnalysis?: any;
   addWatermark?: boolean;
+  hasAlpha?: boolean | null;
+  batchId?: string | null;
+  backgroundMode?: string | null;
+  outputFormat?: string | null;
+  thinkingLevel?: string | null;
+  ultraHighReferenceDetail?: boolean | null;
+  imageSearch?: boolean | null;
+  urlContext?: boolean | null;
+  useBrandGuidelines?: boolean;
+  enhancePrompt?: boolean;
 }
 
 export interface SourceAssetMetadata {
