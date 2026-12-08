@@ -15,7 +15,15 @@
  */
 
 import {TestBed} from '@angular/core/testing';
-import {ImageStateService, ImageState} from './image-state.service';
+import {
+  DEFAULT_IMAGE_MODEL_ID,
+  NANO_BANANA_3_MODEL_ID,
+} from '../common/config/model-config';
+import {
+  clampResolutionForModel,
+  ImageState,
+  ImageStateService,
+} from './image-state.service';
 
 describe('ImageStateService', () => {
   let service: ImageStateService;
@@ -164,5 +172,176 @@ describe('ImageStateService', () => {
 
     service.updateState({resolution: '2K'});
     expect(service.getState().resolution).toBe('1K');
+  });
+
+  it('should initialize NB3 toggle defaults while preserving #380 default model and 1K resolution', () => {
+    service = TestBed.inject(ImageStateService);
+    const state = service.getState();
+    expect(state.model).toBe(DEFAULT_IMAGE_MODEL_ID);
+    expect(state.resolution).toBe('1K');
+    expect(state.imageSearch).toBeFalse();
+    expect(state.urlContext).toBeFalse();
+    expect(state.background).toBe('AUTO');
+    expect(state.outputFormat).toBe('AUTO');
+    expect(state.thinkingLevel).toBeNull();
+    expect(state.ultraHighReferenceDetail).toBeFalse();
+  });
+
+  it('should clamp ResolutionTier across NB3 (1K-8K) and legacy models', () => {
+    expect(clampResolutionForModel(NANO_BANANA_3_MODEL_ID, '8K')).toBe('8K');
+    expect(clampResolutionForModel('  GEMINI-NANO-BANANA-3  ', '8K')).toBe(
+      '8K',
+    );
+    expect(clampResolutionForModel(NANO_BANANA_3_MODEL_ID, 'invalid')).toBe(
+      '2K',
+    );
+    expect(clampResolutionForModel('gemini-3.1-flash-image', '8K')).toBe('1K');
+    expect(clampResolutionForModel('gemini-3.1-flash-image', '4K')).toBe('4K');
+    expect(clampResolutionForModel('gemini-3.1-flash-lite-image', '8K')).toBe(
+      '1K',
+    );
+  });
+
+  it('should normalize gemini-nano-banana-3 casing and whitespace from localStorage and updateState with 8K support', () => {
+    localStorage.setItem(
+      'image_state',
+      JSON.stringify({
+        model: '  GEMINI-NANO-BANANA-3  ',
+        resolution: '8K',
+        numberOfMedia: 4,
+      }),
+    );
+
+    service = TestBed.inject(ImageStateService);
+    expect(service.getState().model).toBe(NANO_BANANA_3_MODEL_ID);
+    expect(service.getState().resolution).toBe('8K');
+    expect(service.getState().numberOfMedia).toBe(1);
+
+    const persisted = JSON.parse(localStorage.getItem('image_state') || '{}');
+    expect(persisted.model).toBe(NANO_BANANA_3_MODEL_ID);
+    expect(persisted.resolution).toBe('8K');
+    expect(persisted.numberOfMedia).toBe(1);
+
+    service.updateState({model: 'gemini-3.1-flash-image'});
+    expect(service.getState().resolution).toBe('1K');
+
+    service.updateState({
+      model: '  GEMINI-NANO-BANANA-3  ',
+      resolution: '8K',
+      numberOfMedia: 3,
+    });
+    expect(service.getState().model).toBe(NANO_BANANA_3_MODEL_ID);
+    expect(service.getState().resolution).toBe('8K');
+    expect(service.getState().numberOfMedia).toBe(1);
+  });
+
+  it('should persist NB3 toggle state and force PNG when background is TRANSPARENT', () => {
+    service = TestBed.inject(ImageStateService);
+
+    service.updateState({
+      model: NANO_BANANA_3_MODEL_ID,
+      imageSearch: true,
+      urlContext: true,
+      background: 'OPAQUE',
+      outputFormat: 'JPEG',
+      thinkingLevel: 'HIGH',
+      ultraHighReferenceDetail: true,
+    });
+
+    let state = service.getState();
+    expect(state.imageSearch).toBeTrue();
+    expect(state.urlContext).toBeTrue();
+    expect(state.background).toBe('OPAQUE');
+    expect(state.outputFormat).toBe('JPEG');
+    expect(state.thinkingLevel).toBe('HIGH');
+    expect(state.ultraHighReferenceDetail).toBeTrue();
+
+    // Enabling TRANSPARENT background forces PNG even when JPEG was selected.
+    service.updateState({background: 'TRANSPARENT'});
+    state = service.getState();
+    expect(state.background).toBe('TRANSPARENT');
+    expect(state.outputFormat).toBe('PNG');
+
+    // Attempting to switch back to JPEG while TRANSPARENT stays coerced to PNG.
+    service.updateState({outputFormat: 'JPEG'});
+    expect(service.getState().outputFormat).toBe('PNG');
+
+    const persisted = JSON.parse(localStorage.getItem('image_state') || '{}');
+    expect(persisted.imageSearch).toBeTrue();
+    expect(persisted.urlContext).toBeTrue();
+    expect(persisted.background).toBe('TRANSPARENT');
+    expect(persisted.outputFormat).toBe('PNG');
+    expect(persisted.thinkingLevel).toBe('HIGH');
+    expect(persisted.ultraHighReferenceDetail).toBeTrue();
+  });
+
+  it('should sanitize invalid NB3 toggles and coerce TRANSPARENT+JPEG on localStorage load', () => {
+    localStorage.setItem(
+      'image_state',
+      JSON.stringify({
+        model: NANO_BANANA_3_MODEL_ID,
+        background: 'TRANSPARENT',
+        outputFormat: 'JPEG',
+        thinkingLevel: 'INVALID_LEVEL',
+      }),
+    );
+
+    service = TestBed.inject(ImageStateService);
+    const state = service.getState();
+    expect(state.background).toBe('TRANSPARENT');
+    expect(state.outputFormat).toBe('PNG');
+    expect(state.thinkingLevel).toBeNull();
+
+    const persisted = JSON.parse(localStorage.getItem('image_state') || '{}');
+    expect(persisted.outputFormat).toBe('PNG');
+    expect(persisted.thinkingLevel).toBeNull();
+  });
+
+  it('should scrub legacy removed Home prompt-modifier fields on localStorage load and updateState', () => {
+    localStorage.setItem(
+      'image_state',
+      JSON.stringify({
+        model: NANO_BANANA_3_MODEL_ID,
+        style: 'Cinematic',
+        colorAndTone: 'Warm',
+        lighting: 'Golden Hour',
+        composition: 'Wide angle',
+        negativePrompt: 'blurry, text',
+        watermark: true,
+      }),
+    );
+
+    service = TestBed.inject(ImageStateService);
+    const loaded = service.getState();
+    expect(loaded.style).toBeNull();
+    expect(loaded.colorAndTone).toBeNull();
+    expect(loaded.lighting).toBeNull();
+    expect(loaded.composition).toBeNull();
+    expect(loaded.negativePrompt).toBe('');
+    expect(loaded.watermark).toBeFalse();
+
+    const persisted = JSON.parse(localStorage.getItem('image_state') || '{}');
+    expect(persisted.style).toBeNull();
+    expect(persisted.colorAndTone).toBeNull();
+    expect(persisted.lighting).toBeNull();
+    expect(persisted.composition).toBeNull();
+    expect(persisted.negativePrompt).toBe('');
+    expect(persisted.watermark).toBeFalse();
+
+    service.updateState({
+      style: 'Vintage',
+      colorAndTone: 'Pastel',
+      lighting: 'Studio',
+      composition: 'Closeup',
+      negativePrompt: 'watermark',
+      watermark: true,
+    });
+    const updated = service.getState();
+    expect(updated.style).toBeNull();
+    expect(updated.colorAndTone).toBeNull();
+    expect(updated.lighting).toBeNull();
+    expect(updated.composition).toBeNull();
+    expect(updated.negativePrompt).toBe('');
+    expect(updated.watermark).toBeFalse();
   });
 });
