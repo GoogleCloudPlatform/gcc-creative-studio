@@ -675,11 +675,13 @@ describe('FlowPromptBoxComponent', () => {
       expect(component.hasAspectRatioOptions()).toBeFalse();
     });
 
-    it('should hide Rewrite button when showRewrite is false', () => {
-      component.showRewrite = false;
+    it('should not render the legacy Rewrite button', () => {
       fixture.detectChanges();
 
       const buttons = fixture.debugElement.queryAll(By.css('button'));
+      expect(
+        buttons.some(b => b.nativeElement.textContent.includes('Generate')),
+      ).toBeTrue();
       const rewriteBtn = buttons.find(b =>
         b.nativeElement.textContent.includes('Rewrite'),
       );

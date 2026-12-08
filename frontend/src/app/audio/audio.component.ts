@@ -132,7 +132,6 @@ export class AudioComponent implements OnInit {
   }
 
   isLoading = false;
-  isRewritingPrompt = false;
   uploadingReferenceCount = 0;
   uploadingReferenceImageCount = 0;
   uploadingReferenceAudioCount = 0;
@@ -751,7 +750,7 @@ export class AudioComponent implements OnInit {
   }
 
   generate() {
-    if (this.isLoading || this.isRewritingPrompt) return;
+    if (this.isLoading) return;
     if (this.uploadingReferenceCount > 0) {
       handleInfoSnackbar(
         this.snackBar,
@@ -846,44 +845,6 @@ export class AudioComponent implements OnInit {
           handleErrorSnackbar(this.snackBar, error, 'Generation');
           console.error('Generation failed:', error);
         },
-      });
-  }
-
-  rewritePrompt() {
-    const promptToSend = this.prompt.trim();
-    if (
-      this.selectedModel !== 'lyria' ||
-      !promptToSend ||
-      this.isLoading ||
-      this.isRewritingPrompt ||
-      this.uploadingReferenceCount > 0
-    ) {
-      return;
-    }
-    if (promptToSend.length < 2) {
-      handleInfoSnackbar(
-        this.snackBar,
-        'Please enter at least 2 characters to rewrite.',
-      );
-      return;
-    }
-
-    this.isRewritingPrompt = true;
-    this.searchService
-      .rewritePrompt({targetType: 'audio', userPrompt: promptToSend})
-      .pipe(
-        finalize(() => (this.isRewritingPrompt = false)),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe({
-        next: ({prompt}) => {
-          if (this.selectedModel === 'lyria') {
-            this.prompt = prompt;
-            this.saveState();
-          }
-        },
-        error: error =>
-          handleErrorSnackbar(this.snackBar, error, 'Rewrite prompt'),
       });
   }
 

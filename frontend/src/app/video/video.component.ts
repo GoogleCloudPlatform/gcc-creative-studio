@@ -839,29 +839,6 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
       });
   }
 
-  rewritePrompt() {
-    if (!this.searchRequest.prompt) return;
-
-    this.isLoading = true;
-    const promptToSend = this.searchRequest.prompt;
-    this.searchRequest.prompt = '';
-    this.service
-      .rewritePrompt({
-        targetType: 'video',
-        userPrompt: promptToSend,
-      })
-      .pipe(finalize(() => (this.isLoading = false)))
-      .subscribe({
-        next: (response: {prompt: string}) => {
-          this.searchRequest.prompt = response.prompt;
-          this.saveState();
-        },
-        error: error => {
-          handleErrorSnackbar(this._snackBar, error, 'Rewrite prompt');
-        },
-      });
-  }
-
   getRandomPrompt() {
     this.isLoading = true;
     this.searchRequest.prompt = '';

@@ -746,10 +746,6 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     this.searchTerm();
   }
 
-  onRewriteClicked() {
-    this.rewritePrompt();
-  }
-
   onOpenImageSelectorForReference() {
     this.openImageSelector();
   }
@@ -891,29 +887,6 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
         error: error => {
           this.isImageGenerating = false;
           handleErrorSnackbar(this._snackBar, error, 'Search');
-        },
-      });
-  }
-
-  rewritePrompt() {
-    if (!this.searchRequest.prompt) return;
-
-    this.isLoading = true;
-    const promptToSend = this.searchRequest.prompt;
-    this.searchRequest.prompt = '';
-    this.service
-      .rewritePrompt({
-        targetType: 'image',
-        userPrompt: promptToSend,
-      })
-      .pipe(finalize(() => (this.isLoading = false)))
-      .subscribe({
-        next: (response: {prompt: string}) => {
-          this.searchRequest.prompt = response.prompt;
-          this.saveState();
-        },
-        error: error => {
-          handleErrorSnackbar(this._snackBar, error, 'Rewrite prompt');
         },
       });
   }

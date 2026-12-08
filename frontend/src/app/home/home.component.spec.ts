@@ -74,7 +74,7 @@ describe('HomeComponent', () => {
   beforeEach(async () => {
     mockSearchService = jasmine.createSpyObj(
       'SearchService',
-      ['startImagenGeneration', 'rewritePrompt', 'getRandomPrompt'],
+      ['startImagenGeneration', 'getRandomPrompt'],
       {
         activeImageJob$: of(null),
         imagePrompt: '',
@@ -414,15 +414,6 @@ describe('HomeComponent', () => {
       5000,
     );
     expect(mockSearchService.startImagenGeneration).not.toHaveBeenCalled();
-  });
-
-  it('should call rewritePrompt and update the prompt', () => {
-    component.searchRequest.prompt = 'old prompt';
-    mockSearchService.rewritePrompt.and.returnValue(of({prompt: 'new prompt'}));
-    component.rewritePrompt();
-    expect(mockSearchService.rewritePrompt).toHaveBeenCalled();
-    expect(component.searchRequest.prompt).toBe('new prompt');
-    expect(mockImageStateService.updateState).toHaveBeenCalled();
   });
 
   it('should call getRandomPrompt and update the prompt', () => {

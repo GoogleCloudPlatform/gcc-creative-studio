@@ -36,10 +36,6 @@ import {
   handleSuccessSnackbar,
 } from '../../utils/handleMessageSnackbar';
 
-export interface RewritePromptRequest {
-  targetType: 'image' | 'video';
-  userPrompt: string;
-}
 export interface ConcatenationInput {
   id: number;
   type: 'media_item' | 'source_asset';
@@ -238,16 +234,6 @@ export class SearchService {
   getVeoMediaItem(mediaId: number): Observable<MediaItem> {
     const getURL = `${environment.backendURL}/gallery/item/${mediaId}`;
     return this.http.get<MediaItem>(getURL);
-  }
-
-  rewritePrompt(payload: {
-    targetType: 'image' | 'video' | 'audio';
-    userPrompt: string;
-  }): Observable<{prompt: string}> {
-    return this.http.post<{prompt: string}>(
-      `${environment.backendURL}/gemini/rewrite-prompt`,
-      payload,
-    );
   }
 
   getRandomPrompt(payload: {
