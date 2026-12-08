@@ -841,4 +841,272 @@ describe('FlowPromptBoxComponent', () => {
       expect(windowKeydown).not.toHaveBeenCalled();
     });
   });
+
+  describe('Prompt Color Swatch & Hex/Eyedropper Picker', () => {
+    it('hides the color picker trigger by default (showColorPicker = false) and shows it only when opted in', () => {
+      expect(component.showColorPicker).toBeFalse();
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="prompt-color-picker-trigger"]'),
+        ),
+      ).toBeNull();
+
+      component.showColorPicker = true;
+      fixture.detectChanges();
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="prompt-color-picker-trigger"]'),
+        ),
+      ).toBeTruthy();
+    });
+
+    it('emits colorPickerOpened, renders loading/empty/normalized brand swatches, and closes on Escape or outside click', () => {
+      component.showColorPicker = true;
+      fixture.detectChanges();
+      const openedSpy = spyOn(component.colorPickerOpened, 'emit');
+
+      const trigger = fixture.debugElement.query(
+        By.css('[data-testid="prompt-color-picker-trigger"]'),
+      );
+      trigger.nativeElement.click();
+      fixture.detectChanges();
+
+      expect(openedSpy).toHaveBeenCalledTimes(1);
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="prompt-color-picker-popover"]'),
+        ),
+      ).toBeTruthy();
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="brand-colors-empty"]'),
+        ),
+      ).toBeTruthy();
+
+      // Loading hint
+      component.isLoadingBrandColors = true;
+      fixture.detectChanges();
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="brand-colors-loading"]'),
+        ),
+      ).toBeTruthy();
+
+      // Populated swatches normalize #rgb, uppercase, dedupe, and ignore invalid strings
+      component.isLoadingBrandColors = false;
+      component.brandColors = ['#0f0', '#00ff00', '1a73e8', 'not-a-color', ''];
+      fixture.detectChanges();
+      const swatches = fixture.debugElement.queryAll(
+        By.css('[data-testid="brand-color-swatch"]'),
+      );
+      expect(swatches.length).toBe(2);
+      expect(swatches[0].nativeElement.textContent).toContain('#00FF00');
+      expect(swatches[1].nativeElement.textContent).toContain('#1A73E8');
+
+      // Escape closes popover
+      component.onEscapeKey();
+      fixture.detectChanges();
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="prompt-color-picker-popover"]'),
+        ),
+      ).toBeNull();
+
+      // Re-open and click outside closes popover
+      trigger.nativeElement.click();
+      fixture.detectChanges();
+      expect(component.isColorPickerOpen()).toBeTrue();
+      document.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+      fixture.detectChanges();
+      expect(component.isColorPickerOpen()).toBeFalse();
+    });
+
+    it('inserts normalized uppercase #RRGGBB at the cursor in #promptTextarea with clean spacing, focuses it, and emits promptChanged', () => {
+      component.showColorPicker = true;
+      component.brandColors = ['#1a73e8'];
+      component.prompt = 'Ceramic mug on table';
+      fixture.detectChanges();
+
+      const promptSpy = spyOn(component.promptChanged, 'emit');
+      const textarea = fixture.debugElement.query(By.css('textarea'))
+        .nativeElement as HTMLTextAreaElement;
+      textarea.value = 'Ceramic mug on table';
+      // Place cursor right after "Ceramic"
+      textarea.setSelectionRange(7, 7);
+
+      component.toggleColorPicker();
+      fixture.detectChanges();
+
+      const swatch = fixture.debugElement.query(
+        By.css('[data-testid="brand-color-swatch"]'),
+      );
+      swatch.nativeElement.click();
+      fixture.detectChanges();
+
+      expect(promptSpy).toHaveBeenCalledWith('Ceramic #1A73E8 mug on table');
+      expect(component.prompt).toBe('Ceramic #1A73E8 mug on table');
+      expect(component.isColorPickerOpen()).toBeFalse();
+      expect(document.activeElement).toBe(textarea);
+      expect(textarea.selectionStart).toBe(15);
+      expect(textarea.selectionEnd).toBe(15);
+
+      // Replace selected word with custom hex color
+      textarea.setSelectionRange(16, 19); // selects "mug"
+      component.toggleColorPicker();
+      fixture.detectChanges();
+
+      const colorInput = fixture.debugElement.query(
+        By.css('[data-testid="custom-color-input"]'),
+      ).nativeElement as HTMLInputElement;
+      colorInput.value = '#ff5733';
+      colorInput.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      expect(
+        fixture.debugElement
+          .query(By.css('[data-testid="custom-color-readout"]'))
+          .nativeElement.textContent.trim(),
+      ).toBe('#FF5733');
+
+      const insertBtn = fixture.debugElement.query(
+        By.css('[data-testid="insert-custom-color-btn"]'),
+      );
+      insertBtn.nativeElement.click();
+      fixture.detectChanges();
+
+      expect(promptSpy).toHaveBeenCalledWith(
+        'Ceramic #1A73E8 #FF5733 on table',
+      );
+    });
+
+    it('feature-detects EyeDropper, inserts sampled color, and handles AbortError cancel silently', async () => {
+      const win = window as unknown as {EyeDropper?: unknown};
+      const originalEyeDropper = win.EyeDropper;
+      const hadOwn = Object.prototype.hasOwnProperty.call(win, 'EyeDropper');
+
+      try {
+        // Without EyeDropper API, button is hidden
+        delete win.EyeDropper;
+        component.showColorPicker = true;
+        component.toggleColorPicker();
+        fixture.detectChanges();
+        expect(component.supportsEyeDropper).toBeFalse();
+        expect(
+          fixture.debugElement.query(
+            By.css('[data-testid="eyedropper-color-btn"]'),
+          ),
+        ).toBeNull();
+
+        // With EyeDropper API resolving a color
+        win.EyeDropper = class {
+          open() {
+            return Promise.resolve({sRGBHex: '#22aa88'});
+          }
+        };
+        fixture.detectChanges();
+        expect(component.supportsEyeDropper).toBeTrue();
+        expect(
+          fixture.debugElement.query(
+            By.css('[data-testid="eyedropper-color-btn"]'),
+          ),
+        ).toBeTruthy();
+
+        const promptSpy = spyOn(component.promptChanged, 'emit');
+        component.prompt = 'Logo accent';
+        fixture.detectChanges();
+        const textarea = fixture.debugElement.query(By.css('textarea'))
+          .nativeElement as HTMLTextAreaElement;
+        textarea.value = 'Logo accent';
+        textarea.setSelectionRange(11, 11);
+
+        await component.openEyeDropper();
+        expect(component.customColorHex()).toBe('#22AA88');
+        expect(promptSpy).toHaveBeenCalledWith('Logo accent #22AA88');
+        expect(snackBarSpy.open).not.toHaveBeenCalled();
+
+        // User cancel (AbortError) does not surface an error snackbar or alter prompt
+        promptSpy.calls.reset();
+        win.EyeDropper = class {
+          open() {
+            const err = new Error('User cancelled');
+            err.name = 'AbortError';
+            return Promise.reject(err);
+          }
+        };
+        await component.openEyeDropper();
+        expect(promptSpy).not.toHaveBeenCalled();
+        expect(snackBarSpy.open).not.toHaveBeenCalled();
+        expect(component.isEyeDropperActive()).toBeFalse();
+      } finally {
+        if (hadOwn) {
+          win.EyeDropper = originalEyeDropper;
+        } else {
+          delete win.EyeDropper;
+        }
+      }
+    });
+
+    it('preserves caret position asynchronously after ngModel write-back, closes popover on loading/disable, and ignores EyeDropper resolution after destroy', fakeAsync(() => {
+      component.showColorPicker = true;
+      component.brandColors = ['#1a73e8'];
+      component.prompt = 'Ceramic mug';
+      fixture.detectChanges();
+
+      const textarea = fixture.debugElement.query(By.css('textarea'))
+        .nativeElement as HTMLTextAreaElement;
+      textarea.value = 'Ceramic mug';
+      textarea.setSelectionRange(7, 7);
+
+      component.insertColorHex('#1a73e8');
+      fixture.detectChanges();
+      tick(0);
+
+      expect(component.prompt).toBe('Ceramic #1A73E8 mug');
+      expect(textarea.selectionStart).toBe(15);
+      expect(textarea.selectionEnd).toBe(15);
+
+      // Opening popover then switching isLoading = true closes popover and blocks inserts
+      component.toggleColorPicker();
+      expect(component.isColorPickerOpen()).toBeTrue();
+      component.isLoading = true;
+      component.ngOnChanges({
+        isLoading: new SimpleChange(false, true, false),
+      });
+      expect(component.isColorPickerOpen()).toBeFalse();
+
+      const promptSpy = spyOn(component.promptChanged, 'emit');
+      component.insertColorHex('#FF0000');
+      expect(promptSpy).not.toHaveBeenCalled();
+
+      // EyeDropper resolving after component destroy does not emit promptChanged
+      component.isLoading = false;
+      const win = window as unknown as {EyeDropper?: unknown};
+      const originalEyeDropper = win.EyeDropper;
+      const hadOwn = Object.prototype.hasOwnProperty.call(win, 'EyeDropper');
+      let resolvePick!: (val: {sRGBHex: string}) => void;
+      win.EyeDropper = class {
+        open() {
+          return new Promise<{sRGBHex: string}>(resolve => {
+            resolvePick = resolve;
+          });
+        }
+      };
+
+      try {
+        const pendingPick = component.openEyeDropper();
+        fixture.destroy();
+        resolvePick({sRGBHex: '#334455'});
+        tick();
+        void pendingPick;
+        expect(promptSpy).not.toHaveBeenCalled();
+        expect(snackBarSpy.open).not.toHaveBeenCalled();
+      } finally {
+        if (hadOwn) {
+          win.EyeDropper = originalEyeDropper;
+        } else {
+          delete win.EyeDropper;
+        }
+      }
+    }));
+  });
 });
