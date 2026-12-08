@@ -1009,6 +1009,7 @@ async def test_execute_image_edit_mode_auto_aspect_ratio_preserved(service):
             aspect_ratio="auto",
             brand_guidelines=False,
             brand_guideline_id=None,
+            apply_brand_style_on_edit=False,
             resolution="4K",
             authorization=None,
             guard=None,
@@ -2204,6 +2205,35 @@ async def test_edit_image_forwards_brand_guideline_id(service):
     body = service.mock_rest_client.post.call_args.kwargs["json"]
     assert body["use_brand_guidelines"] is True
     assert body["brand_guideline_id"] == 88
+    assert "apply_brand_style_on_edit" not in body
+
+
+@pytest.mark.anyio
+async def test_edit_image_forwards_apply_brand_style_on_edit(service):
+    service.mock_rest_client.post.return_value = Response(200, json={"id": 14})
+    service.mock_rest_client.get.return_value = Response(
+        200, json={"status": "completed"}
+    )
+
+    request = ImageStepRequest(
+        workspace_id=1,
+        inputs=ImageInputs(prompt="Align backdrop lighting", input_images=55),
+        config=ImageSettings(
+            mode="edit_image",
+            brand_guidelines=True,
+            brand_guideline_id=88,
+            apply_brand_style_on_edit=True,
+        ),
+    )
+
+    with patch("asyncio.sleep", AsyncMock()):
+        result = await service.execute_image(request, USER_AUTH)
+
+    assert result == {"generated_image": 14}
+    body = service.mock_rest_client.post.call_args.kwargs["json"]
+    assert body["use_brand_guidelines"] is True
+    assert body["brand_guideline_id"] == 88
+    assert body["apply_brand_style_on_edit"] is True
 
 
 @pytest.mark.anyio
@@ -2237,6 +2267,112 @@ async def test_generate_video_forwards_brand_guideline_id(
         result = await service.generate_video(request, USER_AUTH)
 
     assert result == {"generated_video": 13}
+    body = service.mock_rest_client.post.call_args.kwargs["json"]
+    assert body["use_brand_guidelines"] is brand_guidelines
+    if expected_in_body is None:
+        assert "brand_guideline_id" not in body
+    else:
+        assert body["brand_guideline_id"] == expected_in_body
+
+
+@pytest.mark.anyio
+async def test_generate_text_injects_brand_copy_system_instruction(service):
+    from src.brand_guidelines.schema.brand_guideline_model import (
+        BrandGuidelineModel,
+    )
+    from src.common.schema.media_item_model import JobStatusEnum
+    from src.users.user_model import UserModel
+    from src.workflows.schema.workflow_model import (
+        GenerateTextInputs,
+        GenerateTextSettings,
+    )
+    from src.workflows_executor.dto.workflows_executor_dto import (
+        GenerateTextRequest,
+    )
+
+    kit = BrandGuidelineModel(
+        id=41,
+        workspace_id=10,
+        name="IKEA",
+        status=JobStatusEnum.COMPLETED,
+        copy_guidance="Warm, democratic, everyday language.",
+        brand_donts=["corporate jargon", "all caps"],
+    )
+    brand_repo = AsyncMock()
+    brand_repo.db = AsyncMock()
+    brand_repo.get_by_id = AsyncMock(return_value=kit)
+    user = UserModel(id=7, email="u@example.com", name="User")
+
+    chunk = MagicMock(text="Affordable comfort for every home.", candidates=[])
+    service.mock_genai_client.models.generate_content_stream.return_value = [
+        chunk
+    ]
+
+    request = GenerateTextRequest(
+        workspace_id=10,
+        inputs=GenerateTextInputs(prompt="Write a 1-line ad headline"),
+        config=GenerateTextSettings(
+            model="gemini-3.8-flash",
+            temperature=0.7,
+            brand_guidelines=True,
+            brand_guideline_id=41,
+        ),
+    )
+
+    with patch(
+        "src.workflows_executor.workflows_executor_service.ensure_can_use_brand_guideline",
+        new=AsyncMock(return_value=kit),
+    ) as mock_auth:
+        result = await service.generate_text(
+            request,
+            USER_AUTH,
+            user=user,
+            brand_guideline_repo=brand_repo,
+        )
+
+    assert result == {"generated_text": "Affordable comfort for every home."}
+    mock_auth.assert_awaited_once_with(brand_repo.db, user, 41, 10)
+    call_cfg = service.mock_genai_client.models.generate_content_stream.call_args.kwargs[
+        "config"
+    ]
+    assert call_cfg.system_instruction is not None
+    assert "Warm, democratic, everyday language." in call_cfg.system_instruction
+    assert (
+        "**Avoid:** corporate jargon, all caps" in call_cfg.system_instruction
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("brand_guidelines", "brand_guideline_id", "expected_in_body"),
+    [
+        (True, 62, 62),
+        (True, None, None),
+        (False, None, None),
+    ],
+)
+async def test_generate_audio_forwards_brand_guideline_id(
+    service, brand_guidelines, brand_guideline_id, expected_in_body
+):
+    service.mock_rest_client.post.return_value = Response(200, json={"id": 29})
+    service.mock_rest_client.get.return_value = Response(
+        200, json={"status": "completed"}
+    )
+
+    request = GenerateAudioRequest(
+        workspace_id=10,
+        inputs=GenerateAudioInputs(prompt="Upbeat brand jingle"),
+        config=GenerateAudioSettings(
+            model="lyria-3-clip-preview",
+            brand_guidelines=brand_guidelines,
+            brand_guideline_id=brand_guideline_id,
+        ),
+    )
+
+    with patch("asyncio.sleep", AsyncMock()):
+        result = await service.generate_audio(request, USER_AUTH)
+
+    assert result == {"generated_audio": 29}
     body = service.mock_rest_client.post.call_args.kwargs["json"]
     assert body["use_brand_guidelines"] is brand_guidelines
     if expected_in_body is None:

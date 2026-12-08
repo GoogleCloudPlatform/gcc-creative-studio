@@ -40,6 +40,7 @@ import {NotificationService} from '../common/services/notification.service';
 import {UserService} from '../common/services/user.service';
 import {ImageStateService} from '../services/image-state.service';
 import {VideoStateService} from '../services/video-state.service';
+import {AudioStateService} from '../services/audio-state.service';
 import {WorkspaceStateService} from '../services/workspace/workspace-state.service';
 import {useTestBedAppInjector} from '../testing/app-injector.testing';
 import {BrandGuidelinesCatalogueComponent} from './brand-guidelines-catalogue.component';
@@ -325,6 +326,12 @@ describe('BrandGuidelinesCatalogueComponent', () => {
     expect(videoStateService.getState().useBrandGuidelines).toBeTrue();
     expect(videoStateService.getState().brandGuidelineId).toBe(101);
     expect(routerSpy.navigate).toHaveBeenCalledWith(['/video']);
+
+    const audioStateService = TestBed.inject(AudioStateService);
+    component.useInStudio(kits[1], 'audio');
+    expect(audioStateService.getState().useBrandGuidelines).toBeTrue();
+    expect(audioStateService.getState().brandGuidelineId).toBe(102);
+    expect(routerSpy.navigate).toHaveBeenCalledWith(['/audio']);
   });
 
   it('handles manual creation from Add dialog and inline editing from card Edit action', () => {

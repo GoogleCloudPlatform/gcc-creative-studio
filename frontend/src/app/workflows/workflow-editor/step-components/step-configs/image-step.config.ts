@@ -163,6 +163,13 @@ export const IMAGE_STEP_CONFIG: StepConfig = {
       defaultValue: false,
     },
     {
+      name: 'apply_brand_style_on_edit',
+      label: 'Apply brand style to edit',
+      type: 'checkbox',
+      defaultValue: false,
+      hidden: true,
+    },
+    {
       name: 'upscale_factor',
       label: 'Upscale Factor',
       type: 'select',

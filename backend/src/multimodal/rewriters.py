@@ -66,7 +66,7 @@ The User Prompt to rewrite:
 '{}'
 """
 
-REWRITE_AUDIO_TEXT_PROMPT_TEMPLATE = """Please rewrite and enrich the following prompt so it is ideal for an AI music generator. Expand it into a clear, cohesive 2 to 4 sentence musical brief that preserves the user's core intent while specifying the musical genre/style, lead and accompaniment instruments, tempo (BPM) and rhythmic feel, mood/atmosphere, arrangement dynamics, and studio production quality. Preserve the user's vocal and lyrical intent: if the prompt includes lyrics, singing, or songwriting themes, preserve any provided lyrics verbatim and enrich the vocal delivery and musical backing; only specify an instrumental arrangement when the user asks for instrumental/background music or describes purely instrumental cues. If reference images are attached, translate their visual mood, setting, energy, and atmosphere into musical elements. Respect any elements listed to avoid without appending a separate 'Avoid:' footer. Do NOT mention real artist names, bands, or copyrighted songs, and avoid visual scenes, camera directions, or non-musical sound effects.
+REWRITE_AUDIO_TEXT_PROMPT_TEMPLATE = """Please rewrite and enrich the following prompt so it is ideal for an AI music generator. Expand it into a clear, cohesive 2 to 4 sentence musical brief that preserves the user's core intent while specifying the musical genre/style, lead and accompaniment instruments, tempo (BPM) and rhythmic feel, mood/atmosphere, arrangement dynamics, and studio production quality. Preserve the user's vocal and lyrical intent: if the prompt includes lyrics, singing, or songwriting themes, preserve any provided lyrics verbatim and enrich the vocal delivery and musical backing; only specify an instrumental arrangement when the user asks for instrumental/background music or describes purely instrumental cues. If reference images are attached, translate their visual mood, setting, energy, and atmosphere into musical elements. When brand sonic guidelines are provided, weave `**Audio & Sonic Style:**` (or `**Tone of Voice:**`) into the genre, mood, instrumentation, tempo, and production feel, and honor all `**Avoid:**` rules. Respect any elements listed to avoid without appending a separate 'Avoid:' footer. Do NOT mention real artist names, bands, or copyrighted songs, and avoid visual scenes, camera directions, or non-musical sound effects.
 
 IMPORTANT!!: JUST RETURN THE REWRITTEN PROMPT DIRECTLY, YOU DON'T NEED TO CLARIFY THAT.
 
@@ -86,6 +86,7 @@ ITERATE_AUDIO_TEXT_PROMPT_TEMPLATE = """Listen carefully to the attached referen
   - Otherwise, if the reference audio or prior metadata contains vocals/lyrics (or the user asks to add vocals) and the user has NOT asked for an instrumental version: append a dedicated `Lyrics:` block after the section timeline organized by section labels (`Verse 1:`, `Chorus:`, etc.), preserving unchanged lyrics verbatim, revising or continuing only the requested lines/sections, and using parenthetical cues like `(moving on)` or `(soft oohs)` for backing vocals, echoes, or ad-libs.
   - If the reference audio is instrumental and the user does not ask for vocals, keep the arrangement strictly instrumental with no `Lyrics:` block.
 - If reference images are also attached, weave their visual mood, energy, and atmosphere into the musical progression.
+- When brand sonic guidelines are provided, keep the evolved track aligned with `**Audio & Sonic Style:**` (or `**Tone of Voice:**`) and honor all `**Avoid:**` rules.
 - Respect any elements listed to avoid without appending a separate 'Avoid:' footer.
 - Do NOT mention real artist names, bands, or copyrighted songs, and avoid visual scenes, camera directions, or non-musical sound effects.
 
@@ -100,6 +101,8 @@ REWRITE_IMAGE_JSON_PROMPT_TEMPLATE = """Write a prompt for a text-to-image model
 Do not generate images, provide only the rewritten prompt.
 
 **Crucial Instruction:** If a 'Target Model' or 'Generation Model' is specified in the user's prompt, you **MUST** use that exact model name for the 'target_model' field in the JSON output. Do not change or replace it.
+
+**Brand Guidelines Rule:** When brand guidelines are provided in the input, translate any `**Brand Colors:**` hex codes into natural visual color descriptions inside `visual_style.color_palette` (preserving the exact brand hues), weave `**Image Style:**` into `visual_style` and `photography_directives`, and map all `**Avoid:**` rules into `constraints.negative_prompts` without introducing forbidden elements.
 
 Example 1 of prompts:
 {
@@ -249,6 +252,7 @@ Do not generate videos, provide only the rewritten prompt.
 2. **Aspect Ratio**: If an 'Aspect Ratio' (e.g., '9:16', '16:9', '1:1') is specified in the user's prompt, you **MUST** strictly adhere to it in 'resolution_and_format', camera directives, and 'final_summary_prompt'.
    - If '9:16' (portrait/vertical) is specified, you MUST specify '9:16 portrait' (vertical format) in 'resolution_and_format' and describe a vertical video in 'final_summary_prompt'. NEVER return 16:9 widescreen when 9:16 is requested.
    - If '16:9' (landscape/horizontal) is specified, specify '16:9 widescreen' in 'resolution_and_format'.
+3. **Brand Guidelines**: When brand guidelines are provided in the input, translate any `**Brand Colors:**` hex codes into natural visual color descriptions inside `visual_style.color_palette` (preserving exact brand hues), apply `**Video Style:**` to lighting, camera motion, and mood, and map all `**Avoid:**` rules into `constraints.negative_prompts` without introducing forbidden elements.
 
 Example 1 of prompts (Widescreen 16:9 / 21:9 for Veo):
 {

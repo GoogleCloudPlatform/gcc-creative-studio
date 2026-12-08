@@ -96,6 +96,12 @@ export const GENERATE_AUDIO_STEP_CONFIG: StepConfig = {
       type: 'text',
       defaultValue: '',
     },
+    {
+      name: 'brand_guidelines',
+      label: 'Brand Guidelines',
+      type: 'brand_guideline',
+      defaultValue: false,
+    },
   ],
   outputs: [
     {

@@ -1511,6 +1511,9 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
       aspect_ratio: mode === 'generate_image' || mode === 'edit_image',
       resolution: mode === 'generate_image' || mode === 'edit_image',
       brand_guidelines: mode === 'generate_image' || mode === 'edit_image',
+      apply_brand_style_on_edit:
+        mode === 'edit_image' &&
+        !!this.stepForm.get('settings.brand_guidelines')?.value,
       upscale_factor: mode === 'upscale_image',
       enhance_input_image: mode === 'upscale_image',
       image_preservation_factor: mode === 'upscale_image',
@@ -1548,6 +1551,14 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
         setting.hidden = !settingVisibility[setting.name];
       }
     });
+    if (mode !== 'edit_image') {
+      const applyEditControl = this.stepForm.get(
+        'settings.apply_brand_style_on_edit',
+      );
+      if (applyEditControl?.value) {
+        applyEditControl.setValue(false, {emitEvent: false});
+      }
+    }
 
     // Update aspect ratio 'auto' option enabled state based on mode
     if (this.localConfig?.type === 'image') {
@@ -1907,6 +1918,12 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
     if (!settings.contains('brand_guideline_id')) {
       settings.addControl('brand_guideline_id', this.fb.control(null));
     }
+    if (
+      this.localConfig?.type === NodeTypes.IMAGE &&
+      !settings.contains('apply_brand_style_on_edit')
+    ) {
+      settings.addControl('apply_brand_style_on_edit', this.fb.control(false));
+    }
 
     const syncFromControls = () => {
       const enabled = !!settings.get('brand_guidelines')?.value;
@@ -1919,6 +1936,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
         enabled,
         guidelineId: enabled ? parsedId : null,
       });
+      this.syncApplyBrandStyleOnEditSetting(settings);
     };
 
     syncFromControls();
@@ -1967,8 +1985,35 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
     enabledControl?.markAsDirty();
     idControl?.setValue(guidelineId);
     idControl?.markAsDirty();
+    if (!enabled && settings.contains('apply_brand_style_on_edit')) {
+      const applyEditControl = settings.get('apply_brand_style_on_edit');
+      applyEditControl?.setValue(false);
+      applyEditControl?.markAsDirty();
+    }
+    this.syncApplyBrandStyleOnEditSetting(settings);
     this.stepForm.markAsDirty();
     this.brandSelectionState.set({enabled, guidelineId});
+  }
+
+  private syncApplyBrandStyleOnEditSetting(settings: FormGroup): void {
+    if (this.localConfig?.type !== NodeTypes.IMAGE) {
+      return;
+    }
+    const setting = this.localConfig.settings.find(
+      s => s.name === 'apply_brand_style_on_edit',
+    );
+    const mode = settings.get('mode')?.value || 'generate_image';
+    const brandEnabled = !!settings.get('brand_guidelines')?.value;
+    const visible = mode === 'edit_image' && brandEnabled;
+    if (setting) {
+      setting.hidden = !visible;
+    }
+    if (!visible) {
+      const applyEditControl = settings.get('apply_brand_style_on_edit');
+      if (applyEditControl?.value) {
+        applyEditControl.setValue(false, {emitEvent: false});
+      }
+    }
   }
 
   private initializeInputMode(

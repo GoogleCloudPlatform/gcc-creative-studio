@@ -198,6 +198,8 @@ class GenerateTextSettings(BaseModel):
     model: str
     temperature: float
     google_search: bool = False
+    brand_guidelines: bool = False
+    brand_guideline_id: PositiveInt | None = None
 
     @field_validator("model", mode="before")
     @classmethod
@@ -205,6 +207,14 @@ class GenerateTextSettings(BaseModel):
         if isinstance(value, (str, Enum)):
             return normalize_retired_text_model(value)
         return value
+
+    @model_validator(mode="after")
+    def _validate_brand_guideline_pin(self) -> "GenerateTextSettings":
+        if self.brand_guideline_id is not None and not self.brand_guidelines:
+            raise ValueError(
+                "brand_guideline_id requires brand_guidelines=True."
+            )
+        return self
 
 
 class GenerateTextStep(BaseStep[GenerateTextInputs, GenerateTextSettings]):
@@ -264,6 +274,8 @@ class GenerateAudioInputs(BaseModel):
 class GenerateAudioSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     model: str
+    brand_guidelines: bool = False
+    brand_guideline_id: PositiveInt | None = None
     voice_name: str | None = None
     language_code: str | None = None
     negative_prompt: str | None = None
@@ -275,6 +287,14 @@ class GenerateAudioSettings(BaseModel):
         if v == "":
             return None
         return v
+
+    @model_validator(mode="after")
+    def _validate_brand_guideline_pin(self) -> "GenerateAudioSettings":
+        if self.brand_guideline_id is not None and not self.brand_guidelines:
+            raise ValueError(
+                "brand_guideline_id requires brand_guidelines=True."
+            )
+        return self
 
 
 class GenerateAudioStep(BaseStep[GenerateAudioInputs, GenerateAudioSettings]):
@@ -311,6 +331,7 @@ class ImageSettings(BaseModel):
     aspect_ratio: str | None = "1:1"
     brand_guidelines: bool = False
     brand_guideline_id: PositiveInt | None = None
+    apply_brand_style_on_edit: bool = False
     resolution: Literal["1K", "2K", "4K"] = "1K"
     upscale_factor: Literal["x2", "x3", "x4"] = "x2"
     enhance_input_image: bool = False
@@ -321,6 +342,10 @@ class ImageSettings(BaseModel):
         if self.brand_guideline_id is not None and not self.brand_guidelines:
             raise ValueError(
                 "brand_guideline_id requires brand_guidelines=True."
+            )
+        if self.apply_brand_style_on_edit and not self.brand_guidelines:
+            raise ValueError(
+                "apply_brand_style_on_edit requires brand_guidelines=True."
             )
         return self
 

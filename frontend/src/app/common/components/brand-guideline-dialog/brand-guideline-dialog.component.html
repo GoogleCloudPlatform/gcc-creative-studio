@@ -106,59 +106,114 @@
       </div>
     }
 
-    @if (data.guideline.toneOfVoiceSummary) {
+    @if (data.guideline.brandDonts?.length) {
       <div class="detail-section">
-        <strong>Tone of Voice:</strong>
-        @if (isToneOfVoiceExpanded) {
-          <markdown
-            [data]="data.guideline.toneOfVoiceSummary"
-            class="markdown-content"
-          ></markdown>
+        <div class="flex items-center gap-1.5">
+          <strong>Brand Don'ts &amp; Guardrails:</strong>
+          <span class="text-xs text-neutral-400">
+            ({{ data.guideline.brandDonts?.length }})
+          </span>
+        </div>
+        <div class="flex flex-wrap gap-1.5 mt-2">
+          @for (rule of visibleBrandDonts(); track rule) {
+            <span class="dont-pill">
+              <mat-icon class="dont-pill-icon" aria-hidden="true"
+                >block</mat-icon
+              >
+              <span>{{ rule }}</span>
+            </span>
+          }
+        </div>
+        @if ((data.guideline.brandDonts?.length ?? 0) > maxCollapsedDonts) {
           <button
-            (click)="toggleToneOfVoiceExpansion()"
-            class="text-blue-400 hover:text-blue-300 text-sm mt-1"
+            type="button"
+            (click)="toggleBrandDontsExpansion()"
+            class="text-blue-400 hover:text-blue-300 text-xs mt-2"
           >
-            Show less
+            {{
+              isBrandDontsExpanded()
+                ? 'Show less'
+                : 'Show +' + hiddenBrandDontsCount() + ' more'
+            }}
           </button>
+        }
+      </div>
+    }
+
+    @if (data.guideline.status === JobStatus.COMPLETED) {
+      <div class="detail-section">
+        <strong class="block">Prompt Directives by Medium:</strong>
+        @if (availableMediumTabs().length) {
+          <div class="mt-2">
+            <div class="medium-tabs-strip" role="tablist">
+              @for (tab of availableMediumTabs(); track tab.key) {
+                <button
+                  type="button"
+                  role="tab"
+                  class="medium-tab-btn"
+                  [class.active]="activeMediumTabKey() === tab.key"
+                  [attr.aria-selected]="activeMediumTabKey() === tab.key"
+                  (click)="selectMediumTab(tab.key)"
+                >
+                  {{ tab.label }}
+                </button>
+              }
+            </div>
+          </div>
+          <div class="medium-directive-box mt-2">
+            {{ activeMediumTabContent() }}
+          </div>
         } @else {
-          <p class="line-clamp-3">
-            {{ toneOfVoicePreview }}
+          <p class="text-xs text-neutral-400 mt-1.5 mb-0">
+            Using the general Visual Style summary as fallback for image and
+            video prompts. Click <strong>Edit</strong> to customize concise
+            per-medium directives.
           </p>
-          <button
-            (click)="toggleToneOfVoiceExpansion()"
-            class="text-blue-400 hover:text-blue-300 text-sm mt-1"
-          >
-            Show more
-          </button>
         }
       </div>
     }
 
     @if (data.guideline.visualStyleSummary) {
       <div class="detail-section">
-        <strong>Visual Style:</strong>
-        @if (isVisualStyleExpanded) {
+        <strong class="block">Visual Style:</strong>
+        <div
+          class="markdown-box mt-1.5"
+          [class.collapsed]="!isVisualStyleExpanded"
+        >
           <markdown
             [data]="data.guideline.visualStyleSummary"
             class="markdown-content"
           ></markdown>
-          <button
-            (click)="toggleVisualStyleExpansion()"
-            class="text-blue-400 hover:text-blue-300 text-sm mt-1"
-          >
-            Show less
-          </button>
-        } @else {
-          <p class="line-clamp-3">
-            {{ visualStylePreview }}
-          </p>
-          <button
-            (click)="toggleVisualStyleExpansion()"
-            class="text-blue-400 hover:text-blue-300 text-sm mt-1"
-          >
-            Show more
-          </button>
-        }
+        </div>
+        <button
+          type="button"
+          (click)="toggleVisualStyleExpansion()"
+          class="text-blue-400 hover:text-blue-300 text-xs mt-1.5"
+        >
+          {{ isVisualStyleExpanded ? 'Show less' : 'Show more' }}
+        </button>
+      </div>
+    }
+
+    @if (data.guideline.toneOfVoiceSummary) {
+      <div class="detail-section">
+        <strong class="block">Tone of Voice:</strong>
+        <div
+          class="markdown-box mt-1.5"
+          [class.collapsed]="!isToneOfVoiceExpanded"
+        >
+          <markdown
+            [data]="data.guideline.toneOfVoiceSummary"
+            class="markdown-content"
+          ></markdown>
+        </div>
+        <button
+          type="button"
+          (click)="toggleToneOfVoiceExpansion()"
+          class="text-blue-400 hover:text-blue-300 text-xs mt-1.5"
+        >
+          {{ isToneOfVoiceExpanded ? 'Show less' : 'Show more' }}
+        </button>
       </div>
     }
 
@@ -203,6 +258,10 @@
         <button mat-stroked-button type="button" (click)="onUseIn('video')">
           <mat-icon>movie</mat-icon>
           Video
+        </button>
+        <button mat-stroked-button type="button" (click)="onUseIn('audio')">
+          <mat-icon>music_note</mat-icon>
+          Audio
         </button>
       </div>
     }
@@ -397,6 +456,148 @@
         }
       </div>
 
+      <!-- Brand Don'ts & Guardrails Chip Editor -->
+      <div class="palette-editor">
+        <div class="flex items-center justify-between mb-2">
+          <label class="text-xs font-medium text-neutral-300">
+            Brand Don'ts &amp; Guardrails (optional)
+          </label>
+          <span class="text-xs text-neutral-500">
+            {{ brandDonts().length }} / {{ maxBrandDonts }}
+          </span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            class="dont-text-input flex-1 min-w-[200px]"
+            placeholder="e.g. neon gradients, cartoon outlines, busy text"
+            [attr.maxlength]="maxBrandDontLength"
+            aria-label="Brand don't rule"
+            [value]="dontInput()"
+            (input)="onDontInputChange($any($event.target).value)"
+            (keydown.enter)="addBrandDont($event)"
+          />
+          <button type="button" mat-stroked-button (click)="addBrandDont()">
+            <mat-icon>add</mat-icon>
+            Add Rule
+          </button>
+        </div>
+
+        @if (dontError()) {
+          <p class="text-xs text-red-400 mt-1.5 mb-0">{{ dontError() }}</p>
+        }
+
+        @if (brandDonts().length) {
+          <div class="flex flex-wrap gap-1.5 mt-2.5">
+            @for (rule of brandDonts(); track rule) {
+              <span class="dont-chip">
+                <span class="text-xs">{{ rule }}</span>
+                <button
+                  type="button"
+                  class="palette-chip-remove"
+                  [attr.aria-label]="'Remove ' + rule"
+                  (click)="removeBrandDont(rule)"
+                >
+                  <mat-icon>close</mat-icon>
+                </button>
+              </span>
+            }
+          </div>
+        }
+      </div>
+
+      <!-- Collapsible Per-Medium Prompt Directives -->
+      <div class="medium-accordion">
+        <button
+          type="button"
+          class="medium-accordion-header"
+          [attr.aria-expanded]="showMediumDirectives()"
+          (click)="toggleMediumDirectives()"
+        >
+          <span class="flex items-center gap-2">
+            <mat-icon class="accordion-chevron">{{
+              showMediumDirectives() ? 'expand_less' : 'expand_more'
+            }}</mat-icon>
+            <span class="text-xs font-medium text-neutral-200">
+              Per-Medium Prompt Directives (Optional)
+            </span>
+            @if (populatedMediumDirectivesCount > 0) {
+              <span class="medium-count-badge">
+                {{ populatedMediumDirectivesCount }} set
+              </span>
+            }
+          </span>
+          <span class="text-[11px] text-neutral-400">
+            Concise instructions fed directly to each generator
+          </span>
+        </button>
+
+        @if (showMediumDirectives()) {
+          <div class="medium-accordion-body flex flex-col gap-3 pt-3">
+            <mat-form-field appearance="outline">
+              <mat-label>Image Prompt Guidance</mat-label>
+              <textarea
+                matInput
+                formControlName="imageGuidance"
+                rows="3"
+                [attr.maxlength]="maxMediumGuidanceLength"
+                placeholder="Concise (~120–250 words) still-image directives: lighting, framing, textures, photography style..."
+              ></textarea>
+              <mat-hint align="end">
+                {{ (manualForm.get('imageGuidance')?.value || '').length }} /
+                {{ maxMediumGuidanceLength }}
+              </mat-hint>
+            </mat-form-field>
+
+            <mat-form-field appearance="outline">
+              <mat-label>Video Prompt Guidance</mat-label>
+              <textarea
+                matInput
+                formControlName="videoGuidance"
+                rows="3"
+                [attr.maxlength]="maxMediumGuidanceLength"
+                placeholder="Concise (~120–250 words) video directives: camera motion, pacing, lighting transitions, cinematic mood..."
+              ></textarea>
+              <mat-hint align="end">
+                {{ (manualForm.get('videoGuidance')?.value || '').length }} /
+                {{ maxMediumGuidanceLength }}
+              </mat-hint>
+            </mat-form-field>
+
+            <mat-form-field appearance="outline">
+              <mat-label>Audio Prompt Guidance</mat-label>
+              <textarea
+                matInput
+                formControlName="audioGuidance"
+                rows="2"
+                [attr.maxlength]="maxMediumGuidanceLength"
+                placeholder="Concise sonic identity rules: musical mood, tempo, instrumentation, narrator persona..."
+              ></textarea>
+              <mat-hint align="end">
+                {{ (manualForm.get('audioGuidance')?.value || '').length }} /
+                {{ maxMediumGuidanceLength }}
+              </mat-hint>
+            </mat-form-field>
+
+            <mat-form-field appearance="outline">
+              <mat-label>Copywriting Prompt Guidance</mat-label>
+              <textarea
+                matInput
+                formControlName="copyGuidance"
+                rows="2"
+                [attr.maxlength]="maxMediumGuidanceLength"
+                placeholder="Concise copywriting rules: brand vocabulary, phrasing, mandatory disclaimers..."
+              ></textarea>
+              <mat-hint align="end">
+                {{ (manualForm.get('copyGuidance')?.value || '').length }} /
+                {{ maxMediumGuidanceLength }}
+              </mat-hint>
+            </mat-form-field>
+          </div>
+        }
+      </div>
+
       <mat-form-field appearance="outline">
         <mat-label>Visual Style Summary</mat-label>
         <textarea
@@ -419,7 +620,7 @@
 
       @if (!hasManualContent) {
         <p class="text-xs text-amber-300 m-0">
-          Provide at least a Visual Style Summary or Tone of Voice Summary.
+          Provide at least one style, voice, or per-medium guidance summary.
         </p>
       }
 

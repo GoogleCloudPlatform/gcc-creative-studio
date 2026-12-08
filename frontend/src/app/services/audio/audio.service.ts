@@ -45,6 +45,9 @@ export interface CreateAudioDto {
   model: GenerationModelEnum;
   prompt: string;
   workspaceId: number;
+  contextWorkspaceId?: number;
+  useBrandGuidelines?: boolean;
+  brandGuidelineId?: number | null;
 
   // Lyria Specific
   enhancePrompt?: boolean;

@@ -1021,7 +1021,11 @@ class WorkflowService:
                 mode = getattr(settings, "mode", "generate_image")
                 if mode not in ("generate_image", "edit_image"):
                     continue
-            elif step_type != NodeTypes.GENERATE_VIDEO:
+            elif step_type not in (
+                NodeTypes.GENERATE_VIDEO,
+                NodeTypes.GENERATE_TEXT,
+                NodeTypes.GENERATE_AUDIO,
+            ):
                 continue
             if getattr(settings, "brand_guidelines", False):
                 gid = getattr(settings, "brand_guideline_id", None)

@@ -279,8 +279,13 @@ describe('BrandGuidelineService', () => {
         description: 'Direct palette',
         tags: ['core'],
         colorPalette: ['#1A73E8'],
+        brandDonts: ['neon colors'],
         visualStyleSummary: 'Bright minimalist studio photography.',
         toneOfVoiceSummary: null,
+        imageGuidance: 'Editorial studio photography.',
+        videoGuidance: 'Slow cinematic dolly.',
+        audioGuidance: null,
+        copyGuidance: 'Short active copy.',
         isDefault: true,
       })
       .subscribe();
@@ -294,8 +299,13 @@ describe('BrandGuidelineService', () => {
       description: 'Direct palette',
       tags: ['core'],
       color_palette: ['#1A73E8'],
+      brand_donts: ['neon colors'],
       visual_style_summary: 'Bright minimalist studio photography.',
       tone_of_voice_summary: null,
+      image_guidance: 'Editorial studio photography.',
+      video_guidance: 'Slow cinematic dolly.',
+      audio_guidance: null,
+      copy_guidance: 'Short active copy.',
       is_default: true,
     });
 
@@ -331,7 +341,9 @@ describe('BrandGuidelineService', () => {
       .updateBrandGuideline(40, {
         name: 'Updated Name',
         colorPalette: ['#FFFFFF'],
+        brandDonts: ['clutter'],
         visualStyleSummary: 'Refined visual',
+        imageGuidance: 'Refined image directive',
       })
       .subscribe();
 
@@ -340,7 +352,9 @@ describe('BrandGuidelineService', () => {
     expect(req.request.body).toEqual({
       name: 'Updated Name',
       color_palette: ['#FFFFFF'],
+      brand_donts: ['clutter'],
       visual_style_summary: 'Refined visual',
+      image_guidance: 'Refined image directive',
     });
 
     req.flush({

@@ -3086,3 +3086,240 @@ class TestAudioServiceRevisionLineage:
 
         assert mock_lineage.await_args.kwargs["explicit_parent_id"] is None
         assert mock_lineage.await_args.kwargs["source_media_items"] is None
+
+    @pytest.mark.anyio
+    async def test_start_audio_generation_authorizes_brand_guideline_and_propagates_context_workspace(
+        self, audio_service, mock_media_repo, sample_user
+    ):
+        from src.galleries.revision_lineage import RevisionLineage
+        from src.workspaces.generation_workspace import GenerationContext
+
+        async def _create(item: MediaItemModel) -> MediaItemModel:
+            item.id = 820
+            return item
+
+        mock_media_repo.create.side_effect = _create
+        mock_executor = MagicMock()
+        dto = CreateAudioDto(
+            workspace_id=11,
+            context_workspace_id=30,
+            prompt="Warm uplifting acoustic track",
+            model=GenerationModelEnum.LYRIA_3_CLIP_PREVIEW,
+            use_brand_guidelines=True,
+            brand_guideline_id=44,
+        )
+
+        with (
+            patch(
+                "src.audios.audio_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value=set()),
+            ),
+            patch(
+                "src.audios.audio_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(11, 30, None)),
+            ) as mock_resolve,
+            patch(
+                "src.audios.audio_service.ensure_can_use_brand_guideline",
+                new=AsyncMock(return_value=None),
+            ) as mock_brand_auth,
+            patch(
+                "src.audios.audio_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(None, None, 1, None)
+                ),
+            ),
+        ):
+            await audio_service.start_audio_generation_job(
+                request_dto=dto,
+                user=sample_user,
+                executor=mock_executor,
+            )
+
+        assert mock_resolve.await_args.kwargs["context_workspace_id"] == 30
+        mock_brand_auth.assert_awaited_once_with(
+            mock_media_repo.db, sample_user, 44, 30
+        )
+        worker_dto = mock_executor.submit.call_args.args[2]
+        assert worker_dto.workspace_id == 11
+        assert worker_dto.context_workspace_id == 30
+        assert worker_dto.use_brand_guidelines is True
+        assert worker_dto.brand_guideline_id == 44
+        allowed_ws = mock_executor.submit.call_args.args[5]
+        assert 30 in allowed_ws
+
+    @staticmethod
+    def _patch_audio_worker(mock_media_repo, mock_gemini, mock_gcs):
+        from contextlib import ExitStack
+
+        db_ctx = MagicMock()
+        db_factory = MagicMock()
+        db_factory.return_value.__aenter__ = AsyncMock(return_value=AsyncMock())
+        db_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+        db_ctx.__aenter__ = AsyncMock(return_value=db_factory)
+        db_ctx.__aexit__ = AsyncMock(return_value=False)
+
+        stack = ExitStack()
+        for target, kwargs in (
+            ("src.database.WorkerDatabase", {"return_value": db_ctx}),
+            (
+                "src.audios.audio_service.MediaRepository",
+                {"return_value": mock_media_repo},
+            ),
+            (
+                "src.audios.audio_service.BrandGuidelineRepository",
+                {"return_value": MagicMock()},
+            ),
+            (
+                "src.audios.audio_service.SourceAssetRepository",
+                {"return_value": MagicMock()},
+            ),
+            (
+                "src.audios.audio_service.GeminiService",
+                {"return_value": mock_gemini},
+            ),
+            ("src.audios.audio_service.GcsService", {"return_value": mock_gcs}),
+            ("src.audios.audio_service.vertexai.init", {}),
+            (
+                "src.audios.audio_service.extract_audio_waveform_and_duration",
+                {"return_value": ([0.4], 3.0)},
+            ),
+            (
+                "src.audios.audio_service.record_lineage_safely",
+                {"new": AsyncMock()},
+            ),
+        ):
+            stack.enter_context(patch(target, **kwargs))
+        return stack
+
+    def test_lyria2_worker_applies_brand_audio_guidance_and_merged_negative_prompt(
+        self,
+    ):
+        """Lyria 2 direct generation uses branded music prompt and merged negative_prompt."""
+        import base64
+
+        from google.protobuf import json_format
+
+        from src.multimodal.gemini_service import BrandPromptContext
+
+        dto = CreateAudioDto(
+            workspace_id=11,
+            context_workspace_id=30,
+            model=GenerationModelEnum.LYRIA_002,
+            prompt="Warm kitchen loop",
+            negative_prompt="drums",
+            use_brand_guidelines=True,
+            brand_guideline_id=44,
+            metadata_generation_model=None,
+        )
+        mock_media_repo = AsyncMock()
+        mock_gcs = MagicMock()
+        mock_gcs.store_to_gcs.return_value = "gs://bucket/lyria.wav"
+        mock_gemini = MagicMock()
+        mock_gemini.apply_brand_guidelines = AsyncMock(
+            return_value=BrandPromptContext(
+                prompt="Follow these brand guidelines when generating:\n**Audio & Sonic Style:** Bright acoustic\n\n---\n\nWarm kitchen loop",
+                negative_prompt="drums, heavy metal",
+            )
+        )
+        mock_pred = MagicMock()
+        mock_pred.predictions = [
+            {"bytesBase64Encoded": base64.b64encode(b"RIFF....").decode()}
+        ]
+        mock_ai_client = MagicMock()
+        mock_ai_client.predict.return_value = mock_pred
+
+        with (
+            self._patch_audio_worker(mock_media_repo, mock_gemini, mock_gcs),
+            patch(
+                "src.audios.audio_service.aiplatform.gapic.PredictionServiceClient",
+                return_value=mock_ai_client,
+            ),
+        ):
+            _process_audio_in_background(901, dto, "u@example.com", 1)
+
+        sent_instance = json_format.MessageToDict(
+            mock_ai_client.predict.call_args.kwargs["instances"][0]
+        )
+        assert (
+            "**Audio & Sonic Style:** Bright acoustic"
+            in sent_instance["prompt"]
+        )
+        assert sent_instance["negative_prompt"] == "drums, heavy metal"
+        # Saved MediaItem update persists effective prompt but does NOT overwrite negative_prompt
+        update_payload = mock_media_repo.update.await_args.args[1]
+        assert "negative_prompt" not in update_payload
+        assert (
+            "**Audio & Sonic Style:** Bright acoustic"
+            in update_payload["prompt"]
+        )
+
+    def test_gemini_tts_applies_brand_delivery_and_chirp_stays_verbatim(self):
+        """Gemini TTS wraps brand vocal delivery around verbatim text; Chirp 3 speaks text verbatim."""
+        gemini_dto = CreateAudioDto(
+            workspace_id=11,
+            context_workspace_id=30,
+            model=GenerationModelEnum.GEMINI_2_5_FLASH_TTS,
+            prompt="Welcome home to everyday comfort.",
+            use_brand_guidelines=True,
+            brand_guideline_id=44,
+            metadata_generation_model=None,
+        )
+        mock_media_repo = AsyncMock()
+        mock_gcs = MagicMock()
+        mock_gcs.store_to_gcs.return_value = "gs://bucket/tts.wav"
+        mock_gemini = MagicMock()
+        mock_gemini.resolve_tts_brand_direction = AsyncMock(
+            return_value="Deliver the spoken performance following these brand voice guidelines:\nSonic & Vocal Style: Warm and friendly."
+        )
+        fake_part = MagicMock()
+        fake_part.inline_data.data = b"\x00\x01" * 100
+        fake_resp = MagicMock()
+        fake_resp.candidates = [MagicMock(content=MagicMock(parts=[fake_part]))]
+        mock_genai_client = MagicMock()
+        mock_genai_client.models.generate_content.return_value = fake_resp
+
+        with (
+            self._patch_audio_worker(mock_media_repo, mock_gemini, mock_gcs),
+            patch(
+                "src.audios.audio_service.GenAIModelSetup.get_global_client",
+                return_value=mock_genai_client,
+            ),
+        ):
+            _process_audio_in_background(902, gemini_dto, "u@example.com", 1)
+
+        sent_contents = (
+            mock_genai_client.models.generate_content.call_args.kwargs[
+                "contents"
+            ][0]
+        )
+        assert "Warm and friendly." in sent_contents
+        assert "without reading the instructions above" in sent_contents
+        assert "Welcome home to everyday comfort." in sent_contents
+
+        # Chirp 3 must NEVER inject brand instructions into SynthesisInput.text
+        chirp_dto = CreateAudioDto(
+            workspace_id=11,
+            context_workspace_id=30,
+            model=GenerationModelEnum.CHIRP_3,
+            prompt="Welcome home to everyday comfort.",
+            use_brand_guidelines=True,
+            brand_guideline_id=44,
+            metadata_generation_model=None,
+        )
+        mock_tts_client = MagicMock()
+        mock_tts_client.synthesize_speech.return_value = MagicMock(
+            audio_content=b"RIFF...."
+        )
+        with (
+            self._patch_audio_worker(mock_media_repo, mock_gemini, mock_gcs),
+            patch(
+                "src.audios.audio_service.texttospeech.TextToSpeechClient",
+                return_value=mock_tts_client,
+            ),
+        ):
+            _process_audio_in_background(903, chirp_dto, "u@example.com", 1)
+
+        synth_input = mock_tts_client.synthesize_speech.call_args.kwargs[
+            "input"
+        ]
+        assert synth_input.text == "Welcome home to everyday comfort."

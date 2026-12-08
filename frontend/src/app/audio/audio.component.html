@@ -240,6 +240,12 @@
           </mat-menu>
         </div>
       }
+
+      <app-brand-guideline-picker
+        [useBrandGuidelines]="useBrandGuidelines"
+        [selectedGuidelineId]="brandGuidelineId"
+        (selectionChange)="onBrandGuidelineSelectionChange($event)"
+      ></app-brand-guideline-picker>
     </div>
 
     <!-- Prompt Generator -->

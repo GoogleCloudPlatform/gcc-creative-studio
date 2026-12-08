@@ -25,6 +25,9 @@ from pydantic import (
 )
 
 HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+MAX_BRAND_DONTS = 30
+MAX_BRAND_DONT_LENGTH = 120
+MAX_MEDIUM_GUIDANCE_LENGTH = 2500
 
 
 def _normalize_optional_text(value: str | None) -> str | None:
@@ -39,6 +42,25 @@ def _normalize_tags(tags: list[str] | None) -> list[str]:
         return []
     cleaned = (t.replace("\x00", "").strip() for t in tags if t)
     return list(dict.fromkeys(t for t in cleaned if t))
+
+
+def _normalize_brand_donts(items: list[str] | None) -> list[str]:
+    """Strips whitespace/NUL bytes and deduplicates case-insensitively."""
+    if not items:
+        return []
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in items:
+        if not isinstance(raw, str):
+            continue
+        cleaned = " ".join(raw.replace("\x00", "").split())
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            normalized.append(cleaned)
+    return normalized
 
 
 def _normalize_color_palette(colors: list[str] | None) -> list[str]:
@@ -61,6 +83,16 @@ def _normalize_color_palette(colors: list[str] | None) -> list[str]:
             seen.add(upper)
             normalized.append(upper)
     return normalized
+
+
+CONTENT_FIELDS = (
+    "visual_style_summary",
+    "tone_of_voice_summary",
+    "image_guidance",
+    "video_guidance",
+    "audio_guidance",
+    "copy_guidance",
+)
 
 
 class CreateManualBrandGuidelineDto(BaseModel):
@@ -107,6 +139,33 @@ class CreateManualBrandGuidelineDto(BaseModel):
         max_length=100000,
         description="Summary of the brand's visual identity (Markdown supported).",
     )
+    brand_donts: list[
+        Annotated[str, Field(max_length=MAX_BRAND_DONT_LENGTH)]
+    ] = Field(
+        default_factory=list,
+        max_length=MAX_BRAND_DONTS,
+        description="Explicit negative guardrails (forbidden styles, colors, or clichés).",
+    )
+    image_guidance: str | None = Field(
+        default=None,
+        max_length=MAX_MEDIUM_GUIDANCE_LENGTH,
+        description="Concise prompt-ready guidance for still imagery.",
+    )
+    video_guidance: str | None = Field(
+        default=None,
+        max_length=MAX_MEDIUM_GUIDANCE_LENGTH,
+        description="Concise prompt-ready guidance for video generation.",
+    )
+    audio_guidance: str | None = Field(
+        default=None,
+        max_length=MAX_MEDIUM_GUIDANCE_LENGTH,
+        description="Concise sonic identity guidance for audio generation.",
+    )
+    copy_guidance: str | None = Field(
+        default=None,
+        max_length=MAX_MEDIUM_GUIDANCE_LENGTH,
+        description="Concise copywriting rules for text generation.",
+    )
     is_default: bool | None = Field(
         default=None,
         description="Whether to mark this guideline as the workspace default.",
@@ -125,6 +184,10 @@ class CreateManualBrandGuidelineDto(BaseModel):
         "category",
         "tone_of_voice_summary",
         "visual_style_summary",
+        "image_guidance",
+        "video_guidance",
+        "audio_guidance",
+        "copy_guidance",
     )
     @classmethod
     def _strip_optional_strings(cls, v: str | None) -> str | None:
@@ -135,6 +198,11 @@ class CreateManualBrandGuidelineDto(BaseModel):
     def _clean_tags(cls, v: list[str]) -> list[str]:
         return _normalize_tags(v)
 
+    @field_validator("brand_donts")
+    @classmethod
+    def _clean_brand_donts(cls, v: list[str]) -> list[str]:
+        return _normalize_brand_donts(v)
+
     @field_validator("color_palette")
     @classmethod
     def _validate_palette(cls, v: list[str]) -> list[str]:
@@ -142,9 +210,9 @@ class CreateManualBrandGuidelineDto(BaseModel):
 
     @model_validator(mode="after")
     def _require_content(self) -> "CreateManualBrandGuidelineDto":
-        if not self.visual_style_summary and not self.tone_of_voice_summary:
+        if not any(getattr(self, field) for field in CONTENT_FIELDS):
             raise ValueError(
-                "Provide at least a Visual Style Summary or Tone of Voice Summary."
+                "Provide at least one style, voice, or per-medium guidance summary."
             )
         return self
 
@@ -190,6 +258,33 @@ class UpdateBrandGuidelineDto(BaseModel):
         max_length=100000,
         description="Updated visual style summary (null or blank to clear).",
     )
+    brand_donts: (
+        list[Annotated[str, Field(max_length=MAX_BRAND_DONT_LENGTH)]] | None
+    ) = Field(
+        default=None,
+        max_length=MAX_BRAND_DONTS,
+        description="Updated list of negative guardrails.",
+    )
+    image_guidance: str | None = Field(
+        default=None,
+        max_length=MAX_MEDIUM_GUIDANCE_LENGTH,
+        description="Updated still image guidance (null or blank to clear).",
+    )
+    video_guidance: str | None = Field(
+        default=None,
+        max_length=MAX_MEDIUM_GUIDANCE_LENGTH,
+        description="Updated video guidance (null or blank to clear).",
+    )
+    audio_guidance: str | None = Field(
+        default=None,
+        max_length=MAX_MEDIUM_GUIDANCE_LENGTH,
+        description="Updated audio guidance (null or blank to clear).",
+    )
+    copy_guidance: str | None = Field(
+        default=None,
+        max_length=MAX_MEDIUM_GUIDANCE_LENGTH,
+        description="Updated copywriting guidance (null or blank to clear).",
+    )
 
     @field_validator("name")
     @classmethod
@@ -206,6 +301,10 @@ class UpdateBrandGuidelineDto(BaseModel):
         "category",
         "tone_of_voice_summary",
         "visual_style_summary",
+        "image_guidance",
+        "video_guidance",
+        "audio_guidance",
+        "copy_guidance",
     )
     @classmethod
     def _strip_optional_strings(cls, v: str | None) -> str | None:
@@ -218,6 +317,13 @@ class UpdateBrandGuidelineDto(BaseModel):
             return None
         return _normalize_tags(v)
 
+    @field_validator("brand_donts")
+    @classmethod
+    def _clean_brand_donts(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return None
+        return _normalize_brand_donts(v)
+
     @field_validator("color_palette")
     @classmethod
     def _validate_palette(cls, v: list[str] | None) -> list[str] | None:
@@ -229,7 +335,7 @@ class UpdateBrandGuidelineDto(BaseModel):
     def _validate_patch_fields(self) -> "UpdateBrandGuidelineDto":
         if not self.model_fields_set:
             raise ValueError("At least one field must be provided to update.")
-        for non_nullable in ("name", "tags", "color_palette"):
+        for non_nullable in ("name", "tags", "color_palette", "brand_donts"):
             if (
                 non_nullable in self.model_fields_set
                 and getattr(self, non_nullable) is None

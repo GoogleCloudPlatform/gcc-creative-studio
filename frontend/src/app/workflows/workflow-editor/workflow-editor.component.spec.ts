@@ -3648,6 +3648,19 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
               mode: 'generate_image',
               brand_guidelines: true,
               brand_guideline_id: 42,
+              apply_brand_style_on_edit: true,
+            },
+            outputs: {},
+          },
+          {
+            stepId: 'img_edit_optin',
+            type: NodeTypes.IMAGE,
+            inputs: {prompt: 'Restyle backdrop'},
+            settings: {
+              mode: 'edit_image',
+              brand_guidelines: true,
+              brand_guideline_id: 42,
+              apply_brand_style_on_edit: true,
             },
             outputs: {},
           },
@@ -3659,6 +3672,7 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
               mode: 'edit_image',
               brand_guidelines: false,
               brand_guideline_id: 42,
+              apply_brand_style_on_edit: true,
             },
             outputs: {},
           },
@@ -3670,6 +3684,7 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
               mode: 'upscale_image',
               brand_guidelines: true,
               brand_guideline_id: 42,
+              apply_brand_style_on_edit: true,
             },
             outputs: {},
           },
@@ -3684,6 +3699,29 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
             },
             outputs: {},
           },
+          {
+            stepId: 'txt_disabled',
+            type: NodeTypes.GENERATE_TEXT,
+            inputs: {prompt: 'Headline'},
+            settings: {
+              model: 'gemini-3.8-flash',
+              temperature: 0.7,
+              brand_guidelines: false,
+              brand_guideline_id: 88,
+            },
+            outputs: {},
+          },
+          {
+            stepId: 'aud_disabled',
+            type: NodeTypes.GENERATE_AUDIO,
+            inputs: {prompt: 'Jingle'},
+            settings: {
+              model: 'lyria-3-clip-preview',
+              brand_guidelines: false,
+              brand_guideline_id: 99,
+            },
+            outputs: {},
+          },
         ],
       });
 
@@ -3692,12 +3730,30 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       );
       expect(byId.get('img_pinned').settings.brand_guidelines).toBe(true);
       expect(byId.get('img_pinned').settings.brand_guideline_id).toBe(42);
+      expect(byId.get('img_pinned').settings.apply_brand_style_on_edit).toBe(
+        false,
+      );
+      expect(byId.get('img_edit_optin').settings.brand_guidelines).toBe(true);
+      expect(byId.get('img_edit_optin').settings.brand_guideline_id).toBe(42);
+      expect(
+        byId.get('img_edit_optin').settings.apply_brand_style_on_edit,
+      ).toBe(true);
       expect(byId.get('img_disabled').settings.brand_guidelines).toBe(false);
       expect(byId.get('img_disabled').settings.brand_guideline_id).toBeNull();
+      expect(byId.get('img_disabled').settings.apply_brand_style_on_edit).toBe(
+        false,
+      );
       expect(byId.get('img_upscale').settings.brand_guidelines).toBe(false);
       expect(byId.get('img_upscale').settings.brand_guideline_id).toBeNull();
+      expect(byId.get('img_upscale').settings.apply_brand_style_on_edit).toBe(
+        false,
+      );
       expect(byId.get('vid_disabled').settings.brand_guidelines).toBe(false);
       expect(byId.get('vid_disabled').settings.brand_guideline_id).toBeNull();
+      expect(byId.get('txt_disabled').settings.brand_guidelines).toBe(false);
+      expect(byId.get('txt_disabled').settings.brand_guideline_id).toBeNull();
+      expect(byId.get('aud_disabled').settings.brand_guidelines).toBe(false);
+      expect(byId.get('aud_disabled').settings.brand_guideline_id).toBeNull();
     });
   });
 });

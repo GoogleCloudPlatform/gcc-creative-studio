@@ -66,6 +66,7 @@ describe('AudioComponent', () => {
   let workspaceStateServiceSpy: {
     getActiveWorkspaceId: jasmine.Spy;
     getTargetWorkspaceParam: jasmine.Spy;
+    getReferencedGenerationWorkspaceParams: jasmine.Spy;
   };
 
   beforeEach(async () => {
@@ -76,6 +77,9 @@ describe('AudioComponent', () => {
         .and.returnValue(1),
       getTargetWorkspaceParam: jasmine
         .createSpy('getTargetWorkspaceParam')
+        .and.returnValue({workspaceId: 1}),
+      getReferencedGenerationWorkspaceParams: jasmine
+        .createSpy('getReferencedGenerationWorkspaceParams')
         .and.returnValue({workspaceId: 1}),
     };
     searchServiceSpy = jasmine.createSpyObj(
@@ -328,6 +332,7 @@ describe('AudioComponent', () => {
       sampleCount: 1,
       selectedLanguage: LanguageEnum.EN_US,
       selectedVoice: 'custom-1796336500000' as unknown as VoiceEnum,
+      useBrandGuidelines: false,
     });
     const updateSpy = audioState.updateState as jasmine.Spy;
     updateSpy.calls.reset();
@@ -981,12 +986,19 @@ describe('AudioComponent', () => {
     }
   });
 
-  it('should route generate to personal workspace without contextWorkspaceId when shared is active', () => {
+  it('should route generate to personal workspace with contextWorkspaceId and brand guidelines when shared is active', () => {
     workspaceStateServiceSpy.getActiveWorkspaceId.and.returnValue(22);
-    workspaceStateServiceSpy.getTargetWorkspaceParam.and.returnValue({
-      workspaceId: 11,
-    });
+    workspaceStateServiceSpy.getReferencedGenerationWorkspaceParams.and.returnValue(
+      {
+        workspaceId: 11,
+        contextWorkspaceId: 22,
+      },
+    );
     component.prompt = 'warm acoustic guitar';
+    component.onBrandGuidelineSelectionChange({
+      useBrandGuidelines: true,
+      brandGuidelineId: 77,
+    });
 
     component.generate();
 
@@ -994,13 +1006,17 @@ describe('AudioComponent', () => {
     const request =
       searchServiceSpy.startAudioGeneration.calls.mostRecent().args[0];
     expect(request.workspaceId).toBe(11);
-    expect('contextWorkspaceId' in request).toBeFalse();
+    expect(request.contextWorkspaceId).toBe(22);
+    expect(request.useBrandGuidelines).toBeTrue();
+    expect(request.brandGuidelineId).toBe(77);
   });
 
   it('should clear loading state when target workspace is missing', () => {
-    workspaceStateServiceSpy.getTargetWorkspaceParam.and.returnValue({
-      workspaceId: null,
-    });
+    workspaceStateServiceSpy.getReferencedGenerationWorkspaceParams.and.returnValue(
+      {
+        workspaceId: null,
+      },
+    );
     component.prompt = 'warm acoustic guitar';
 
     component.generate();

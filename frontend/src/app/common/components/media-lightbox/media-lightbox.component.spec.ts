@@ -912,5 +912,53 @@ describe('MediaLightboxComponent', () => {
       component.onAudioPause();
       expect(cancelSpy).toHaveBeenCalledWith(1);
     });
+
+    it('prefers originalPrompt over brand-prefixed prompt in the audio heading', () => {
+      const host = mountAudioItem(
+        {
+          id: 85,
+          prompt:
+            'Follow these brand guidelines when generating:\n**Audio & Sonic Style:** Pop-funk\n\n---\n\nSummer beverage launch groove',
+          originalPrompt: 'Summer beverage launch groove',
+          presignedUrls: ['https://example.com/branded.mp3'],
+        },
+        true,
+      );
+
+      const heading = host.querySelector('.audio-prompt') as HTMLElement;
+      expect(heading.textContent?.trim()).toBe('Summer beverage launch groove');
+    });
+
+    it('falls back to prompt and Untitled Audio when originalPrompt is absent', () => {
+      const host = mountAudioItem(
+        {
+          id: 86,
+          prompt: 'Warm acoustic guitar',
+          originalPrompt: '',
+          presignedUrls: ['https://example.com/plain.mp3'],
+        },
+        true,
+      );
+      expect(
+        (
+          host.querySelector('.audio-prompt') as HTMLElement
+        ).textContent?.trim(),
+      ).toBe('Warm acoustic guitar');
+
+      const emptyHost = mountAudioItem(
+        {
+          id: 87,
+          prompt: '',
+          originalPrompt: '',
+          presignedUrls: ['https://example.com/empty.mp3'],
+        },
+        true,
+      );
+      expect(
+        (
+          emptyHost.querySelector('.audio-prompt') as HTMLElement
+        ).textContent?.trim(),
+      ).toBe('Untitled Audio');
+    });
   });
 });

@@ -34,11 +34,11 @@
         <div class="audio-metadata">
             <h2
               class="audio-prompt"
-              [matTooltip]="mediaItem.prompt || ''"
-              [matTooltipDisabled]="!mediaItem.prompt"
+              [matTooltip]="audioDisplayPrompt()"
+              [matTooltipDisabled]="!audioDisplayPrompt()"
               matTooltipClass="full-prompt-tooltip"
               matTooltipShowDelay="300"
-            >{{ mediaItem.prompt || 'Untitled Audio' }}</h2>
+            >{{ audioDisplayPrompt() || 'Untitled Audio' }}</h2>
             <p class="audio-type">{{ mediaItem.mimeType }}</p>
         </div>
 

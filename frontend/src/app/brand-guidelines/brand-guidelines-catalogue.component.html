@@ -84,8 +84,8 @@
           <p class="text-sm text-neutral-400 mt-1.5 mb-0">
             Shared brand kits for
             <strong class="text-neutral-200">{{ activeWorkspace()?.name }}</strong>
-            &middot; Available to all workspace members in Image &amp; Video
-            Generation.
+            &middot; Available to all workspace members in Image, Video &amp;
+            Audio Generation.
           </p>
         </div>
 
@@ -392,6 +392,14 @@
                       class="studio-link text-blue-400 hover:text-blue-300 font-medium"
                     >
                       Video
+                    </button>
+                    <span class="text-neutral-600">&middot;</span>
+                    <button
+                      type="button"
+                      (click)="useInStudio(kit, 'audio', $event)"
+                      class="studio-link text-blue-400 hover:text-blue-300 font-medium"
+                    >
+                      Audio
                     </button>
                   </div>
                 } @else if (kit.status === JobStatus.FAILED) {

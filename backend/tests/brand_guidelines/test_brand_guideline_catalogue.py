@@ -800,3 +800,76 @@ def test_brand_guideline_controller_manual_and_patch_routes():
         json={"name": "Edited Kit", "unknown_field": 123},
     )
     assert bad_res.status_code == 422
+
+
+def test_structured_brand_prompt_engine_dto_validations():
+    from pydantic import ValidationError
+    from src.brand_guidelines.dto.brand_guideline_editor_dto import (
+        CreateManualBrandGuidelineDto,
+        UpdateBrandGuidelineDto,
+    )
+    from src.images.dto.create_imagen_dto import CreateImagenDto
+
+    # CreateManualBrandGuidelineDto accepts per-medium guidance alone (no visual/tone)
+    manual = CreateManualBrandGuidelineDto(
+        workspace_id=5,
+        name="Medium Only Kit",
+        brand_donts=["  Neon Colors ", "neon colors", "clutter\x00ed"],
+        image_guidance="  Crisp natural light editorial stills. ",
+        video_guidance="Slow cinematic push-ins.",
+        audio_guidance="Warm acoustic guitar.",
+        copy_guidance="Short active sentences.",
+    )
+    assert manual.brand_donts == ["Neon Colors", "cluttered"]
+    assert manual.image_guidance == "Crisp natural light editorial stills."
+    assert manual.video_guidance == "Slow cinematic push-ins."
+    assert manual.audio_guidance == "Warm acoustic guitar."
+    assert manual.copy_guidance == "Short active sentences."
+
+    # Rejects > 30 brand_donts or > 120 chars per item
+    with pytest.raises(ValidationError, match="at most 30"):
+        CreateManualBrandGuidelineDto(
+            workspace_id=5,
+            name="Too Many Donts",
+            image_guidance="Valid",
+            brand_donts=[f"rule {i}" for i in range(31)],
+        )
+
+    with pytest.raises(ValidationError, match="120 characters"):
+        CreateManualBrandGuidelineDto(
+            workspace_id=5,
+            name="Long Dont",
+            image_guidance="Valid",
+            brand_donts=["x" * 121],
+        )
+
+    # Rejects per-medium guidance > 2,500 chars
+    with pytest.raises(ValidationError, match="2500"):
+        CreateManualBrandGuidelineDto(
+            workspace_id=5,
+            name="Long Guidance",
+            image_guidance="a" * 2501,
+        )
+
+    # UpdateBrandGuidelineDto rejects null brand_donts
+    with pytest.raises(ValidationError, match="brand_donts cannot be null"):
+        UpdateBrandGuidelineDto(brand_donts=None)
+
+    # CreateImagenDto rejects apply_brand_style_on_edit=True without use_brand_guidelines
+    with pytest.raises(
+        ValidationError, match="apply_brand_style_on_edit requires"
+    ):
+        CreateImagenDto(
+            prompt="Restyle background",
+            workspace_id=5,
+            use_brand_guidelines=False,
+            apply_brand_style_on_edit=True,
+        )
+
+    valid_edit = CreateImagenDto(
+        prompt="Restyle background",
+        workspace_id=5,
+        use_brand_guidelines=True,
+        apply_brand_style_on_edit=True,
+    )
+    assert valid_edit.apply_brand_style_on_edit is True

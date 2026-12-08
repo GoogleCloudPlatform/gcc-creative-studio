@@ -291,7 +291,7 @@ def test_aggregate_brand_info_success(gemini_service):
     res = gemini_service.aggregate_brand_info(partial)
 
     assert res is not None
-    assert res.color_palette == ["#000"]
+    assert res.color_palette == ["#000000"]
 
 
 @pytest.mark.anyio
@@ -307,9 +307,14 @@ async def test_enhance_prompt_from_dto_with_brand_guidelines(gemini_service):
 
     gemini_service.brand_guideline_repo = AsyncMock()
     mock_data = MagicMock()
-    mock_guideline = MagicMock()
-    mock_guideline.visual_style_summary = "Visual summary"
-    mock_guideline.tone_of_voice_summary = "Tone summary"
+    mock_guideline = MagicMock(
+        color_palette=["#1A73E8"],
+        brand_donts=["neon colors"],
+        image_guidance=None,
+        video_guidance=None,
+        visual_style_summary="Visual summary",
+        tone_of_voice_summary="Tone summary",
+    )
     mock_data.data = [mock_guideline]
     gemini_service.brand_guideline_repo.query.return_value = mock_data
 
@@ -326,8 +331,10 @@ async def test_enhance_prompt_from_dto_with_brand_guidelines(gemini_service):
             "Based on the following brand guidelines, enhance the user's prompt."
             in original_prompt
         )
-        assert "Visual summary" in original_prompt
-        assert "Tone summary" in original_prompt
+        assert "**Brand Colors:** #1A73E8" in original_prompt
+        assert "**Visual Style:** Visual summary" in original_prompt
+        assert "**Avoid:** neon colors" in original_prompt
+        assert "Tone summary" not in original_prompt
 
 
 @pytest.mark.anyio
@@ -344,9 +351,14 @@ async def test_apply_brand_guidelines_to_dto_direct_and_pure(gemini_service):
 
     gemini_service.brand_guideline_repo = AsyncMock()
     mock_data = MagicMock()
-    mock_guideline = MagicMock()
-    mock_guideline.visual_style_summary = "  Visual summary  "
-    mock_guideline.tone_of_voice_summary = "  Tone summary  "
+    mock_guideline = MagicMock(
+        color_palette=[],
+        brand_donts=[],
+        image_guidance=None,
+        video_guidance=None,
+        visual_style_summary="  Visual summary  ",
+        tone_of_voice_summary="  Tone summary  ",
+    )
     mock_data.data = [mock_guideline]
     gemini_service.brand_guideline_repo.query.return_value = mock_data
 
@@ -363,7 +375,6 @@ async def test_apply_brand_guidelines_to_dto_direct_and_pure(gemini_service):
     assert res == (
         "Follow these brand guidelines when generating:\n"
         "**Visual Style:** Visual summary\n"
-        "**Tone of Voice:** Tone summary\n"
         "\n---\n\n"
         "test prompt"
     )
@@ -542,6 +553,10 @@ async def test_apply_brand_guidelines_to_dto_uses_explicit_brand_guideline_id(
         id=42,
         workspace_id=20,
         status=JobStatusEnum.COMPLETED,
+        color_palette=[],
+        brand_donts=[],
+        image_guidance=None,
+        video_guidance=None,
         visual_style_summary="Holiday studio lighting",
         tone_of_voice_summary="Warm festive voice",
     )
@@ -551,7 +566,7 @@ async def test_apply_brand_guidelines_to_dto_uses_explicit_brand_guideline_id(
     gemini_service.brand_guideline_repo.get_by_id.assert_awaited_once_with(42)
     gemini_service.brand_guideline_repo.query.assert_not_called()
     assert "**Visual Style:** Holiday studio lighting" in res
-    assert "**Tone of Voice:** Warm festive voice" in res
+    assert "**Tone of Voice:**" not in res
     assert res.endswith("product shot")
 
     # Foreign workspace or non-completed kit is ignored safely.
@@ -1694,3 +1709,580 @@ def test_generate_media_metadata_with_audio_profile_compacts_and_infers_audio_mi
             None,
         ],
     }
+
+
+@pytest.mark.anyio
+async def test_apply_brand_guidelines_structured_image_and_imagen_negative_merge(
+    gemini_service,
+):
+    from src.brand_guidelines.schema.brand_guideline_model import (
+        BrandGuidelineModel,
+    )
+    from src.images.dto.create_imagen_dto import CreateImagenDto
+
+    kit = BrandGuidelineModel(
+        id=1,
+        name="Structured Kit",
+        workspace_id=5,
+        color_palette=[
+            "#1a73e8",
+            "#fff",
+            "not-a-color",
+            "#1A73E8",
+            "#112233",
+            "#223344",
+            "#334455",
+            "#445566",
+            "#556677",
+            "#667788",
+            "#778899",
+            "#8899AA",
+            "#99AABB",
+        ],
+        brand_donts=["Neon Colors", "blurry", "cluttered background"],
+        image_guidance="Crisp minimalist studio photography with soft key light.",
+        video_guidance="Smooth slow gimbal push-in.",
+        visual_style_summary="Legacy long visual summary that should be skipped",
+        tone_of_voice_summary="Legacy tone summary",
+    )
+    gemini_service.brand_guideline_repo = AsyncMock()
+    gemini_service.brand_guideline_repo.query.return_value = MagicMock(
+        data=[kit]
+    )
+
+    # Non-Gemini image model (via model_construct) uses negative_prompt without **Avoid:**.
+    imagen_dto = CreateImagenDto.model_construct(
+        prompt="Ceramic coffee mug on oak table",
+        generation_model=GenerationModelEnum.IMAGEN_4_001,
+        workspace_id=5,
+        context_workspace_id=None,
+        use_brand_guidelines=True,
+        brand_guideline_id=None,
+        apply_brand_style_on_edit=False,
+        negative_prompt="blurry, text overlay",
+        source_asset_ids=None,
+        source_media_items=None,
+        reference_video=None,
+        external_url=None,
+    )
+    ctx = await gemini_service.apply_brand_guidelines(
+        imagen_dto, target_type=PromptTargetEnum.IMAGE
+    )
+    assert (
+        "**Brand Colors:** #1A73E8, #FFFFFF, #112233, #223344, #334455, "
+        "#445566, #556677, #667788, #778899, #8899AA" in ctx.prompt
+    )
+    assert "#99AABB" not in ctx.prompt
+    assert (
+        "**Image Style:** Crisp minimalist studio photography with soft key light."
+        in ctx.prompt
+    )
+    assert "Legacy long visual summary" not in ctx.prompt
+    # Non-Gemini model uses negative_prompt instead of positive **Avoid:** block.
+    assert "**Avoid:**" not in ctx.prompt
+    assert ctx.negative_prompt == (
+        "blurry, text overlay, Neon Colors, cluttered background"
+    )
+
+    # Gemini image model receives **Avoid:** in positive prompt as well.
+    gemini_dto = CreateImagenDto(
+        prompt="Ceramic coffee mug on oak table",
+        generation_model="gemini-3.1-flash-image",
+        workspace_id=5,
+        use_brand_guidelines=True,
+    )
+    gemini_ctx = await gemini_service.apply_brand_guidelines(
+        gemini_dto, target_type=PromptTargetEnum.IMAGE
+    )
+    assert (
+        "**Avoid:** Neon Colors, blurry, cluttered background"
+        in gemini_ctx.prompt
+    )
+
+
+@pytest.mark.anyio
+async def test_apply_brand_guidelines_video_veo_and_omni_and_legacy_fallback(
+    gemini_service,
+):
+    from src.brand_guidelines.schema.brand_guideline_model import (
+        BrandGuidelineModel,
+    )
+    from src.videos.dto.create_veo_dto import CreateVeoDto
+
+    # 1. Structured kit with video_guidance on Veo vs Gemini Omni
+    structured = BrandGuidelineModel(
+        id=2,
+        name="Video Kit",
+        workspace_id=5,
+        color_palette=["#0044CC"],
+        brand_donts=["shaky handheld", "stock watermark"],
+        video_guidance="Slow 24fps dolly motion with warm film grain.",
+        visual_style_summary="Legacy visual",
+        tone_of_voice_summary="Legacy tone",
+    )
+    gemini_service.brand_guideline_repo = AsyncMock()
+    gemini_service.brand_guideline_repo.query.return_value = MagicMock(
+        data=[structured]
+    )
+
+    veo_dto = CreateVeoDto(
+        prompt="Sunrise over mountain cabin",
+        generation_model="veo-3.1-generate-001",
+        workspace_id=5,
+        use_brand_guidelines=True,
+        negative_prompt="grainy",
+    )
+    veo_ctx = await gemini_service.apply_brand_guidelines(
+        veo_dto, target_type=PromptTargetEnum.VIDEO
+    )
+    assert "**Brand Colors:** #0044CC" in veo_ctx.prompt
+    assert (
+        "**Video Style:** Slow 24fps dolly motion with warm film grain."
+        in veo_ctx.prompt
+    )
+    assert "**Avoid:**" not in veo_ctx.prompt
+    assert veo_ctx.negative_prompt == "grainy, shaky handheld, stock watermark"
+
+    omni_dto = CreateVeoDto(
+        prompt="Sunrise over mountain cabin",
+        generation_model="gemini-omni-1.2-flash",
+        workspace_id=5,
+        use_brand_guidelines=True,
+    )
+    omni_ctx = await gemini_service.apply_brand_guidelines(
+        omni_dto, target_type=PromptTargetEnum.VIDEO
+    )
+    assert "**Avoid:** shaky handheld, stock watermark" in omni_ctx.prompt
+
+    # 2. Legacy kit (no per-medium guidance): VIDEO uses visual + tone,
+    # IMAGE uses trimmed visual only (or tone only when visual is empty).
+    long_visual = (
+        "Clean natural lighting with warm oak textures. " * 60
+    ).strip()
+    legacy = BrandGuidelineModel(
+        id=3,
+        name="Legacy Kit",
+        workspace_id=5,
+        visual_style_summary=long_visual,
+        tone_of_voice_summary="Confident modern editorial tone.",
+    )
+    gemini_service.brand_guideline_repo.query.return_value = MagicMock(
+        data=[legacy]
+    )
+
+    veo_legacy_ctx = await gemini_service.apply_brand_guidelines(
+        veo_dto, target_type=PromptTargetEnum.VIDEO
+    )
+    assert "**Visual Style:**" in veo_legacy_ctx.prompt
+    assert (
+        "**Tone of Voice:** Confident modern editorial tone."
+        in veo_legacy_ctx.prompt
+    )
+    assert len(veo_legacy_ctx.prompt) < 1800
+
+    # Tone-only legacy kit on IMAGE falls back to tone_of_voice_summary.
+    from src.images.dto.create_imagen_dto import CreateImagenDto
+
+    tone_only = BrandGuidelineModel(
+        id=4,
+        name="Tone Only Kit",
+        workspace_id=5,
+        visual_style_summary=None,
+        tone_of_voice_summary="Playful vibrant energy.",
+    )
+    gemini_service.brand_guideline_repo.query.return_value = MagicMock(
+        data=[tone_only]
+    )
+    img_dto = CreateImagenDto(
+        prompt="Sneaker close-up",
+        generation_model="gemini-3.1-flash-image",
+        workspace_id=5,
+        use_brand_guidelines=True,
+    )
+    tone_ctx = await gemini_service.apply_brand_guidelines(
+        img_dto, target_type=PromptTargetEnum.IMAGE
+    )
+    assert "**Tone of Voice:** Playful vibrant energy." in tone_ctx.prompt
+
+
+@pytest.mark.anyio
+async def test_gemini_i2i_brand_guidelines_default_skip_and_opt_in_edit_framing(
+    gemini_service,
+):
+    from src.brand_guidelines.schema.brand_guideline_model import (
+        BrandGuidelineModel,
+    )
+    from src.images.dto.create_imagen_dto import CreateImagenDto
+
+    kit = BrandGuidelineModel(
+        id=5,
+        name="Editorial Kit",
+        workspace_id=7,
+        color_palette=["#0F4C81"],
+        brand_donts=["harsh flash"],
+        image_guidance="Soft editorial daylight and matte neutral backdrops.",
+    )
+    gemini_service.brand_guideline_repo = AsyncMock()
+    gemini_service.brand_guideline_repo.query.return_value = MagicMock(
+        data=[kit]
+    )
+
+    # Default (apply_brand_style_on_edit=False): Gemini i2i skips brand injection
+    skip_dto = CreateImagenDto(
+        prompt="Change the jacket to navy blue",
+        generation_model="gemini-3.1-flash-image",
+        workspace_id=7,
+        use_brand_guidelines=True,
+        source_asset_ids=[101],
+        apply_brand_style_on_edit=False,
+    )
+    skip_ctx = await gemini_service.apply_brand_guidelines(
+        skip_dto, target_type=PromptTargetEnum.IMAGE
+    )
+    assert skip_ctx.prompt == "Change the jacket to navy blue"
+    gemini_service.brand_guideline_repo.query.assert_not_called()
+
+    # Opt-in (apply_brand_style_on_edit=True): direct prompt gets edit-safe framing
+    optin_dto = CreateImagenDto(
+        prompt="Place the bottle on a marble countertop",
+        generation_model="gemini-3.1-flash-image",
+        workspace_id=7,
+        use_brand_guidelines=True,
+        source_asset_ids=[101],
+        apply_brand_style_on_edit=True,
+    )
+    optin_ctx = await gemini_service.apply_brand_guidelines(
+        optin_dto, target_type=PromptTargetEnum.IMAGE
+    )
+    assert "Preserve the exact subject and identity" in optin_ctx.prompt
+    assert "**Brand Colors:** #0F4C81" in optin_ctx.prompt
+    assert (
+        "**Image Style:** Soft editorial daylight and matte neutral backdrops."
+        in optin_ctx.prompt
+    )
+    assert "**Avoid:** harsh flash" in optin_ctx.prompt
+    assert optin_ctx.prompt.endswith("Place the bottle on a marble countertop")
+
+    # Opt-in with enhance_prompt_from_dto bypasses JSON scene rewriter and
+    # returns the edit-safe brand-framed prompt directly.
+    with patch.object(
+        gemini_service,
+        "generate_structured_prompt",
+        return_value='{"prompt": "rewritten"}',
+    ) as mock_gen:
+        rewritten = await gemini_service.enhance_prompt_from_dto(
+            optin_dto, PromptTargetEnum.IMAGE
+        )
+    mock_gen.assert_not_called()
+    assert "Preserve the exact subject and identity" in rewritten
+    assert "**Brand Colors:** #0F4C81" in rewritten
+    assert "**Avoid:** harsh flash" in rewritten
+    assert rewritten.endswith("Place the bottle on a marble countertop")
+
+    # When opt-in edit lookup yields nothing usable (missing kit OR a kit with
+    # only non-image directives like audio_guidance), enhance_prompt_from_dto
+    # falls through to the standard targeted-edit safety framing rather than
+    # sending the user's edit prompt bare.
+    for repo_items in (
+        [],
+        [
+            BrandGuidelineModel(
+                id=8,
+                name="Audio Only Kit",
+                workspace_id=7,
+                color_palette=[],
+                brand_donts=[],
+                audio_guidance="Warm acoustic guitar at 105 BPM.",
+            )
+        ],
+    ):
+        gemini_service.brand_guideline_repo.query.return_value = MagicMock(
+            data=repo_items
+        )
+        fallback_dto = CreateImagenDto(
+            prompt="Place the bottle on a marble countertop",
+            generation_model="gemini-3.1-flash-image",
+            workspace_id=7,
+            use_brand_guidelines=True,
+            source_asset_ids=[101],
+            apply_brand_style_on_edit=True,
+        )
+        with patch.object(
+            gemini_service,
+            "generate_structured_prompt",
+        ) as mock_gen_fallback:
+            fallback_res = await gemini_service.enhance_prompt_from_dto(
+                fallback_dto, PromptTargetEnum.IMAGE
+            )
+        mock_gen_fallback.assert_not_called()
+        assert (
+            "**Objective:** Perform a targeted edit on the source image"
+            in fallback_res
+        )
+        assert (
+            "**User's Request:** Place the bottle on a marble countertop"
+            in fallback_res
+        )
+
+
+@pytest.mark.anyio
+async def test_enhance_prompt_from_dto_merges_brand_donts_into_negative_prompt(
+    gemini_service,
+):
+    from src.brand_guidelines.schema.brand_guideline_model import (
+        BrandGuidelineModel,
+    )
+    from src.images.dto.create_imagen_dto import CreateImagenDto
+
+    kit = BrandGuidelineModel(
+        id=6,
+        name="Guardrail Kit",
+        workspace_id=7,
+        brand_donts=["low resolution", "cartoonish"],
+        image_guidance="Photorealistic studio product photography.",
+    )
+    gemini_service.brand_guideline_repo = AsyncMock()
+    gemini_service.brand_guideline_repo.query.return_value = MagicMock(
+        data=[kit]
+    )
+
+    dto = CreateImagenDto(
+        prompt="Watch on velvet cushion",
+        generation_model="gemini-3.1-flash-image",
+        workspace_id=7,
+        use_brand_guidelines=True,
+        negative_prompt="watermark",
+    )
+    with patch.object(
+        gemini_service,
+        "generate_structured_prompt",
+        return_value='{"prompt": "enhanced watch"}',
+    ) as mock_gen:
+        await gemini_service.enhance_prompt_from_dto(
+            dto, PromptTargetEnum.IMAGE
+        )
+
+    assert dto.negative_prompt == "watermark, low resolution, cartoonish"
+    assert "**Avoid:** low resolution, cartoonish" in (
+        mock_gen.call_args.kwargs["original_prompt"]
+    )
+
+
+def test_merge_negative_prompt_caps_length_preserving_user_terms():
+    from src.multimodal.gemini_service import _merge_negative_prompt
+
+    user_neg = "custom blur, distorted hands"
+    long_donts = [f"forbidden aesthetic rule number {i:03d}" for i in range(60)]
+    merged = _merge_negative_prompt(user_neg, long_donts)
+    assert merged.startswith("custom blur, distorted hands")
+    assert len(merged) <= 1000
+
+
+def test_extract_and_aggregate_brand_info_structured_payload(gemini_service):
+    from src.multimodal.gemini_service import ExtractedBrandPayload
+
+    mock_extract_resp = MagicMock()
+    mock_extract_resp.text = (
+        '{"colorPalette": ["#abc", "#ABCDEF", "bad"], '
+        '"brandDonts": ["Neon", "neon", "  clutter  "], '
+        '"toneOfVoiceSummary": "Bold and warm.", '
+        '"visualStyleSummary": "Minimalist natural light.", '
+        '"imageGuidance": "Editorial studio stills.", '
+        '"videoGuidance": "Smooth 24fps dolly.", '
+        '"audioGuidance": "Warm acoustic bed.", '
+        '"copyGuidance": "Short active verbs."}'
+    )
+    gemini_service.client.models.generate_content.return_value = (
+        mock_extract_resp
+    )
+
+    extracted = gemini_service.extract_brand_info_from_pdf("gs://bucket/b.pdf")
+    config = gemini_service.client.models.generate_content.call_args.kwargs[
+        "config"
+    ]
+    assert config.response_schema is ExtractedBrandPayload
+    assert extracted["colorPalette"] == ["#abc", "#ABCDEF", "bad"]
+
+    # Single-chunk aggregate normalizes colors and deduplicates brand_donts
+    single = gemini_service.aggregate_brand_info([extracted])
+    assert single is not None
+    assert single.color_palette == ["#AABBCC", "#ABCDEF"]
+    assert single.brand_donts == ["Neon", "clutter"]
+    assert single.image_guidance == "Editorial studio stills."
+    assert single.video_guidance == "Smooth 24fps dolly."
+    assert single.audio_guidance == "Warm acoustic bed."
+    assert single.copy_guidance == "Short active verbs."
+
+    # Multi-chunk aggregate calls Gemini with ExtractedBrandPayload, normalizes,
+    # and filters out hallucinated colors not present in the source chunks.
+    chunk_a = {**extracted, "colorPalette": ["#00f"]}
+    chunk_b = {**extracted, "colorPalette": ["#123456"]}
+    mock_agg_resp = MagicMock()
+    mock_agg_resp.text = (
+        '{"colorPalette": ["#00f", "#0000FF", "#123456", "#DEADBE"], '
+        '"brandDonts": ["Flashy neon", "flashy neon", "Stock icons"], '
+        '"toneOfVoiceSummary": "Merged tone.", '
+        '"visualStyleSummary": "Merged visual.", '
+        '"imageGuidance": "Merged image guidance.", '
+        '"videoGuidance": "Merged video guidance.", '
+        '"audioGuidance": "Merged audio guidance.", '
+        '"copyGuidance": "Merged copy guidance."}'
+    )
+    gemini_service.client.models.generate_content.return_value = mock_agg_resp
+
+    merged = gemini_service.aggregate_brand_info([chunk_a, chunk_b])
+    assert merged is not None
+    assert merged.color_palette == ["#0000FF", "#123456"]
+    assert merged.brand_donts == ["Flashy neon", "Stock icons"]
+    assert merged.image_guidance == "Merged image guidance."
+    assert merged.video_guidance == "Merged video guidance."
+    assert merged.audio_guidance == "Merged audio guidance."
+    assert merged.copy_guidance == "Merged copy guidance."
+
+
+def test_build_copy_system_instruction_and_tts_direction():
+    """Copy and TTS helpers prefer per-medium guidance, fall back to tone, and include donts."""
+    from src.brand_guidelines.schema.brand_guideline_model import (
+        BrandGuidelineModel,
+    )
+    from src.common.schema.media_item_model import JobStatusEnum
+
+    full_kit = BrandGuidelineModel(
+        id=1,
+        workspace_id=10,
+        name="Acme",
+        status=JobStatusEnum.COMPLETED,
+        color_palette=["#112233"],
+        copy_guidance="Write crisp active-voice headlines under 12 words.",
+        audio_guidance="Warm acoustic bed at 104 BPM; friendly Alto narrator.",
+        tone_of_voice_summary="Legacy tone summary.",
+        brand_donts=["slang", "harsh distortion"],
+    )
+    copy_sys = GeminiService.build_copy_system_instruction(full_kit)
+    assert copy_sys is not None
+    assert "**Copy Guidelines:** Write crisp active-voice headlines" in copy_sys
+    assert "Legacy tone summary." not in copy_sys
+    assert "**Avoid:** slang, harsh distortion" in copy_sys
+    assert "#112233" not in copy_sys
+
+    tts_dir = GeminiService.build_tts_brand_direction(full_kit)
+    assert tts_dir is not None
+    assert "Sonic & Vocal Style: Warm acoustic bed" in tts_dir
+    assert "Avoid: slang, harsh distortion" in tts_dir
+    assert "#112233" not in tts_dir
+
+    fallback_kit = BrandGuidelineModel(
+        id=2,
+        workspace_id=10,
+        name="Legacy",
+        status=JobStatusEnum.COMPLETED,
+        tone_of_voice_summary="Calm, trustworthy Nordic minimalism.",
+        brand_donts=[],
+    )
+    copy_fallback = GeminiService.build_copy_system_instruction(fallback_kit)
+    assert copy_fallback is not None
+    assert (
+        "**Tone of Voice:** Calm, trustworthy Nordic minimalism."
+        in copy_fallback
+    )
+    tts_fallback = GeminiService.build_tts_brand_direction(fallback_kit)
+    assert tts_fallback is not None
+    assert "Tone of Voice: Calm, trustworthy Nordic minimalism." in tts_fallback
+
+    empty_kit = BrandGuidelineModel(
+        id=3,
+        workspace_id=10,
+        name="Visual Only",
+        status=JobStatusEnum.COMPLETED,
+        visual_style_summary="Bright daylight studio.",
+        color_palette=["#0058A3"],
+    )
+    assert GeminiService.build_copy_system_instruction(empty_kit) is None
+    assert GeminiService.build_tts_brand_direction(empty_kit) is None
+
+
+@pytest.mark.anyio
+async def test_audio_brand_guidelines_apply_and_rewrite_without_hex_colors(
+    gemini_service,
+):
+    """Audio brand context uses audio_guidance/tone + negative merge, omits hex colors, and works on rewrite/iterate."""
+    from src.brand_guidelines.schema.brand_guideline_model import (
+        BrandGuidelineModel,
+    )
+    from src.common.schema.media_item_model import JobStatusEnum
+
+    kit = BrandGuidelineModel(
+        id=55,
+        workspace_id=30,
+        name="Sonic Brand",
+        status=JobStatusEnum.COMPLETED,
+        color_palette=["#0058A3", "#FFDA1A"],
+        audio_guidance="Uplifting indie folk guitar at 112 BPM with warm analog mix.",
+        brand_donts=["heavy metal", "dubstep wobble"],
+    )
+    gemini_service.brand_guideline_repo = MagicMock()
+    gemini_service.brand_guideline_repo.get_by_id = AsyncMock(return_value=kit)
+
+    dto = CreateAudioDto(
+        workspace_id=11,
+        context_workspace_id=30,
+        model=GenerationModelEnum.LYRIA_3_CLIP_PREVIEW,
+        prompt="Morning kitchen montage underscore",
+        negative_prompt="vocals",
+        use_brand_guidelines=True,
+        brand_guideline_id=55,
+    )
+
+    direct_ctx = await gemini_service.apply_brand_guidelines(
+        dto, target_type=PromptTargetEnum.AUDIO, for_rewrite=False
+    )
+    assert (
+        "**Audio & Sonic Style:** Uplifting indie folk guitar"
+        in direct_ctx.prompt
+    )
+    assert "Morning kitchen montage underscore" in direct_ctx.prompt
+    assert "#0058A3" not in direct_ctx.prompt
+    assert "**Brand Colors:**" not in direct_ctx.prompt
+    assert direct_ctx.negative_prompt == "vocals, heavy metal, dubstep wobble"
+
+    tts_dir = await gemini_service.resolve_tts_brand_direction(dto)
+    assert tts_dir is not None
+    assert "Uplifting indie folk guitar" in tts_dir
+
+    # Enhance (rewrite) injects brand sonic guidance + avoid list without mutating dto.prompt
+    gemini_service.generate_structured_prompt = MagicMock(
+        return_value="Rewritten branded audio brief"
+    )
+    rewritten = await gemini_service.enhance_prompt_from_dto(
+        dto, target_type=PromptTargetEnum.AUDIO
+    )
+    assert rewritten == "Rewritten branded audio brief"
+    sent_prompt = gemini_service.generate_structured_prompt.call_args.kwargs[
+        "original_prompt"
+    ]
+    assert "**Audio & Sonic Style:** Uplifting indie folk guitar" in sent_prompt
+    assert "**Avoid:** heavy metal, dubstep wobble" in sent_prompt
+    assert (
+        "Elements to avoid: vocals, heavy metal, dubstep wobble" in sent_prompt
+    )
+    assert dto.prompt == "Morning kitchen montage underscore"
+    assert dto.negative_prompt == "vocals"
+
+    # Iterative audio enhancement also prepends brand guidance and merges negatives
+    gemini_service.generate_structured_prompt.reset_mock()
+    iterated = await gemini_service.enhance_prompt_from_dto(
+        dto,
+        target_type=PromptTargetEnum.AUDIO,
+        reference_audio_context={
+            "uri": "gs://b/ref.mp3",
+            "mime_type": "audio/mpeg",
+            "prior_prompt": "Original warm acoustic groove",
+        },
+    )
+    assert iterated == "Rewritten branded audio brief"
+    iter_sent = gemini_service.generate_structured_prompt.call_args.kwargs[
+        "original_prompt"
+    ]
+    assert "**Audio & Sonic Style:** Uplifting indie folk guitar" in iter_sent
+    assert "Elements to avoid: vocals, heavy metal, dubstep wobble" in iter_sent
+    assert "User's iterative progression" in iter_sent

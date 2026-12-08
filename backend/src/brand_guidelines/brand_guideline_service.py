@@ -31,6 +31,7 @@ from pypdf import PdfReader, PdfWriter
 
 from src.auth.iam_signer_credentials_service import IamSignerCredentials
 from src.brand_guidelines.dto.brand_guideline_editor_dto import (
+    CONTENT_FIELDS,
     CreateManualBrandGuidelineDto,
     UpdateBrandGuidelineDto,
 )
@@ -291,6 +292,11 @@ def _process_brand_guideline_in_background(
                             "tone_of_voice_summary": extracted_data.tone_of_voice_summary,
                             "visual_style_summary": extracted_data.visual_style_summary,
                             "guideline_text": extracted_data.guideline_text,
+                            "brand_donts": extracted_data.brand_donts,
+                            "image_guidance": extracted_data.image_guidance,
+                            "video_guidance": extracted_data.video_guidance,
+                            "audio_guidance": extracted_data.audio_guidance,
+                            "copy_guidance": extracted_data.copy_guidance,
                         }
                         await _finalize_processed_guideline(
                             repo=repo,
@@ -730,6 +736,11 @@ class BrandGuidelineService:
             color_palette=dto.color_palette,
             tone_of_voice_summary=dto.tone_of_voice_summary,
             visual_style_summary=dto.visual_style_summary,
+            brand_donts=dto.brand_donts,
+            image_guidance=dto.image_guidance,
+            video_guidance=dto.video_guidance,
+            audio_guidance=dto.audio_guidance,
+            copy_guidance=dto.copy_guidance,
         )
         created = await self.repo.create(guideline)
 
@@ -792,27 +803,22 @@ class BrandGuidelineService:
             field: getattr(dto, field) for field in dto.model_fields_set
         }
 
-        if (
-            "visual_style_summary" in update_data
-            or "tone_of_voice_summary" in update_data
-        ):
-            final_visual = (
-                update_data["visual_style_summary"]
-                if "visual_style_summary" in update_data
-                else guideline.visual_style_summary
+        if any(field in update_data for field in CONTENT_FIELDS):
+            has_any_content = any(
+                (
+                    (
+                        update_data[field]
+                        if field in update_data
+                        else getattr(guideline, field, None)
+                    )
+                    or ""
+                ).strip()
+                for field in CONTENT_FIELDS
             )
-            final_tone = (
-                update_data["tone_of_voice_summary"]
-                if "tone_of_voice_summary" in update_data
-                else guideline.tone_of_voice_summary
-            )
-            if (
-                not (final_visual or "").strip()
-                and not (final_tone or "").strip()
-            ):
+            if not has_any_content:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Provide at least a Visual Style Summary or Tone of Voice Summary.",
+                    detail="Provide at least one style, voice, or per-medium guidance summary.",
                 )
 
         updated = await self.repo.update(guideline_id, update_data)

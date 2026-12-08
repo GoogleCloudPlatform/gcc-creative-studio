@@ -125,6 +125,10 @@ class CreateImagenDto(BaseDto):
         default=None,
         description="Optional ID of a specific brand guideline in the active shared workspace catalogue.",
     )
+    apply_brand_style_on_edit: bool = Field(
+        default=False,
+        description="Opt-in flag to apply brand lighting/backdrop styling during Gemini image-to-image edits while preserving the subject.",
+    )
     enhance_prompt: bool = Field(
         default=False,
         description="Whether to enhance the prompt using Gemini.",
@@ -228,6 +232,10 @@ class CreateImagenDto(BaseDto):
         ):
             raise ValueError(
                 "brand_guideline_id requires use_brand_guidelines=True."
+            )
+        if self.apply_brand_style_on_edit and not self.use_brand_guidelines:
+            raise ValueError(
+                "apply_brand_style_on_edit requires use_brand_guidelines=True."
             )
         source_assets_count = (
             len(self.source_asset_ids) if self.source_asset_ids else 0

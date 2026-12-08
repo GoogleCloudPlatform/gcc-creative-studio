@@ -196,13 +196,21 @@ export class WorkflowFormService {
     }
     if (
       resolvedStepType === NodeTypes.IMAGE ||
-      resolvedStepType === NodeTypes.GENERATE_VIDEO
+      resolvedStepType === NodeTypes.GENERATE_VIDEO ||
+      resolvedStepType === NodeTypes.GENERATE_TEXT ||
+      resolvedStepType === NodeTypes.GENERATE_AUDIO
     ) {
       if (!('brand_guidelines' in rawSettings)) {
         rawSettings['brand_guidelines'] = false;
       }
       if (!('brand_guideline_id' in rawSettings)) {
         rawSettings['brand_guideline_id'] = null;
+      }
+      if (
+        resolvedStepType === NodeTypes.IMAGE &&
+        !('apply_brand_style_on_edit' in rawSettings)
+      ) {
+        rawSettings['apply_brand_style_on_edit'] = false;
       }
     }
     const safeStepData = {
@@ -1128,6 +1136,7 @@ export class WorkflowFormService {
         resolution: '1K',
         brand_guidelines: false,
         brand_guideline_id: null,
+        apply_brand_style_on_edit: false,
       };
     } else if (type === NodeTypes.LOOP) {
       base.inputs = {[LOOP_FOLDER_INPUT]: null};

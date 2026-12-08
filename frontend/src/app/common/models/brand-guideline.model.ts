@@ -39,6 +39,11 @@ export interface BrandGuidelineModel {
   logoAssetId?: string;
   toneOfVoiceSummary?: string;
   visualStyleSummary?: string;
+  brandDonts?: string[];
+  imageGuidance?: string | null;
+  videoGuidance?: string | null;
+  audioGuidance?: string | null;
+  copyGuidance?: string | null;
   presignedSourcePdfUrls?: string[];
   status: JobStatus;
   errorMessage?: string;
@@ -69,6 +74,11 @@ export interface CreateManualBrandGuidelinePayload {
   colorPalette?: string[];
   toneOfVoiceSummary?: string | null;
   visualStyleSummary?: string | null;
+  brandDonts?: string[];
+  imageGuidance?: string | null;
+  videoGuidance?: string | null;
+  audioGuidance?: string | null;
+  copyGuidance?: string | null;
   isDefault?: boolean | null;
 }
 
@@ -80,6 +90,11 @@ export interface UpdateBrandGuidelinePayload {
   colorPalette?: string[];
   toneOfVoiceSummary?: string | null;
   visualStyleSummary?: string | null;
+  brandDonts?: string[];
+  imageGuidance?: string | null;
+  videoGuidance?: string | null;
+  audioGuidance?: string | null;
+  copyGuidance?: string | null;
 }
 
 /**
