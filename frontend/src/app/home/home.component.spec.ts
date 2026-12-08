@@ -35,6 +35,7 @@ import {MatMenuModule} from '@angular/material/menu';
 import {MatButtonModule} from '@angular/material/button';
 import {MatProgressSpinnerModule} from '@angular/material/progress-spinner';
 import {MatIconModule} from '@angular/material/icon';
+import {MatIconTestingModule} from '@angular/material/icon/testing';
 import {NoopAnimationsModule} from '@angular/platform-browser/animations';
 import {
   GenerationModelConfig,
@@ -116,6 +117,7 @@ describe('HomeComponent', () => {
         HttpClientTestingModule,
         NoopAnimationsModule,
         MatIconModule,
+        MatIconTestingModule,
         MatProgressSpinnerModule,
         MatButtonModule,
         MatMenuModule,
@@ -141,6 +143,10 @@ describe('HomeComponent', () => {
     fixture = TestBed.createComponent(HomeComponent);
     component = fixture.componentInstance;
     fixture.detectChanges();
+  });
+
+  afterEach(() => {
+    fixture?.destroy();
   });
 
   it('should create', () => {
