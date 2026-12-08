@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
 import logging
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -21,6 +22,7 @@ from fastapi import HTTPException
 from google.genai import errors as genai_errors
 from google.genai import types
 from httpx import Response
+from PIL import Image as PILImage
 
 from src.common import retry as retry_module
 from src.common.schema.media_item_model import AssetRoleEnum
@@ -859,9 +861,28 @@ async def test_generate_audio(service):
         mock_poll.assert_called_once_with(555, None)
 
 
+def _test_png_bytes(width: int = 1024, height: int = 1024) -> bytes:
+    buf = io.BytesIO()
+    PILImage.new("RGB", (width, height), color="teal").save(buf, format="PNG")
+    return buf.getvalue()
+
+
 @pytest.mark.anyio
 async def test_upscale_image_success(service):
-    service.mock_rest_client.post.return_value = Response(200, json={"id": 444})
+    service.mock_rest_client.post.return_value = Response(
+        200, json={"batch_id": "upscale-1", "items": [{"id": 444}]}
+    )
+    service.mock_rest_client.get.side_effect = [
+        Response(
+            200,
+            json={
+                "id": 123,
+                "mimeType": "image/png",
+                "presignedUrls": ["https://signed.example/in.png"],
+            },
+        ),
+        Response(200, content=_test_png_bytes(1024, 1024)),
+    ]
 
     with (
         patch.object(
@@ -875,15 +896,27 @@ async def test_upscale_image_success(service):
             AsyncMock(return_value=True),
         ) as mock_poll,
     ):
+        migration_meta = {}
         result = await service._upscale_image(
             workspace_id=1,
             input_image=123,
             upscale_factor="x4",
             enhance_input_image=True,
             image_preservation_factor=0.8,
+            migration_meta=migration_meta,
         )
         assert result == 444
+        assert migration_meta == {
+            "legacy_upscale_migrated": True,
+            "resolved_upscale_tier": "4K",
+        }
         service.mock_rest_client.post.assert_called_once()
+        post_kwargs = service.mock_rest_client.post.call_args.kwargs
+        assert post_kwargs["json"] == {
+            "workspace_id": 1,
+            "target_resolution": "4K",
+            "media_item_ids": [123],
+        }
         mock_poll.assert_called_once_with(444, None)
 
 
@@ -1907,7 +1940,25 @@ def _audio_request(output_folder_id: int | None) -> GenerateAudioRequest:
 async def test_image_modes_send_output_folder_only_when_set(
     service, mode, output_folder_id
 ):
-    service.mock_rest_client.post.return_value = Response(200, json={"id": 5})
+    if mode == "upscale_image":
+        service.mock_rest_client.post.return_value = Response(
+            200, json={"batch_id": "upscale-1", "items": [{"id": 5}]}
+        )
+        service.mock_rest_client.get.side_effect = [
+            Response(
+                200,
+                json={
+                    "id": 20,
+                    "mimeType": "image/png",
+                    "presignedUrls": ["https://signed.example/in.png"],
+                },
+            ),
+            Response(200, content=_test_png_bytes(1024, 1024)),
+        ]
+    else:
+        service.mock_rest_client.post.return_value = Response(
+            200, json={"id": 5}
+        )
 
     with patch.object(
         service, "_poll_job_status", AsyncMock(return_value=True)
@@ -1916,21 +1967,20 @@ async def test_image_modes_send_output_folder_only_when_set(
             _image_step_request(mode, output_folder_id)
         )
 
-    assert result == {"generated_image": 5}
-    post_kwargs = service.mock_rest_client.post.call_args.kwargs
-    # Upscale posts form data (string values); the other modes post JSON.
     if mode == "upscale_image":
-        payload, key, expected = (
-            post_kwargs["data"],
-            "folderId",
-            str(OUTPUT_FOLDER_ID),
-        )
+        assert result == {
+            "generated_image": 5,
+            "legacy_upscale_migrated": True,
+            "resolved_upscale_tier": "2K",
+        }
     else:
-        payload, key, expected = (
-            post_kwargs["json"],
-            "folder_id",
-            OUTPUT_FOLDER_ID,
-        )
+        assert result == {"generated_image": 5}
+    post_kwargs = service.mock_rest_client.post.call_args.kwargs
+    payload, key, expected = (
+        post_kwargs["json"],
+        "folder_id",
+        OUTPUT_FOLDER_ID,
+    )
     if output_folder_id is None:
         assert key not in payload
     else:
@@ -2132,3 +2182,19 @@ async def test_resolve_media_to_parts_fails_on_out_of_range_index(service):
 
     assert exc.value.status_code == 400
     assert exc.value.error_category is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.anyio
+async def test_poll_job_status_treats_stopped_as_terminal_failure(service):
+    service.mock_rest_client.get.return_value = Response(
+        200,
+        json={
+            "id": 55,
+            "status": "stopped",
+            "errorMessage": "Cancelled by user",
+        },
+    )
+    with pytest.raises(StepError, match="Cancelled by user"):
+        await service._poll_job_status(
+            media_id=55, authorization=USER_AUTH, budget_seconds=0
+        )
