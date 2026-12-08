@@ -348,8 +348,10 @@ async def test_nb3_prompt_rewriting_modifiers_and_per_row_sessions() -> None:
     assert sum(s.commit.await_count for s in fail_sessions) == 3
 
     # enhance_prompt=True + reference image appends text-preservation guidance
-    # while recording raw user prompt in lineage.
+    # to the Vertex payload while keeping persisted media_items.prompt clean
+    # and recording raw user prompt in lineage.
     fake_adapter.generate_content.reset_mock()
+    media_repo.update.reset_mock()
     sa_repo = AsyncMock()
     sa_repo.get_by_id = AsyncMock(
         return_value=SourceAssetModel(
@@ -394,6 +396,9 @@ async def test_nb3_prompt_rewriting_modifiers_and_per_row_sessions() -> None:
     sent_enhanced = fake_adapter.generate_content.call_args.kwargs["prompt"]
     assert sent_enhanced.startswith("ENHANCED_PROMPT")
     assert GEMINI_I2I_TEXT_PRESERVATION_HEADER in sent_enhanced
+    persisted_prompt = media_repo.update.call_args.args[1]["prompt"]
+    assert persisted_prompt == "ENHANCED_PROMPT"
+    assert GEMINI_I2I_TEXT_PRESERVATION_HEADER not in persisted_prompt
     assert mock_lin.call_args.kwargs["user_prompt"] == "Raw sneaker prompt"
 
 

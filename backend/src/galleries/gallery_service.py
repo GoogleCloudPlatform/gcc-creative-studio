@@ -1168,13 +1168,16 @@ class GalleryService:
                             if is_same_ws
                             else (MediaItem.id == item.id,)
                         )
+                        update_values: dict[str, int | None] = {
+                            "workspace_id": bulk_move_dto.target_workspace_id,
+                            "folder_id": None,
+                        }
+                        if not is_same_ws:
+                            update_values["batch_id"] = None
                         stmt = (
                             update(MediaItem)
                             .where(*target_where)
-                            .values(
-                                workspace_id=bulk_move_dto.target_workspace_id,
-                                folder_id=None,
-                            )
+                            .values(**update_values)
                         )
                         await self.db.execute(stmt)
                         await self.db.flush()

@@ -673,16 +673,16 @@ async def _prepare_nb3_inputs(
         rewritten = await gemini.apply_brand_guidelines_to_dto(request_dto)
     else:
         rewritten = request_dto.prompt
-    prompt = _compose_nb3_prompt(request_dto, rewritten)
-    prompt = build_gemini_image_prompt(
-        prompt,
+    composed_prompt = _compose_nb3_prompt(request_dto, rewritten)
+    effective_prompt = build_gemini_image_prompt(
+        composed_prompt,
         has_reference_images=bool(inputs["ref_images"]),
         preserve_reference_text=True,
     )
     out_mime = request_dto.output_format or "image/png"
     gen_kw = {
         **request_dto.model_dump(include=_GEN_KW_FIELDS),
-        "prompt": prompt,
+        "prompt": effective_prompt,
         "reference_images": inputs["ref_images"] or None,
         "reference_videos": inputs["ref_videos"] or None,
         "aspect_ratio": request_dto.aspect_ratio.value,
@@ -696,7 +696,7 @@ async def _prepare_nb3_inputs(
         "t0": t0,
         "inputs": inputs,
         "gen_kw": gen_kw,
-        "prompt": prompt,
+        "prompt": composed_prompt,
         "bg": request_dto.background,
         "out_mime": out_mime,
         "raw_user_prompt": raw_user_prompt,
