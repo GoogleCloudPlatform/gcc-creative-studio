@@ -1057,9 +1057,7 @@ describe('WorkflowFormService', () => {
     it('defaults new Image steps to DEFAULT_IMAGE_MODEL_ID + 1K and normalizes mixed-case/padded gemini-nano-banana-3 on patchData', () => {
       service.addStep(NodeTypes.IMAGE);
       const created = service.stepsArray.at(0);
-      expect(created.get('settings.model')?.value).toBe(
-        'gemini-3.1-flash-lite-image',
-      );
+      expect(created.get('settings.model')?.value).toBe('gemini-nano-banana-3');
       expect(created.get('settings.resolution')?.value).toBe('1K');
       expect(created.get('settings.upscale_resolution')?.value).toBe('2K');
 

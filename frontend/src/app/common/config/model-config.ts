@@ -28,8 +28,8 @@ export type GenerationMode =
 
 export type ResolutionTier = '1K' | '2K' | '4K' | '8K';
 
-export const DEFAULT_IMAGE_MODEL_ID = 'gemini-3.1-flash-lite-image';
 export const NANO_BANANA_3_MODEL_ID = 'gemini-nano-banana-3';
+export const DEFAULT_IMAGE_MODEL_ID = NANO_BANANA_3_MODEL_ID;
 export const NANO_BANANA_3_ALIASES: ReadonlySet<string> = new Set([
   'gemini-nano-banana-3',
 ]);

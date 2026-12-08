@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import {DEFAULT_IMAGE_MODEL_ID} from '../../common/config/model-config';
+
 /**
  * View model + helpers for the Workbench "Characters" tab.
  *
@@ -194,9 +196,9 @@ export function buildHeadshotPrompt(
   );
 }
 
-/** Generation settings upstream uses for the creator headshot. */
+/** Generation settings for the creator headshot (default image model with upstream's 9:16 and 1K settings). */
 export const HEADSHOT_GENERATION = {
-  model: 'gemini-3.1-flash-image',
+  model: DEFAULT_IMAGE_MODEL_ID,
   aspectRatio: '9:16',
   resolution: '1K' as const,
 };

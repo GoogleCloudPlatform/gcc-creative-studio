@@ -67,7 +67,7 @@ describe('HomeComponent', () => {
     prompt: '',
     negativePrompt: '',
     aspectRatio: '1:1',
-    model: 'gemini-3.1-flash-lite-image',
+    model: 'gemini-nano-banana-3',
     lighting: null,
     watermark: false,
     googleSearch: false,
@@ -214,7 +214,7 @@ describe('HomeComponent', () => {
   it('should initialize with default search request values', () => {
     const defaultSearchRequest = {
       prompt: '',
-      generationModel: 'gemini-3.1-flash-lite-image',
+      generationModel: 'gemini-nano-banana-3',
       aspectRatio: '1:1',
       numberOfMedia: 1,
       style: null,
@@ -285,6 +285,32 @@ describe('HomeComponent', () => {
       expect(component.currentMode).toBe('Ingredients to Image');
       expect(component.referenceImages.length).toBe(1);
       expect(component.referenceImages[0].sourceAssetId).toBe(123);
+    });
+
+    it('should fall back to gemini-nano-banana-3 on applyRemixState when generationModel is omitted or unknown', () => {
+      component.selectModel(
+        MODEL_CONFIGS.find(m => m.value === 'gemini-3-pro-image')!,
+      );
+      component.applyRemixState({
+        prompt: 'omitted model remix',
+        generationModel: undefined,
+        aspectRatio: '1:1',
+      });
+      expect(component.searchRequest.generationModel).toBe(
+        'gemini-nano-banana-3',
+      );
+
+      component.selectModel(
+        MODEL_CONFIGS.find(m => m.value === 'gemini-3-pro-image')!,
+      );
+      component.applyRemixState({
+        prompt: 'unknown model remix',
+        generationModel: 'unknown-legacy-model',
+        aspectRatio: '1:1',
+      });
+      expect(component.searchRequest.generationModel).toBe(
+        'gemini-nano-banana-3',
+      );
     });
 
     it('should apply templateParams', () => {
@@ -568,9 +594,18 @@ describe('HomeComponent', () => {
   });
 
   it('should reset all filters and state on resetAllFilters', () => {
+    const nanoBananaPro = component.generationModels.find(
+      m => m.value === 'gemini-3-pro-image',
+    )!;
+    component.selectModel(nanoBananaPro);
+    component.onResolutionChanged('2K');
     component.searchRequest.prompt = 'a test';
     component.resetAllFilters();
     expect(component.searchRequest.prompt).toBe('');
+    expect(component.searchRequest.generationModel).toBe(
+      'gemini-nano-banana-3',
+    );
+    expect(component.searchRequest.resolution).toBe('1K');
     expect(component.referenceImages.length).toBe(0);
     expect(mockImageStateService.resetState).toHaveBeenCalled();
   });
@@ -656,7 +691,22 @@ describe('HomeComponent', () => {
           By.css('[data-testid="home-control-options"]'),
         ).nativeElement as HTMLElement;
 
-      // Default model (Nano Banana 2 Lite): 3 items in 1 clean row (Google Search, Brand Guidelines, Enhance Prompt)
+      // Default model (NB3) groups Google Search, Image Search, and URL Context into Grounding
+      expect(stripEl().children.length).toBe(6);
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="google-search-control"]'),
+        ),
+      ).toBeNull();
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="nb3-grounding-control"]'),
+        ),
+      ).toBeTruthy();
+
+      // Non-NB3 model (Nano Banana 2 Lite): 3 items in 1 clean row (Google Search, Brand Guidelines, Enhance Prompt)
+      component.selectModel(nb2Lite);
+      fixture.detectChanges();
       expect(stripEl().children.length).toBe(3);
       expect(
         fixture.debugElement.query(
@@ -675,21 +725,6 @@ describe('HomeComponent', () => {
       expect(text).not.toContain('Composition');
       expect(text).not.toContain('Negative Phrases');
       expect(text).not.toContain('Watermark');
-
-      // NB3 groups Google Search, Image Search, and URL Context into Grounding
-      component.selectModel(nb3);
-      fixture.detectChanges();
-      expect(stripEl().children.length).toBe(6);
-      expect(
-        fixture.debugElement.query(
-          By.css('[data-testid="google-search-control"]'),
-        ),
-      ).toBeNull();
-      expect(
-        fixture.debugElement.query(
-          By.css('[data-testid="nb3-grounding-control"]'),
-        ),
-      ).toBeTruthy();
 
       // Legacy Nano Banana (2.5): 2 items (Brand Guidelines, Enhance Prompt)
       component.selectModel(legacyNb);
@@ -797,7 +832,9 @@ describe('HomeComponent', () => {
           By.css('[data-testid="home-control-options"]'),
         ).nativeElement as HTMLElement;
 
-      // NB3-specific controls hidden by default on Nano Banana 2 Lite
+      // NB3-specific controls hidden on Nano Banana 2 Lite
+      component.selectModel(nb2Lite);
+      fixture.detectChanges();
       expect(
         fixture.debugElement.query(
           By.css('[data-testid="nb3-grounding-control"]'),
@@ -1280,6 +1317,8 @@ describe('HomeComponent', () => {
         ).map(el => el.getAttribute('data-testid'));
 
       // Non-NB3 default order preserved and non-NB3 Google Search control uses single-line layout
+      component.selectModel(nb2Lite);
+      fixture.detectChanges();
       expect(getControlOrder()).toEqual([
         'google-search-control',
         'brand-guidelines-control',

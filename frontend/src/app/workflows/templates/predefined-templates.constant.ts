@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import {DEFAULT_IMAGE_MODEL_ID} from '../../common/config/model-config';
 import {NodeTypes, StepStatusEnum, WorkflowTemplate} from '../workflow.models';
 
 export const PREDEFINED_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
@@ -165,7 +166,7 @@ export const PREDEFINED_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
         },
         settings: {
           mode: 'generate_image',
-          model: 'gemini-3.1-flash-image',
+          model: DEFAULT_IMAGE_MODEL_ID,
           aspect_ratio: '1:1',
           brand_guidelines: false,
           resolution: '1K',
@@ -332,7 +333,7 @@ export const PREDEFINED_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
         },
         settings: {
           mode: 'generate_image',
-          model: 'gemini-3.1-flash-image',
+          model: DEFAULT_IMAGE_MODEL_ID,
           aspect_ratio: '1:1',
           brand_guidelines: false,
           resolution: '1K',

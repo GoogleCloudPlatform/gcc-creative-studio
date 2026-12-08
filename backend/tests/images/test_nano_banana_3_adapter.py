@@ -696,8 +696,7 @@ async def test_adapter_timeout_retry_and_upscale_images() -> None:
 def test_dto_defaults_and_nb3_cross_field_validation() -> None:
     default_img = CreateImagenDto(workspace_id=1, prompt="Studio shot")
     assert (
-        default_img.generation_model
-        == GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE
+        default_img.generation_model == GenerationModelEnum.GEMINI_NANO_BANANA_3
     )
     assert default_img.resolution == "1K"
     assert default_img.number_of_media == 1
@@ -755,7 +754,7 @@ def test_dto_defaults_and_nb3_cross_field_validation() -> None:
             thinking_level="XHIGH",  # type: ignore[arg-type]
         )
 
-    # NB3-only fields rejected on legacy and default Gemini models.
+    # NB3-only fields rejected on legacy and Flash Lite models, accepted on default NB3.
     with pytest.raises(ValidationError, match="gemini-nano-banana-3"):
         CreateImagenDto(
             workspace_id=1,
@@ -766,9 +765,17 @@ def test_dto_defaults_and_nb3_cross_field_validation() -> None:
     with pytest.raises(ValidationError, match="gemini-nano-banana-3"):
         CreateImagenDto(
             workspace_id=1,
-            prompt="Default Lite",
+            prompt="Explicit Lite",
+            generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE,
             background="TRANSPARENT",
         )
+    default_transparent = CreateImagenDto(
+        workspace_id=1,
+        prompt="Default NB3",
+        background="TRANSPARENT",
+    )
+    assert default_transparent.generation_model == nb3
+    assert default_transparent.background == "TRANSPARENT"
 
 
 def test_persist_nb3_outputs_sync_alpha_jpeg_and_text_fail_closed() -> None:

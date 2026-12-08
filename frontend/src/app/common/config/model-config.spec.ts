@@ -25,7 +25,7 @@ import {
 } from './model-config';
 
 describe('model-config Nano Banana 3 registry', () => {
-  it('registers Nano Banana 3 with active NB3 capabilities and preserves default image model', () => {
+  it('registers Nano Banana 3 with active NB3 capabilities and sets it as the default image model', () => {
     const nb3 = MODEL_CONFIGS.find(
       m => m.type === 'IMAGE' && m.value === NANO_BANANA_3_MODEL_ID,
     );
@@ -50,8 +50,13 @@ describe('model-config Nano Banana 3 registry', () => {
       m => m.type === 'IMAGE' && m.value === DEFAULT_IMAGE_MODEL_ID,
     );
     expect(defaultModel).toBeDefined();
-    expect(DEFAULT_IMAGE_MODEL_ID).toBe('gemini-3.1-flash-lite-image');
-    expect(defaultModel!.capabilities.supportedResolutions).toEqual(['1K']);
+    expect(DEFAULT_IMAGE_MODEL_ID).toBe('gemini-nano-banana-3');
+    expect(defaultModel!.capabilities.supportedResolutions).toEqual([
+      '1K',
+      '2K',
+      '4K',
+      '8K',
+    ]);
   });
 
   it('includes gemini-nano-banana-3 in NANO_BANANA_3_ALIASES', () => {

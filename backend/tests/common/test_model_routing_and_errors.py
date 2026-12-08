@@ -69,12 +69,9 @@ def _mock_worker_db():
 class TestCreateImagenDtoDefaultsAndGuards:
     """Tests for CreateImagenDto default model and 1K resolution validation."""
 
-    def test_default_generation_model_is_non_deprecated_lite(self):
+    def test_default_generation_model_is_nano_banana_3(self):
         dto = CreateImagenDto(prompt="A sunny mountain lake", workspace_id=1)
-        assert (
-            dto.generation_model
-            == GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE
-        )
+        assert dto.generation_model == GenerationModelEnum.GEMINI_NANO_BANANA_3
 
     @pytest.mark.parametrize("resolution", ["2K", "4K"])
     def test_text_to_image_flash_lite_rejects_non_1k_resolution(
