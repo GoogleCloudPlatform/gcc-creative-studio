@@ -71,6 +71,7 @@ export class WorkspaceSwitcherComponent implements OnInit, OnDestroy {
     this.currentUser = this.userService.getUserDetails();
     this.isBrowser = isPlatformBrowser(platformId);
     this.workspaceStateService.syncUser(this.currentUser);
+    this.brandGuidelineService.syncUser(this.currentUser);
   }
 
   private sortWorkspaces(list: Workspace[]): Workspace[] {
@@ -84,6 +85,7 @@ export class WorkspaceSwitcherComponent implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.currentUser = this.userService.getUserDetails();
     this.workspaceStateService.syncUser(this.currentUser);
+    this.brandGuidelineService.syncUser(this.currentUser);
     this.loadWorkspaces();
     this.workspaceStateService.workspaces$
       .pipe(takeUntil(this.destroy$))
@@ -138,10 +140,12 @@ export class WorkspaceSwitcherComponent implements OnInit, OnDestroy {
   loadWorkspaces(): void {
     this.currentUser = this.userService.getUserDetails();
     this.workspaceStateService.syncUser(this.currentUser);
+    this.brandGuidelineService.syncUser(this.currentUser);
     this.workspaceService.getWorkspaces().subscribe({
       next: workspaces => {
         this.currentUser = this.userService.getUserDetails();
         this.workspaceStateService.syncUser(this.currentUser);
+        this.brandGuidelineService.syncUser(this.currentUser);
         this.workspaces = this.sortWorkspaces(workspaces);
         this.workspaceStateService.setWorkspaces(this.workspaces);
         // Now that we have the workspaces, we can determine the initial active one.
@@ -158,6 +162,7 @@ export class WorkspaceSwitcherComponent implements OnInit, OnDestroy {
 
     this.currentUser = this.userService.getUserDetails();
     this.workspaceStateService.syncUser(this.currentUser);
+    this.brandGuidelineService.syncUser(this.currentUser);
     const queryParamId = this.route.snapshot.queryParamMap.get('workspaceId');
     const currentActiveId = this.workspaceStateService.getActiveWorkspaceId();
     const storedWorkspaceId =
@@ -220,10 +225,13 @@ export class WorkspaceSwitcherComponent implements OnInit, OnDestroy {
   setActiveWorkspace(workspaceId: number | null): void {
     this.currentUser = this.userService.getUserDetails();
     this.workspaceStateService.syncUser(this.currentUser);
+    this.brandGuidelineService.syncUser(this.currentUser);
     this.workspaceStateService.setActiveWorkspaceId(workspaceId);
     this.activeWorkspace =
       this.workspaces.find(w => w.id === workspaceId) || null;
-    this.brandGuidelineService.clearCache();
+    if (workspaceId === null) {
+      this.brandGuidelineService.clearCache();
+    }
   }
 
   getWorkspaceIcon(scope: WorkspaceScope): string {
