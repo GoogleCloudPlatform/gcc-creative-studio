@@ -117,6 +117,8 @@ async def finalize_upload_and_process(
         tags=request_dto.tags,
         is_default=request_dto.is_default,
         replace_guideline_id=request_dto.replace_guideline_id,
+        parent_guideline_id=request_dto.parent_guideline_id,
+        inheritance_modes=request_dto.inheritance_modes,
     )
 
 
@@ -202,6 +204,23 @@ async def set_default_brand_guideline(
 ):
     """Marks a completed brand guideline as the default kit for its workspace."""
     return await service.set_default_guideline(
+        guideline_id=guideline_id,
+        current_user=current_user,
+    )
+
+
+@router.post(
+    "/{guideline_id}/detach",
+    response_model=BrandGuidelineResponseDto,
+    summary="Detach a Sub-Guideline into a Standalone Brand Kit",
+)
+async def detach_brand_guideline(
+    guideline_id: int,
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Materializes effective inherited rules onto a sub-guideline and removes its parent link."""
+    return await service.detach_guideline(
         guideline_id=guideline_id,
         current_user=current_user,
     )

@@ -15,7 +15,19 @@
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
+
+from src.brand_guidelines.inheritance import (
+    InheritanceMode,
+    normalize_inheritance_modes,
+)
 
 
 class FinalizeUploadDto(BaseModel):
@@ -61,3 +73,32 @@ class FinalizeUploadDto(BaseModel):
         default=None,
         description="Optional ID of an existing guideline in the same workspace to replace.",
     )
+    parent_guideline_id: PositiveInt | None = Field(
+        default=None,
+        description="Optional parent root brand guideline ID in the same shared workspace.",
+    )
+    inheritance_modes: dict[str, InheritanceMode] = Field(
+        default_factory=dict,
+        description="Optional per-field inheritance modes ('inherit' | 'extend' | 'override').",
+    )
+
+    @field_validator("inheritance_modes", mode="before")
+    @classmethod
+    def _validate_inheritance_modes(
+        cls, v: dict[str, str] | None
+    ) -> dict[str, str]:
+        return normalize_inheritance_modes(v)
+
+    @model_validator(mode="after")
+    def _validate_sub_guideline_options(self) -> "FinalizeUploadDto":
+        if self.inheritance_modes and self.parent_guideline_id is None:
+            raise ValueError("inheritance_modes requires parent_guideline_id.")
+        if (
+            self.parent_guideline_id is not None
+            and self.replace_guideline_id is not None
+            and self.parent_guideline_id == self.replace_guideline_id
+        ):
+            raise ValueError(
+                "A brand guideline cannot be both replaced and used as the parent."
+            )
+        return self

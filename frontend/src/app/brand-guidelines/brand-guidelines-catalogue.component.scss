@@ -14,6 +14,41 @@
  * limitations under the License.
  */
 
+.catalogue-page {
+  --max-container-width: 1400px;
+  max-width: var(--max-container-width);
+  margin: 0 auto;
+  margin-left: max(
+    calc(5vw + 4.5rem),
+    calc(50% - var(--max-container-width) / 2)
+  );
+  padding: 5.5rem 2.5rem 4rem;
+}
+
+@media (max-width: 767px) {
+  .catalogue-page {
+    margin-left: auto;
+    padding: 5rem 1.25rem 3rem;
+  }
+}
+
+.catalogue-page h1 {
+  font-family: 'Google Sans', sans-serif;
+  font-size: 1.875rem;
+  line-height: 2.25rem;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  margin: 0;
+}
+
+.catalogue-page h2 {
+  font-family: 'Google Sans', sans-serif;
+  font-size: 1.125rem;
+  line-height: 1.75rem;
+  font-weight: 500;
+  margin: 0;
+}
+
 .glass-panel {
   background: rgba(30, 31, 32, 0.85);
   border: 1px solid rgba(255, 255, 255, 0.1);
@@ -29,6 +64,63 @@
   &.default-card {
     border-color: rgba(245, 158, 11, 0.45);
   }
+}
+
+.family-card {
+  &.default-card {
+    border-color: rgba(245, 158, 11, 0.45);
+  }
+}
+
+.family-parent-row {
+  transition: background-color 0.15s ease;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.03);
+  }
+}
+
+.guideline-card h3,
+.family-parent-row h3 {
+  font-family: 'Google Sans', sans-serif;
+  font-size: 1.125rem;
+  line-height: 1.35;
+  font-weight: 600;
+  margin: 0 !important;
+}
+
+.guideline-card h4 {
+  font-family: 'Google Sans', sans-serif;
+  font-size: 1rem;
+  line-height: 1.35;
+  font-weight: 600;
+  margin: 0 !important;
+}
+
+.family-children-tray {
+  position: relative;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.22);
+
+  &::before {
+    content: '';
+    position: absolute;
+    left: 22px;
+    top: 0;
+    bottom: 20px;
+    width: 1.5px;
+    background: rgba(129, 140, 248, 0.35);
+  }
+}
+
+.sub-kit-card {
+  background: rgba(30, 31, 32, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.swatch-dot-sm {
+  width: 18px;
+  height: 18px;
 }
 
 .search-icon {

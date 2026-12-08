@@ -137,6 +137,7 @@ describe('BrandGuidelinesCatalogueComponent', () => {
         'createManualBrandGuideline',
         'updateBrandGuideline',
         'setDefaultBrandGuideline',
+        'detachBrandGuideline',
         'deleteBrandGuideline',
       ],
       {
@@ -169,6 +170,9 @@ describe('BrandGuidelinesCatalogueComponent', () => {
     );
     brandServiceSpy.updateBrandGuideline.and.returnValue(
       of({...kits[0], name: 'Acme Core Updated'}),
+    );
+    brandServiceSpy.detachBrandGuideline.and.returnValue(
+      of({...kits[1], parentGuidelineId: null, parentGuidelineName: null}),
     );
     brandServiceSpy.deleteBrandGuideline.and.returnValue(of(void 0));
 
@@ -362,6 +366,96 @@ describe('BrandGuidelinesCatalogueComponent', () => {
     expect(brandServiceSpy.updateBrandGuideline).toHaveBeenCalledWith(
       101,
       editPayload,
+    );
+  });
+
+  it('groups parent and sub-kits into a family container, sorts deterministically, blocks parent delete, and detaches sub-kits', () => {
+    const parentKit: BrandGuidelineModel = {
+      ...kits[0],
+      childCount: 1,
+    };
+    const subKit: BrandGuidelineModel = {
+      ...kits[1],
+      parentGuidelineId: 101,
+      parentGuidelineName: 'Acme Core',
+      effective: {
+        colorPalette: ['#991B1B', '#1A73E8'],
+        brandDonts: ['neon'],
+        fieldSources: {color_palette: 'extended'},
+      },
+    };
+    const standaloneKit: BrandGuidelineModel = {
+      ...kits[0],
+      id: 103,
+      name: 'Pepsi',
+      isDefault: false,
+      childCount: 0,
+    };
+    catalogueSignal.set({10: [standaloneKit, subKit, parentKit]});
+    workspaceStateService.setActiveWorkspaceId(adminTeamWs.id);
+    fixture.detectChanges();
+
+    const sections = component.catalogueSections();
+    expect(sections.families.length).toBe(1);
+    expect(sections.families[0].parent.id).toBe(101);
+    expect(sections.families[0].children.map(c => c.id)).toEqual([102]);
+    expect(sections.standalone.map(s => s.id)).toEqual([103]);
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelectorAll('.family-card').length).toBe(1);
+    expect(el.querySelectorAll('.sub-kit-card').length).toBe(1);
+    expect(el.textContent).toContain('1 sub-kit');
+    expect(el.textContent).toContain('Palette Extended');
+    expect(el.textContent).toContain('Standalone Brand Kits');
+
+    // Filtering by a sub-kit-only category surfaces the sub-kit cleanly with its parent badge
+    component.selectCategory('Campaign');
+    fixture.detectChanges();
+    expect(component.catalogueSections().families.length).toBe(0);
+    expect(component.catalogueSections().standalone.map(s => s.id)).toEqual([
+      102,
+    ]);
+    expect(el.textContent).toContain('Acme Core');
+    component.selectCategory('All');
+    fixture.detectChanges();
+
+    // Delete parent with active children is blocked before opening confirmation
+    dialogSpy.open.calls.reset();
+    component.confirmDelete(parentKit);
+    expect(dialogSpy.open).not.toHaveBeenCalled();
+    expect(brandServiceSpy.deleteBrandGuideline).not.toHaveBeenCalled();
+
+    // Create sub-guideline opens dialog with parentGuideline pre-populated
+    dialogSpy.open.and.returnValue({
+      afterClosed: () => of(undefined),
+    } as MatDialogRef<unknown>);
+    component.openCreateSubGuidelineDialog(parentKit);
+    expect(dialogSpy.open).toHaveBeenCalled();
+    const openConfig = dialogSpy.open.calls.mostRecent().args[1] as {
+      data: {parentGuideline?: BrandGuidelineModel; initialMode?: string};
+    };
+    expect(openConfig.data.parentGuideline?.id).toBe(101);
+    expect(openConfig.data.initialMode).toBe('manual');
+
+    // Detach confirms and invokes service
+    dialogSpy.open.and.returnValue({
+      afterClosed: () => of(true),
+    } as MatDialogRef<unknown>);
+    component.confirmDetach(subKit);
+    expect(brandServiceSpy.detachBrandGuideline).toHaveBeenCalledWith(102, 101);
+  });
+
+  it('strips raw markdown syntax from card preview summaries', () => {
+    const kit: BrandGuidelineModel = {
+      ...kits[0],
+      id: 200,
+      description: null,
+      visualStyleSummary:
+        '### Core Identity\nBuilt on **Democratic Design** and *warm* `minimalism`.',
+    };
+
+    expect(component.getCardPreviewText(kit)).toBe(
+      'Core Identity Built on Democratic Design and warm minimalism.',
     );
   });
 });

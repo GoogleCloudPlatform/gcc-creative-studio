@@ -14,8 +14,8 @@
  limitations under the License.
 -->
 
-<div class="catalogue-page min-h-screen pt-20 pb-16 px-6 md:pl-28 md:pr-10">
-  <div class="max-w-7xl mx-auto space-y-6">
+<div class="catalogue-page min-h-screen">
+  <div class="space-y-6">
     @if (isPersonalWorkspace()) {
       <!-- Option A: Personal Workspace Guard State -->
       <div
@@ -221,66 +221,121 @@
           </button>
         </div>
       } @else {
-        <!-- Catalogue Card Grid -->
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          @for (kit of filteredGuidelines(); track kit.id) {
+        <div class="space-y-6">
+          <!-- Grouped Brand Families (Parent + Nested Sub-Guidelines) -->
+          @for (family of catalogueSections().families; track family.parent.id) {
             <div
-              (click)="openDetailDialog(kit)"
-              class="guideline-card glass-panel rounded-2xl p-5 flex flex-col justify-between gap-4 cursor-pointer transition"
-              [class.default-card]="kit.isDefault"
+              class="family-card glass-panel rounded-2xl overflow-hidden transition"
+              [class.default-card]="family.parent.isDefault"
             >
-              <div class="space-y-3">
-                <!-- Badges + Default Star -->
-                <div class="flex items-start justify-between gap-2">
-                  <div class="min-w-0 space-y-1.5">
+              <!-- Parent Kit Row -->
+              <div
+                (click)="openDetailDialog(family.parent)"
+                class="family-parent-row p-5 flex flex-col gap-3 cursor-pointer"
+              >
+                <div class="flex items-start justify-between gap-3">
+                  <div class="min-w-0 space-y-1.5 flex-1">
                     <div
                       class="card-badges-row flex flex-wrap items-center gap-1.5 min-h-[24px]"
                     >
-                      @if (kit.category) {
+                      @if (family.parent.category) {
                         <span
-                          class="text-[11px] font-medium px-2 py-0.5 rounded-md bg-white/10 text-neutral-300"
+                          class="inline-flex items-center h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-white/10 text-neutral-300 border border-white/10"
                         >
-                          {{ kit.category }}
+                          {{ family.parent.category }}
                         </span>
                       }
-                      @if (kit.isDefault) {
+                      @if (family.parent.isDefault) {
                         <span
-                          class="inline-flex items-center gap-1 text-[11px] leading-none font-medium px-2 py-1 rounded-md bg-amber-500/20 text-amber-300 border border-amber-400/30"
+                          class="inline-flex items-center gap-1 h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-amber-500/20 text-amber-300 border border-amber-400/30"
                         >
                           <mat-icon class="badge-star-icon">star</mat-icon>
                           <span>Default</span>
                         </span>
                       }
-                      @if (kit.status === JobStatus.PROCESSING) {
+                      <span
+                        class="inline-flex items-center gap-1 h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-indigo-500/15 text-indigo-300 border border-indigo-400/25"
+                      >
+                        <mat-icon class="badge-star-icon">account_tree</mat-icon>
+                        <span>
+                          {{ family.children.length }}
+                          {{
+                            family.children.length === 1
+                              ? 'sub-kit'
+                              : 'sub-kits'
+                          }}
+                        </span>
+                      </span>
+                      @if (family.parent.status === JobStatus.PROCESSING) {
                         <span
-                          class="inline-flex items-center gap-1.5 text-[11px] leading-none font-medium px-2 py-1 rounded-md bg-blue-500/20 text-blue-300 border border-blue-400/30"
+                          class="inline-flex items-center gap-1.5 h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-blue-500/20 text-blue-300 border border-blue-400/30"
                         >
                           <span class="badge-spinner" aria-hidden="true"></span>
                           <span>Processing</span>
                         </span>
-                      } @else if (kit.status === JobStatus.FAILED) {
+                      } @else if (family.parent.status === JobStatus.FAILED) {
                         <span
-                          class="text-[11px] font-medium px-2 py-0.5 rounded-md bg-red-500/20 text-red-300 border border-red-400/30"
+                          class="inline-flex items-center h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-red-500/20 text-red-300 border border-red-400/30"
                         >
                           Failed
                         </span>
                       }
                     </div>
-                    <h3
-                      class="text-lg font-semibold text-neutral-100 m-0 truncate"
-                    >
-                      {{ kit.name }}
-                    </h3>
+
+                    <div class="flex flex-wrap items-center gap-3">
+                      <h3
+                        class="text-lg font-semibold text-neutral-100 m-0 truncate"
+                      >
+                        {{ family.parent.name }}
+                      </h3>
+                      @if (getEffectivePalette(family.parent).length) {
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          @for (
+                            color of getEffectivePalette(family.parent).slice(
+                              0,
+                              8
+                            );
+                            track color
+                          ) {
+                            <button
+                              type="button"
+                              class="swatch-dot"
+                              [style.backgroundColor]="color"
+                              [matTooltip]="'Copy ' + color"
+                              (click)="copyColor($event, color)"
+                            ></button>
+                          }
+                          @if (getEffectivePalette(family.parent).length > 8) {
+                            <span class="text-[11px] text-neutral-400">
+                              +{{
+                                getEffectivePalette(family.parent).length - 8
+                              }}
+                            </span>
+                          }
+                        </div>
+                      }
+                    </div>
                   </div>
 
                   @if (canManage()) {
                     <div class="flex items-center shrink-0">
-                      @if (kit.status === JobStatus.COMPLETED) {
+                      @if (family.parent.status === JobStatus.COMPLETED) {
+                        <button
+                          mat-icon-button
+                          type="button"
+                          matTooltip="Create sub-guideline"
+                          (click)="
+                            openCreateSubGuidelineDialog(family.parent, $event)
+                          "
+                          class="text-neutral-500 hover:text-indigo-300"
+                        >
+                          <mat-icon>account_tree</mat-icon>
+                        </button>
                         <button
                           mat-icon-button
                           type="button"
                           matTooltip="Edit guideline"
-                          (click)="openEditDialog(kit, $event)"
+                          (click)="openEditDialog(family.parent, $event)"
                           class="text-neutral-500 hover:text-blue-400"
                         >
                           <mat-icon>edit</mat-icon>
@@ -289,16 +344,16 @@
                           mat-icon-button
                           type="button"
                           [matTooltip]="
-                            kit.isDefault
+                            family.parent.isDefault
                               ? 'Workspace default'
                               : 'Set as workspace default'
                           "
-                          (click)="setDefault(kit, $event)"
-                          [class.text-amber-400]="kit.isDefault"
-                          [class.text-neutral-500]="!kit.isDefault"
+                          (click)="setDefault(family.parent, $event)"
+                          [class.text-amber-400]="family.parent.isDefault"
+                          [class.text-neutral-500]="!family.parent.isDefault"
                         >
                           <mat-icon>{{
-                            kit.isDefault ? 'star' : 'star_border'
+                            family.parent.isDefault ? 'star' : 'star_border'
                           }}</mat-icon>
                         </button>
                       }
@@ -306,7 +361,7 @@
                         mat-icon-button
                         type="button"
                         matTooltip="Delete guideline"
-                        (click)="confirmDelete(kit, $event)"
+                        (click)="confirmDelete(family.parent, $event)"
                         class="text-neutral-500 hover:text-red-400"
                       >
                         <mat-icon>delete_outline</mat-icon>
@@ -315,97 +370,499 @@
                   }
                 </div>
 
-                <!-- Color Palette -->
-                @if (kit.colorPalette.length) {
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    @for (color of kit.colorPalette.slice(0, 8); track color) {
+                @if (getCardPreviewText(family.parent)) {
+                  <p class="text-xs text-neutral-400 line-clamp-2 m-0">
+                    {{ getCardPreviewText(family.parent) }}
+                  </p>
+                }
+
+                <div
+                  class="pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-400"
+                >
+                  <div class="flex items-center gap-2">
+                    <span>
+                      @if (family.parent.sourcePdfGcsUris.length === 0) {
+                        Manual
+                      } @else {
+                        {{ family.parent.sourcePdfGcsUris.length }}
+                        {{
+                          family.parent.sourcePdfGcsUris.length === 1
+                            ? 'PDF'
+                            : 'PDFs'
+                        }}
+                      }
+                    </span>
+                    @if (family.parent.tags?.length) {
+                      <span class="text-neutral-600">&middot;</span>
+                      <div class="flex flex-wrap gap-1">
+                        @for (
+                          tag of (family.parent.tags ?? []).slice(0, 4);
+                          track tag
+                        ) {
+                          <span
+                            class="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-neutral-400"
+                          >
+                            #{{ tag }}
+                          </span>
+                        }
+                      </div>
+                    }
+                  </div>
+
+                  @if (family.parent.status === JobStatus.COMPLETED) {
+                    <div class="flex items-center gap-2">
                       <button
                         type="button"
-                        class="swatch-dot"
-                        [style.backgroundColor]="color"
-                        [matTooltip]="'Copy ' + color"
-                        (click)="copyColor($event, color)"
-                      ></button>
-                    }
-                  </div>
-                } @else if (kit.status === JobStatus.PROCESSING) {
-                  <p class="text-xs text-blue-300/80 m-0">
-                    Extracting color palette, tone of voice, and visual style...
-                  </p>
-                }
-
-                <!-- Description / Preview -->
-                @if (
-                  kit.description ||
-                  kit.visualStyleSummary ||
-                  kit.toneOfVoiceSummary
-                ) {
-                  <p class="text-xs text-neutral-400 line-clamp-2 m-0">
-                    {{
-                      kit.description ||
-                        kit.visualStyleSummary ||
-                        kit.toneOfVoiceSummary
-                    }}
-                  </p>
-                }
-
-                <!-- Tags -->
-                @if (kit.tags?.length) {
-                  <div class="flex flex-wrap gap-1">
-                    @for (tag of (kit.tags ?? []).slice(0, 4); track tag) {
-                      <span
-                        class="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-neutral-400"
+                        (click)="useInStudio(family.parent, 'image', $event)"
+                        class="studio-link text-blue-400 hover:text-blue-300 font-medium"
                       >
-                        #{{ tag }}
-                      </span>
-                    }
-                  </div>
-                }
+                        Image
+                      </button>
+                      <span class="text-neutral-600">&middot;</span>
+                      <button
+                        type="button"
+                        (click)="useInStudio(family.parent, 'video', $event)"
+                        class="studio-link text-blue-400 hover:text-blue-300 font-medium"
+                      >
+                        Video
+                      </button>
+                      <span class="text-neutral-600">&middot;</span>
+                      <button
+                        type="button"
+                        (click)="useInStudio(family.parent, 'audio', $event)"
+                        class="studio-link text-blue-400 hover:text-blue-300 font-medium"
+                      >
+                        Audio
+                      </button>
+                    </div>
+                  }
+                </div>
               </div>
 
-              <!-- Footer -->
-              <div
-                class="pt-3 border-t border-white/10 flex items-center justify-between text-xs text-neutral-400"
-              >
-                <span>
-                  @if (kit.sourcePdfGcsUris.length === 0) {
-                    Manual
-                  } @else {
-                    {{ kit.sourcePdfGcsUris.length }}
-                    {{ kit.sourcePdfGcsUris.length === 1 ? 'PDF' : 'PDFs' }}
-                  }
-                </span>
+              <!-- Nested Sub-Guidelines Tray -->
+              <div class="family-children-tray px-5 py-4 pl-10">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  @for (child of family.children; track child.id) {
+                    <div
+                      (click)="openDetailDialog(child)"
+                      class="guideline-card sub-kit-card rounded-xl p-4 flex flex-col justify-between gap-3 cursor-pointer transition"
+                      [class.default-card]="child.isDefault"
+                    >
+                      <div class="space-y-2.5">
+                        <div class="flex items-start justify-between gap-2">
+                          <div class="min-w-0 space-y-1">
+                            <div
+                              class="card-badges-row flex flex-wrap items-center gap-1.5 min-h-[24px]"
+                            >
+                              @if (child.category) {
+                                <span
+                                  class="inline-flex items-center h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-white/10 text-neutral-300 border border-white/10"
+                                >
+                                  {{ child.category }}
+                                </span>
+                              }
+                              @if (child.isDefault) {
+                                <span
+                                  class="inline-flex items-center gap-1 h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-amber-500/20 text-amber-300 border border-amber-400/30"
+                                >
+                                  <mat-icon class="badge-star-icon">star</mat-icon>
+                                  <span>Default</span>
+                                </span>
+                              }
+                              @if (child.status === JobStatus.PROCESSING) {
+                                <span
+                                  class="inline-flex items-center gap-1.5 h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-blue-500/20 text-blue-300 border border-blue-400/30"
+                                >
+                                  <span
+                                    class="badge-spinner"
+                                    aria-hidden="true"
+                                  ></span>
+                                  <span>Processing</span>
+                                </span>
+                              } @else if (child.status === JobStatus.FAILED) {
+                                <span
+                                  class="inline-flex items-center h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-red-500/20 text-red-300 border border-red-400/30"
+                                >
+                                  Failed
+                                </span>
+                              }
+                            </div>
+                          </div>
 
-                @if (kit.status === JobStatus.COMPLETED) {
-                  <div class="flex items-center gap-2">
-                    <button
-                      type="button"
-                      (click)="useInStudio(kit, 'image', $event)"
-                      class="studio-link text-blue-400 hover:text-blue-300 font-medium"
+                          @if (canManage()) {
+                            <div class="flex items-center shrink-0">
+                              @if (child.status === JobStatus.COMPLETED) {
+                                <button
+                                  mat-icon-button
+                                  type="button"
+                                  matTooltip="Edit sub-guideline"
+                                  (click)="openEditDialog(child, $event)"
+                                  class="text-neutral-500 hover:text-blue-400"
+                                >
+                                  <mat-icon>edit</mat-icon>
+                                </button>
+                                <button
+                                  mat-icon-button
+                                  type="button"
+                                  [matTooltip]="
+                                    child.isDefault
+                                      ? 'Workspace default'
+                                      : 'Set as workspace default'
+                                  "
+                                  (click)="setDefault(child, $event)"
+                                  [class.text-amber-400]="child.isDefault"
+                                  [class.text-neutral-500]="!child.isDefault"
+                                >
+                                  <mat-icon>{{
+                                    child.isDefault ? 'star' : 'star_border'
+                                  }}</mat-icon>
+                                </button>
+                              }
+                              <button
+                                mat-icon-button
+                                type="button"
+                                matTooltip="Delete sub-guideline"
+                                (click)="confirmDelete(child, $event)"
+                                class="text-neutral-500 hover:text-red-400"
+                              >
+                                <mat-icon>delete_outline</mat-icon>
+                              </button>
+                            </div>
+                          }
+                        </div>
+
+                        <h4
+                          class="text-base font-semibold text-neutral-100 m-0 truncate"
+                        >
+                          {{ child.name }}
+                        </h4>
+
+                        @if (getEffectivePalette(child).length) {
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            @for (
+                              color of getEffectivePalette(child).slice(0, 8);
+                              track color
+                            ) {
+                              <button
+                                type="button"
+                                class="swatch-dot swatch-dot-sm"
+                                [style.backgroundColor]="color"
+                                [matTooltip]="'Copy ' + color"
+                                (click)="copyColor($event, color)"
+                              ></button>
+                            }
+                            @if (getEffectivePalette(child).length > 8) {
+                              <span class="text-[11px] text-neutral-400">
+                                +{{ getEffectivePalette(child).length - 8 }}
+                              </span>
+                            }
+                          </div>
+                        }
+
+                        @if (getCardPreviewText(child)) {
+                          <p class="text-xs text-neutral-400 line-clamp-2 m-0">
+                            {{ getCardPreviewText(child) }}
+                          </p>
+                        }
+                      </div>
+
+                      <div
+                        class="pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-400"
+                      >
+                        <div class="flex items-center gap-1.5 min-w-0">
+                          <span>
+                            @if (child.sourcePdfGcsUris.length === 0) {
+                              Manual
+                            } @else {
+                              {{ child.sourcePdfGcsUris.length }}
+                              {{
+                                child.sourcePdfGcsUris.length === 1
+                                  ? 'PDF'
+                                  : 'PDFs'
+                              }}
+                            }
+                          </span>
+                          @if (getCustomizationBadges(child).length) {
+                            <span class="text-neutral-600">&middot;</span>
+                            <span class="text-[11px] text-indigo-300/80 truncate">
+                              {{ getCustomizationBadges(child).join(' · ') }}
+                            </span>
+                          }
+                        </div>
+
+                        @if (child.status === JobStatus.COMPLETED) {
+                          <div class="flex items-center gap-2">
+                            <button
+                              type="button"
+                              (click)="useInStudio(child, 'image', $event)"
+                              class="studio-link text-blue-400 hover:text-blue-300 font-medium"
+                            >
+                              Image
+                            </button>
+                            <span class="text-neutral-600">&middot;</span>
+                            <button
+                              type="button"
+                              (click)="useInStudio(child, 'video', $event)"
+                              class="studio-link text-blue-400 hover:text-blue-300 font-medium"
+                            >
+                              Video
+                            </button>
+                            <span class="text-neutral-600">&middot;</span>
+                            <button
+                              type="button"
+                              (click)="useInStudio(child, 'audio', $event)"
+                              class="studio-link text-blue-400 hover:text-blue-300 font-medium"
+                            >
+                              Audio
+                            </button>
+                          </div>
+                        } @else if (child.status === JobStatus.FAILED) {
+                          <span class="text-red-300">Inspect error &rarr;</span>
+                        } @else {
+                          <span>In progress...</span>
+                        }
+                      </div>
+                    </div>
+                  }
+                </div>
+              </div>
+            </div>
+          }
+
+          <!-- Standalone Brand Kits (or Filtered Sub-Kits Whose Parent Isn't Shown) -->
+          @if (catalogueSections().standalone.length) {
+            <div class="space-y-3">
+              @if (catalogueSections().families.length) {
+                <div
+                  class="text-xs font-medium uppercase tracking-wider text-neutral-400"
+                >
+                  Standalone Brand Kits
+                </div>
+              }
+              <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                @for (kit of catalogueSections().standalone; track kit.id) {
+                  <div
+                    (click)="openDetailDialog(kit)"
+                    class="guideline-card glass-panel rounded-2xl p-5 flex flex-col justify-between gap-4 cursor-pointer transition"
+                    [class.default-card]="kit.isDefault"
+                  >
+                    <div class="space-y-3">
+                      <!-- Badges + Default Star -->
+                      <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0 space-y-1.5">
+                          <div
+                            class="card-badges-row flex flex-wrap items-center gap-1.5 min-h-[24px]"
+                          >
+                            @if (kit.category) {
+                              <span
+                                class="inline-flex items-center h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-white/10 text-neutral-300 border border-white/10"
+                              >
+                                {{ kit.category }}
+                              </span>
+                            }
+                            @if (kit.parentGuidelineName) {
+                              <span
+                                class="inline-flex items-center gap-1 h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 max-w-[180px] truncate"
+                                [matTooltip]="
+                                  'Inherits live from ' +
+                                  kit.parentGuidelineName
+                                "
+                              >
+                                <mat-icon class="badge-star-icon"
+                                  >account_tree</mat-icon
+                                >
+                                <span class="truncate">{{
+                                  kit.parentGuidelineName
+                                }}</span>
+                              </span>
+                            }
+                            @if (kit.isDefault) {
+                              <span
+                                class="inline-flex items-center gap-1 h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-amber-500/20 text-amber-300 border border-amber-400/30"
+                              >
+                                <mat-icon class="badge-star-icon">star</mat-icon>
+                                <span>Default</span>
+                              </span>
+                            }
+                            @if (kit.status === JobStatus.PROCESSING) {
+                              <span
+                                class="inline-flex items-center gap-1.5 h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-blue-500/20 text-blue-300 border border-blue-400/30"
+                              >
+                                <span
+                                  class="badge-spinner"
+                                  aria-hidden="true"
+                                ></span>
+                                <span>Processing</span>
+                              </span>
+                            } @else if (kit.status === JobStatus.FAILED) {
+                              <span
+                                class="inline-flex items-center h-6 text-[11px] leading-none font-medium px-2 rounded-md bg-red-500/20 text-red-300 border border-red-400/30"
+                              >
+                                Failed
+                              </span>
+                            }
+                          </div>
+                        </div>
+
+                        @if (canManage()) {
+                          <div class="flex items-center shrink-0">
+                            @if (kit.status === JobStatus.COMPLETED) {
+                              @if (!kit.parentGuidelineId) {
+                                <button
+                                  mat-icon-button
+                                  type="button"
+                                  matTooltip="Create sub-guideline"
+                                  (click)="
+                                    openCreateSubGuidelineDialog(kit, $event)
+                                  "
+                                  class="text-neutral-500 hover:text-indigo-300"
+                                >
+                                  <mat-icon>account_tree</mat-icon>
+                                </button>
+                              }
+                              <button
+                                mat-icon-button
+                                type="button"
+                                matTooltip="Edit guideline"
+                                (click)="openEditDialog(kit, $event)"
+                                class="text-neutral-500 hover:text-blue-400"
+                              >
+                                <mat-icon>edit</mat-icon>
+                              </button>
+                              <button
+                                mat-icon-button
+                                type="button"
+                                [matTooltip]="
+                                  kit.isDefault
+                                    ? 'Workspace default'
+                                    : 'Set as workspace default'
+                                "
+                                (click)="setDefault(kit, $event)"
+                                [class.text-amber-400]="kit.isDefault"
+                                [class.text-neutral-500]="!kit.isDefault"
+                              >
+                                <mat-icon>{{
+                                  kit.isDefault ? 'star' : 'star_border'
+                                }}</mat-icon>
+                              </button>
+                            }
+                            <button
+                              mat-icon-button
+                              type="button"
+                              matTooltip="Delete guideline"
+                              (click)="confirmDelete(kit, $event)"
+                              class="text-neutral-500 hover:text-red-400"
+                            >
+                              <mat-icon>delete_outline</mat-icon>
+                            </button>
+                          </div>
+                        }
+                      </div>
+
+                      <h3
+                        class="text-lg font-semibold text-neutral-100 m-0 truncate"
+                      >
+                        {{ kit.name }}
+                      </h3>
+
+                      <!-- Color Palette -->
+                      @if (getEffectivePalette(kit).length) {
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          @for (
+                            color of getEffectivePalette(kit).slice(0, 8);
+                            track color
+                          ) {
+                            <button
+                              type="button"
+                              class="swatch-dot"
+                              [style.backgroundColor]="color"
+                              [matTooltip]="'Copy ' + color"
+                              (click)="copyColor($event, color)"
+                            ></button>
+                          }
+                          @if (getEffectivePalette(kit).length > 8) {
+                            <span class="text-[11px] text-neutral-400">
+                              +{{ getEffectivePalette(kit).length - 8 }}
+                            </span>
+                          }
+                        </div>
+                      } @else if (kit.status === JobStatus.PROCESSING) {
+                        <p class="text-xs text-blue-300/80 m-0">
+                          Extracting color palette, tone of voice, and visual
+                          style...
+                        </p>
+                      }
+
+                      <!-- Description / Preview -->
+                      @if (getCardPreviewText(kit)) {
+                        <p class="text-xs text-neutral-400 line-clamp-2 m-0">
+                          {{ getCardPreviewText(kit) }}
+                        </p>
+                      }
+
+                      <!-- Tags -->
+                      @if (kit.tags?.length) {
+                        <div class="flex flex-wrap gap-1">
+                          @for (
+                            tag of (kit.tags ?? []).slice(0, 4);
+                            track tag
+                          ) {
+                            <span
+                              class="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-neutral-400"
+                            >
+                              #{{ tag }}
+                            </span>
+                          }
+                        </div>
+                      }
+                    </div>
+
+                    <!-- Footer -->
+                    <div
+                      class="pt-3 border-t border-white/10 flex items-center justify-between text-xs text-neutral-400"
                     >
-                      Image
-                    </button>
-                    <span class="text-neutral-600">&middot;</span>
-                    <button
-                      type="button"
-                      (click)="useInStudio(kit, 'video', $event)"
-                      class="studio-link text-blue-400 hover:text-blue-300 font-medium"
-                    >
-                      Video
-                    </button>
-                    <span class="text-neutral-600">&middot;</span>
-                    <button
-                      type="button"
-                      (click)="useInStudio(kit, 'audio', $event)"
-                      class="studio-link text-blue-400 hover:text-blue-300 font-medium"
-                    >
-                      Audio
-                    </button>
+                      <span>
+                        @if (kit.sourcePdfGcsUris.length === 0) {
+                          Manual
+                        } @else {
+                          {{ kit.sourcePdfGcsUris.length }}
+                          {{ kit.sourcePdfGcsUris.length === 1 ? 'PDF' : 'PDFs' }}
+                        }
+                      </span>
+
+                      @if (kit.status === JobStatus.COMPLETED) {
+                        <div class="flex items-center gap-2">
+                          <button
+                            type="button"
+                            (click)="useInStudio(kit, 'image', $event)"
+                            class="studio-link text-blue-400 hover:text-blue-300 font-medium"
+                          >
+                            Image
+                          </button>
+                          <span class="text-neutral-600">&middot;</span>
+                          <button
+                            type="button"
+                            (click)="useInStudio(kit, 'video', $event)"
+                            class="studio-link text-blue-400 hover:text-blue-300 font-medium"
+                          >
+                            Video
+                          </button>
+                          <span class="text-neutral-600">&middot;</span>
+                          <button
+                            type="button"
+                            (click)="useInStudio(kit, 'audio', $event)"
+                            class="studio-link text-blue-400 hover:text-blue-300 font-medium"
+                          >
+                            Audio
+                          </button>
+                        </div>
+                      } @else if (kit.status === JobStatus.FAILED) {
+                        <span class="text-red-300">Inspect error &rarr;</span>
+                      } @else {
+                        <span>In progress...</span>
+                      }
+                    </div>
                   </div>
-                } @else if (kit.status === JobStatus.FAILED) {
-                  <span class="text-red-300">Inspect error &rarr;</span>
-                } @else {
-                  <span>In progress...</span>
                 }
               </div>
             </div>

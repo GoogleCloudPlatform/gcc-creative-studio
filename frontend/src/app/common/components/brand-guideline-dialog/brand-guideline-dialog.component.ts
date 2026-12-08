@@ -21,7 +21,10 @@ import {MAT_DIALOG_DATA, MatDialogRef} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
 import {
   BRAND_GUIDELINE_CATEGORIES,
+  BrandFieldSource,
   BrandGuidelineModel,
+  BrandInheritableField,
+  BrandInheritanceMode,
   CreateManualBrandGuidelinePayload,
   UpdateBrandGuidelinePayload,
 } from '../../models/brand-guideline.model';
@@ -55,6 +58,7 @@ export type BrandGuidelineDialogMode =
 export interface BrandGuidelineDialogData {
   workspaceId: number;
   guideline: BrandGuidelineModel | null;
+  parentGuideline?: BrandGuidelineModel | null;
   canEdit: boolean;
   showStudioActions?: boolean;
   allowDefaultToggle?: boolean;
@@ -69,6 +73,7 @@ export interface BrandGuidelineDialogUploadResult {
   tags?: string[];
   isDefault?: boolean;
   replaceGuidelineId?: number;
+  parentGuidelineId?: number;
 }
 
 export interface BrandGuidelineDialogManualResult {
@@ -85,6 +90,8 @@ export type BrandGuidelineDialogResult =
   | BrandGuidelineDialogEditResult
   | {delete: true}
   | {setDefault: true}
+  | {detach: true}
+  | {createSubGuideline: true}
   | {useIn: 'image' | 'video' | 'audio'};
 
 @Component({
@@ -113,9 +120,115 @@ export class BrandGuidelineDialogComponent {
   readonly maxCollapsedDonts = 6;
   readonly showMediumDirectives = signal<boolean>(false);
   readonly selectedMediumTab = signal<BrandMediumTabKey>('image');
+  readonly previewEffective = signal<boolean>(true);
+  readonly inheritanceModes = signal<Record<string, BrandInheritanceMode>>({});
+  readonly inheritanceModeOptions: ReadonlyArray<{
+    value: BrandInheritanceMode;
+    label: string;
+  }> = [
+    {value: 'inherit', label: 'Inherit'},
+    {value: 'extend', label: 'Extend'},
+    {value: 'override', label: 'Override'},
+  ];
+  readonly mediumFieldConfigs: ReadonlyArray<{
+    field: Exclude<
+      BrandInheritableField,
+      'color_palette' | 'visual_style_summary' | 'tone_of_voice_summary'
+    >;
+    controlName: string;
+    label: string;
+    rows: number;
+    placeholder: string;
+  }> = [
+    {
+      field: 'image_guidance',
+      controlName: 'imageGuidance',
+      label: 'Image Prompt Guidance',
+      rows: 3,
+      placeholder:
+        'Concise (~120–250 words) still-image directives: lighting, framing, textures, photography style...',
+    },
+    {
+      field: 'video_guidance',
+      controlName: 'videoGuidance',
+      label: 'Video Prompt Guidance',
+      rows: 3,
+      placeholder:
+        'Concise (~120–250 words) video directives: camera motion, pacing, lighting transitions, cinematic mood...',
+    },
+    {
+      field: 'audio_guidance',
+      controlName: 'audioGuidance',
+      label: 'Audio Prompt Guidance',
+      rows: 2,
+      placeholder:
+        'Concise sonic identity rules: musical mood, tempo, instrumentation, narrator persona...',
+    },
+    {
+      field: 'copy_guidance',
+      controlName: 'copyGuidance',
+      label: 'Copywriting Prompt Guidance',
+      rows: 2,
+      placeholder:
+        'Concise copywriting rules: brand vocabulary, phrasing, mandatory disclaimers...',
+    },
+  ];
+
+  readonly isSubGuideline = computed<boolean>(() =>
+    Boolean(
+      this.data.guideline?.parentGuidelineId || this.data.parentGuideline,
+    ),
+  );
+
+  readonly parentGuidelineName = computed<string | null>(
+    () =>
+      this.data.guideline?.parentGuidelineName ??
+      this.data.parentGuideline?.name ??
+      null,
+  );
+
+  readonly hasEffectivePreview = computed<boolean>(() =>
+    Boolean(this.data.guideline?.effective),
+  );
+
+  readonly useEffectiveView = computed<boolean>(
+    () => this.hasEffectivePreview() && this.previewEffective(),
+  );
+
+  readonly displayColorPalette = computed<string[]>(() => {
+    const kit = this.data.guideline;
+    if (!kit) return [];
+    return this.useEffectiveView()
+      ? (kit.effective?.colorPalette ?? [])
+      : (kit.colorPalette ?? []);
+  });
+
+  readonly displayBrandDonts = computed<string[]>(() => {
+    const kit = this.data.guideline;
+    if (!kit) return [];
+    return this.useEffectiveView()
+      ? (kit.effective?.brandDonts ?? [])
+      : (kit.brandDonts ?? []);
+  });
+
+  readonly displayVisualStyle = computed<string>(() => {
+    const kit = this.data.guideline;
+    if (!kit) return '';
+    return this.useEffectiveView()
+      ? (kit.effective?.visualStyleSummary ?? '')
+      : (kit.visualStyleSummary ?? '');
+  });
+
+  readonly displayToneOfVoice = computed<string>(() => {
+    const kit = this.data.guideline;
+    if (!kit) return '';
+    return this.useEffectiveView()
+      ? (kit.effective?.toneOfVoiceSummary ?? '')
+      : (kit.toneOfVoiceSummary ?? '');
+  });
 
   readonly visibleBrandDonts = computed<string[]>(() => {
-    const all = this.data.guideline?.brandDonts ?? [];
+    const all = this.displayBrandDonts();
     if (this.isBrandDontsExpanded() || all.length <= this.maxCollapsedDonts) {
       return all;
     }
@@ -123,7 +236,7 @@ export class BrandGuidelineDialogComponent {
   });
 
   readonly hiddenBrandDontsCount = computed<number>(() => {
-    const total = this.data.guideline?.brandDonts?.length ?? 0;
+    const total = this.displayBrandDonts().length;
     return this.isBrandDontsExpanded()
       ? 0
       : Math.max(0, total - this.maxCollapsedDonts);
@@ -134,15 +247,17 @@ export class BrandGuidelineDialogComponent {
     if (!kit) {
       return [];
     }
+    const source =
+      this.useEffectiveView() && kit.effective ? kit.effective : kit;
     const candidates: Array<{
       key: BrandMediumTabKey;
       label: string;
       content: string | null | undefined;
     }> = [
-      {key: 'image', label: 'Image', content: kit.imageGuidance},
-      {key: 'video', label: 'Video', content: kit.videoGuidance},
-      {key: 'audio', label: 'Audio', content: kit.audioGuidance},
-      {key: 'copy', label: 'Copy', content: kit.copyGuidance},
+      {key: 'image', label: 'Image', content: source.imageGuidance},
+      {key: 'video', label: 'Video', content: source.videoGuidance},
+      {key: 'audio', label: 'Audio', content: source.audioGuidance},
+      {key: 'copy', label: 'Copy', content: source.copyGuidance},
     ];
     return candidates
       .filter(tab => Boolean((tab.content ?? '').trim()))
@@ -212,6 +327,9 @@ export class BrandGuidelineDialogComponent {
   }
 
   get hasManualContent(): boolean {
+    if (this.isSubGuideline()) {
+      return true;
+    }
     const fields = [
       'toneOfVoiceSummary',
       'visualStyleSummary',
@@ -367,6 +485,9 @@ export class BrandGuidelineDialogComponent {
       (kit.colorPalette ?? []).map(c => this.normalizeHex(c) ?? c),
     );
     this.brandDonts.set([...(kit.brandDonts ?? [])]);
+    this.inheritanceModes.set({
+      ...((kit.inheritanceModes ?? {}) as Record<string, BrandInheritanceMode>),
+    });
     this.hexInput.set('');
     this.hexError.set(null);
     this.dontInput.set('');
@@ -595,6 +716,8 @@ export class BrandGuidelineDialogComponent {
 
     if (this.isReplacing && this.data.guideline?.id) {
       result.replaceGuidelineId = this.data.guideline.id;
+    } else if (this.data.parentGuideline?.id) {
+      result.parentGuidelineId = this.data.parentGuideline.id;
     }
 
     this.dialogRef.close(result);
@@ -615,6 +738,9 @@ export class BrandGuidelineDialogComponent {
     const copyGuidance = (raw.copyGuidance ?? '').trim() || null;
     const colorPalette = [...this.paletteColors()];
     const brandDonts = [...this.brandDonts()];
+    const activeModes = this.isSubGuideline()
+      ? {...this.inheritanceModes()}
+      : undefined;
 
     if (this.dialogMode() === 'edit') {
       const inlineEdit: UpdateBrandGuidelinePayload = {
@@ -630,6 +756,7 @@ export class BrandGuidelineDialogComponent {
         videoGuidance,
         audioGuidance,
         copyGuidance,
+        ...(activeModes !== undefined ? {inheritanceModes: activeModes} : {}),
       };
       this.dialogRef.close({inlineEdit});
       return;
@@ -649,6 +776,12 @@ export class BrandGuidelineDialogComponent {
       videoGuidance,
       audioGuidance,
       copyGuidance,
+      ...(this.data.parentGuideline?.id
+        ? {
+            parentGuidelineId: this.data.parentGuideline.id,
+            inheritanceModes: activeModes,
+          }
+        : {}),
     };
     if (this.manualForm.get('isDefault')?.dirty || raw.isDefault) {
       manualCreate.isDefault = !!raw.isDefault;
@@ -664,6 +797,90 @@ export class BrandGuidelineDialogComponent {
   onSetDefault(): void {
     if (!this.data.canEdit || !this.data.guideline) return;
     this.dialogRef.close({setDefault: true});
+  }
+
+  onDetach(): void {
+    if (!this.data.canEdit || !this.data.guideline?.parentGuidelineId) return;
+    this.dialogRef.close({detach: true});
+  }
+
+  onCreateSubGuideline(): void {
+    if (
+      !this.data.canEdit ||
+      !this.data.guideline ||
+      this.data.guideline.parentGuidelineId
+    ) {
+      return;
+    }
+    this.dialogRef.close({createSubGuideline: true});
+  }
+
+  setPreviewEffective(effective: boolean): void {
+    this.previewEffective.set(effective);
+  }
+
+  getFieldSource(field: string): BrandFieldSource | null {
+    return this.data.guideline?.effective?.fieldSources?.[field] ?? null;
+  }
+
+  getFieldSourceLabel(field: string): string | null {
+    const source = this.getFieldSource(field);
+    if (source === 'inherited') return 'Inherited';
+    if (source === 'extended') return 'Extended';
+    if (source === 'overridden') return 'Overridden';
+    return null;
+  }
+
+  getActiveMediumFieldSource(): BrandFieldSource | null {
+    const key = this.activeMediumTabKey();
+    if (!key) return null;
+    return this.getFieldSource(`${key}_guidance`);
+  }
+
+  getActiveMediumFieldSourceLabel(): string | null {
+    const key = this.activeMediumTabKey();
+    if (!key) return null;
+    return this.getFieldSourceLabel(`${key}_guidance`);
+  }
+
+  getInheritanceMode(field: BrandInheritableField): BrandInheritanceMode {
+    return this.inheritanceModes()[field] ?? 'inherit';
+  }
+
+  setInheritanceMode(
+    field: BrandInheritableField,
+    mode: BrandInheritanceMode,
+  ): void {
+    this.inheritanceModes.update(current => {
+      const next = {...current};
+      if (mode === 'inherit') {
+        delete next[field];
+      } else {
+        next[field] = mode;
+      }
+      return next;
+    });
+  }
+
+  getParentFieldPreview(
+    field: Exclude<BrandInheritableField, 'color_palette'>,
+  ): string {
+    const parent = this.data.parentGuideline;
+    if (!parent) return '';
+    const map: Record<
+      Exclude<BrandInheritableField, 'color_palette'>,
+      string | null | undefined
+    > = {
+      visual_style_summary: parent.visualStyleSummary,
+      tone_of_voice_summary: parent.toneOfVoiceSummary,
+      image_guidance: parent.imageGuidance,
+      video_guidance: parent.videoGuidance,
+      audio_guidance: parent.audioGuidance,
+      copy_guidance: parent.copyGuidance,
+    };
+    const preview = this.getCollapsedPreview(map[field]);
+    if (!preview) return '';
+    return preview.length > 180 ? `${preview.slice(0, 179).trim()}…` : preview;
   }
 
   onUseIn(target: 'image' | 'video' | 'audio'): void {

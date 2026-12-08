@@ -240,4 +240,31 @@ describe('BrandGuidelinePickerComponent', () => {
     expect(freshComponent.selectedGuideline()?.id).toBe(102);
     expect(emitted.length).toBe(0);
   });
+
+  it('uses effective palette swatches for sub-guidelines in the picker trigger', () => {
+    const subKit: BrandGuidelineModel = {
+      id: 104,
+      name: 'Q4 Holiday',
+      workspaceId: 10,
+      parentGuidelineId: 101,
+      parentGuidelineName: 'Acme Core',
+      status: JobStatus.COMPLETED,
+      colorPalette: [],
+      sourcePdfGcsUris: [],
+      effective: {
+        colorPalette: ['#1A73E8', '#B91C1C'],
+        brandDonts: [],
+        fieldSources: {color_palette: 'inherited'},
+      },
+    };
+    catalogueSignal.set({10: [kitA1, subKit]});
+    workspaceStateService.setActiveWorkspaceId(sharedWsA.id);
+    fixture.detectChanges();
+
+    component.selectGuideline(subKit);
+    fixture.detectChanges();
+
+    const swatches = fixture.nativeElement.querySelectorAll('.swatch-mini');
+    expect(swatches.length).toBe(2);
+  });
 });

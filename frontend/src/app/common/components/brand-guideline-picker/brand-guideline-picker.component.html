@@ -29,9 +29,16 @@
     aria-label="Select Brand Guidelines"
   >
     @if (selectedGuideline(); as activeKit) {
-      @if (activeKit.colorPalette.length) {
+      @if (
+        (activeKit.effective?.colorPalette ?? activeKit.colorPalette).length
+      ) {
         <span class="swatch-stack">
-          @for (color of activeKit.colorPalette.slice(0, 3); track color) {
+          @for (
+            color of (
+              activeKit.effective?.colorPalette ?? activeKit.colorPalette
+            ).slice(0, 3);
+            track color
+          ) {
             <span
               class="swatch-mini"
               [style.backgroundColor]="color"
@@ -88,13 +95,23 @@
           <div class="picker-item-content">
             <div class="picker-item-title">
               <span class="truncate">{{ kit.name }}</span>
+              @if (kit.parentGuidelineName) {
+                <span class="picker-item-parent truncate">
+                  &middot; {{ kit.parentGuidelineName }}
+                </span>
+              }
               @if (kit.isDefault) {
                 <span class="default-pill">Default</span>
               }
             </div>
-            @if (kit.colorPalette.length) {
+            @if ((kit.effective?.colorPalette ?? kit.colorPalette).length) {
               <div class="picker-item-swatches">
-                @for (color of kit.colorPalette.slice(0, 5); track color) {
+                @for (
+                  color of (
+                    kit.effective?.colorPalette ?? kit.colorPalette
+                  ).slice(0, 5);
+                  track color
+                ) {
                   <span
                     class="swatch-dot"
                     [style.backgroundColor]="color"

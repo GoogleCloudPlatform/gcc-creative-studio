@@ -13,6 +13,8 @@
 # limitations under the License.
 
 
+from collections.abc import Iterable
+
 from fastapi import Depends
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -236,3 +238,69 @@ class BrandGuidelineRepository(
         )
         await self.db.commit()
         return await self.get_by_id(next_id)
+
+    async def get_by_ids(
+        self, guideline_ids: Iterable[int]
+    ) -> dict[int, BrandGuidelineModel]:
+        """Batch-fetches guidelines by ID into a lookup dictionary."""
+        unique_ids = list({gid for gid in guideline_ids if gid is not None})
+        if not unique_ids:
+            return {}
+        result = await self.db.execute(
+            select(self.model).where(self.model.id.in_(unique_ids))
+        )
+        rows = result.scalars().all()
+        return {
+            int(row.id): self.schema.model_validate(row)
+            for row in rows
+            if row.id is not None
+        }
+
+    async def count_children(self, parent_guideline_id: int) -> int:
+        """Counts active sub-guidelines referencing parent_guideline_id."""
+        result = await self.db.execute(
+            select(func.count())
+            .select_from(self.model)
+            .where(self.model.parent_guideline_id == parent_guideline_id)
+        )
+        return int(result.scalar_one() or 0)
+
+    async def count_children_by_parent_ids(
+        self, parent_ids: Iterable[int]
+    ) -> dict[int, int]:
+        """Batch-counts active sub-guidelines for a set of parent IDs."""
+        unique_ids = list({pid for pid in parent_ids if pid is not None})
+        if not unique_ids:
+            return {}
+        result = await self.db.execute(
+            select(
+                self.model.parent_guideline_id,
+                func.count(self.model.id),
+            )
+            .where(self.model.parent_guideline_id.in_(unique_ids))
+            .group_by(self.model.parent_guideline_id)
+        )
+        return {
+            int(parent_id): int(cnt)
+            for parent_id, cnt in result.all()
+            if parent_id is not None
+        }
+
+    async def repoint_children(
+        self,
+        old_parent_id: int,
+        new_parent_id: int,
+        workspace_id: int,
+    ) -> int:
+        """Re-points all sub-guidelines from old_parent_id to new_parent_id."""
+        result = await self.db.execute(
+            update(self.model)
+            .where(
+                self.model.parent_guideline_id == old_parent_id,
+                self.model.workspace_id == workspace_id,
+                self.model.id != new_parent_id,
+            )
+            .values(parent_guideline_id=new_parent_id)
+        )
+        await self.db.commit()
+        return int(result.rowcount or 0)

@@ -396,17 +396,30 @@
                 >
                   <span class="brand-kit-option flex items-center gap-2 min-w-0">
                     <span
-                      *ngIf="kit.colorPalette?.length"
+                      *ngIf="
+                        (kit.effective?.colorPalette || kit.colorPalette)
+                          ?.length
+                      "
                       class="brand-kit-swatches flex items-center gap-1 shrink-0"
                       aria-hidden="true"
                     >
                       <span
-                        *ngFor="let color of kit.colorPalette.slice(0, 3)"
+                        *ngFor="
+                          let color of (
+                            kit.effective?.colorPalette || kit.colorPalette
+                          ).slice(0, 3)
+                        "
                         class="brand-kit-swatch"
                         [style.background-color]="color"
                       ></span>
                     </span>
                     <span class="truncate">{{ kit.name }}</span>
+                    <span
+                      *ngIf="kit.parentGuidelineName"
+                      class="text-[11px] text-neutral-400 truncate shrink-0"
+                    >
+                      &middot; {{ kit.parentGuidelineName }}
+                    </span>
                     <mat-icon
                       *ngIf="kit.isDefault"
                       class="brand-kit-default-star"

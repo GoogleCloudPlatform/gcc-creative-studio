@@ -37,6 +37,7 @@ from src.brand_guidelines.dto.brand_guideline_editor_dto import (
 )
 from src.brand_guidelines.dto.brand_guideline_response_dto import (
     BrandGuidelineResponseDto,
+    EffectiveBrandGuidelineDto,
 )
 from src.brand_guidelines.dto.brand_guideline_search_dto import (
     BrandGuidelineSearchDto,
@@ -44,6 +45,12 @@ from src.brand_guidelines.dto.brand_guideline_search_dto import (
 from src.brand_guidelines.dto.generate_upload_url_dto import (
     GenerateUploadUrlDto,
     GenerateUploadUrlResponseDto,
+)
+from src.brand_guidelines.inheritance import (
+    infer_pdf_sub_guideline_modes,
+    normalize_inheritance_modes,
+    resolve_effective_brand_guideline,
+    resolve_effective_fields,
 )
 from src.brand_guidelines.repository.brand_guideline_repository import (
     BrandGuidelineRepository,
@@ -123,6 +130,8 @@ async def _finalize_processed_guideline(
     *,
     is_default_preference: bool | None = None,
     replace_guideline_id: int | None = None,
+    parent_guideline_id: int | None = None,
+    initial_inheritance_modes: dict[str, str] | None = None,
 ) -> None:
     """Persists completed extraction results, then applies default/replace transitions.
 
@@ -130,7 +139,12 @@ async def _finalize_processed_guideline(
     that an extraction failure never leaves the workspace without its previous kit
     or disrupts default-based generations while processing.
     """
-    await repo.update(guideline_id, _sanitize_pg_update_data(update_data))
+    final_update = dict(update_data)
+    if parent_guideline_id is not None:
+        final_update["inheritance_modes"] = infer_pdf_sub_guideline_modes(
+            final_update, initial_inheritance_modes
+        )
+    await repo.update(guideline_id, _sanitize_pg_update_data(final_update))
 
     if workspace_id is None:
         return
@@ -151,6 +165,7 @@ async def _finalize_processed_guideline(
         await repo.set_default_if_none(workspace_id, guideline_id)
 
     if replaced_kit is not None and replaced_kit.id is not None:
+        await repo.repoint_children(replaced_kit.id, guideline_id, workspace_id)
         await repo.delete(replaced_kit.id)
         if replaced_kit.source_pdf_gcs_uris:
             delete_tasks = [
@@ -168,6 +183,8 @@ def _process_brand_guideline_in_background(
     workspace_id: int | None,
     is_default_preference: bool | None = None,
     replace_guideline_id: int | None = None,
+    parent_guideline_id: int | None = None,
+    initial_inheritance_modes: dict[str, str] | None = None,
 ):
     """This is the long-running worker task that runs in a separate thread.
     It handles PDF splitting, uploading, AI extraction, and database updates.
@@ -306,6 +323,8 @@ def _process_brand_guideline_in_background(
                             update_data=update_data,
                             is_default_preference=is_default_preference,
                             replace_guideline_id=replace_guideline_id,
+                            parent_guideline_id=parent_guideline_id,
+                            initial_inheritance_modes=initial_inheritance_modes,
                         )
                         worker_logger.info(
                             f"Successfully processed brand guideline: {guideline_id}",
@@ -452,13 +471,65 @@ class BrandGuidelineService:
         if guideline.id:
             await self.repo.delete(guideline.id)
 
+    async def _validate_parent_guideline(
+        self,
+        parent_guideline_id: int,
+        workspace_id: int | None,
+        *,
+        self_id: int | None = None,
+    ) -> BrandGuidelineModel:
+        """Validates V1 depth-1 same-workspace parent eligibility for a sub-guideline."""
+        if workspace_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Sub-guidelines must belong to a shared workspace.",
+            )
+        if self_id is not None and parent_guideline_id == self_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A brand guideline cannot inherit from itself.",
+            )
+        parent = await self.repo.get_by_id(parent_guideline_id)
+        if not parent:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Parent brand guideline not found.",
+            )
+        if parent.workspace_id != workspace_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Parent brand guideline must belong to the same shared workspace.",
+            )
+        parent_status = (
+            parent.status.value
+            if isinstance(parent.status, JobStatusEnum)
+            else str(parent.status)
+        )
+        if parent_status != JobStatusEnum.COMPLETED.value:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Parent brand guideline must be completed before creating a sub-guideline.",
+            )
+        if parent.parent_guideline_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Sub-guidelines cannot inherit from another sub-guideline. "
+                    "Select a top-level brand kit as the parent."
+                ),
+            )
+        return parent
+
     async def _create_brand_guideline_response(
         self,
         guideline: BrandGuidelineModel,
         *,
         include_presigned_urls: bool = True,
+        parent: BrandGuidelineModel | None = None,
+        parent_resolved: bool = False,
+        child_count: int | None = None,
     ) -> BrandGuidelineResponseDto:
-        """Enriches a BrandGuidelineModel with presigned URLs for its assets."""
+        """Enriches a BrandGuidelineModel with presigned URLs and live inheritance preview."""
         presigned_urls: list[str] = []
         if include_presigned_urls and guideline.source_pdf_gcs_uris:
             presigned_url_tasks = [
@@ -469,9 +540,48 @@ class BrandGuidelineService:
             ]
             presigned_urls = await asyncio.gather(*presigned_url_tasks)
 
+        resolved_parent = parent
+        if (
+            not parent_resolved
+            and resolved_parent is None
+            and guideline.parent_guideline_id is not None
+        ):
+            fetched = await self.repo.get_by_id(guideline.parent_guideline_id)
+            if isinstance(fetched, BrandGuidelineModel):
+                resolved_parent = fetched
+
+        effective_dto: EffectiveBrandGuidelineDto | None = None
+        parent_name: str | None = None
+        if resolved_parent is not None:
+            parent_name = resolved_parent.name
+            resolved_fields, field_sources = resolve_effective_fields(
+                guideline, resolved_parent
+            )
+            if resolved_fields:
+                effective_dto = EffectiveBrandGuidelineDto(
+                    **resolved_fields,
+                    field_sources=field_sources,
+                )
+
+        resolved_child_count = child_count
+        if resolved_child_count is None:
+            if (
+                guideline.parent_guideline_id is None
+                and guideline.id is not None
+            ):
+                raw_count = await self.repo.count_children(guideline.id)
+                resolved_child_count = (
+                    raw_count if isinstance(raw_count, int) else 0
+                )
+            else:
+                resolved_child_count = 0
+
         return BrandGuidelineResponseDto(
             **guideline.model_dump(),
             presigned_source_pdf_urls=presigned_urls,
+            parent_guideline_name=parent_name,
+            child_count=resolved_child_count,
+            effective=effective_dto,
         )
 
     async def _authorize_workspace_read(
@@ -637,6 +747,8 @@ class BrandGuidelineService:
         tags: list[str] | None = None,
         is_default: bool | None = None,
         replace_guideline_id: int | None = None,
+        parent_guideline_id: int | None = None,
+        inheritance_modes: dict[str, str] | None = None,
     ) -> BrandGuidelineResponseDto:
         """Creates a placeholder for a brand guideline and starts the processing
         in a background job.
@@ -657,13 +769,42 @@ class BrandGuidelineService:
         self._validate_upload_gcs_uri(gcs_uri, workspace_id)
 
         # 3. Validate replacement target without deleting it yet (worker deletes on COMPLETED)
+        resolved_parent_id = parent_guideline_id
+        resolved_modes = normalize_inheritance_modes(inheritance_modes)
         if replace_guideline_id is not None:
+            if resolved_parent_id == replace_guideline_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="A brand guideline cannot be both replaced and used as the parent.",
+                )
             existing = await self.repo.get_by_id(replace_guideline_id)
             if not existing or existing.workspace_id != workspace_id:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Brand guideline to replace was not found in this workspace.",
                 )
+            if resolved_parent_id is not None:
+                raw_children = await self.repo.count_children(
+                    replace_guideline_id
+                )
+                if isinstance(raw_children, int) and raw_children > 0:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=(
+                            "Cannot replace a parent brand kit that has active "
+                            "sub-guidelines with a sub-guideline."
+                        ),
+                    )
+            elif existing.parent_guideline_id is not None:
+                resolved_parent_id = existing.parent_guideline_id
+                if not resolved_modes:
+                    resolved_modes = dict(existing.inheritance_modes or {})
+
+        parent_model: BrandGuidelineModel | None = None
+        if resolved_parent_id is not None:
+            parent_model = await self._validate_parent_guideline(
+                resolved_parent_id, workspace_id
+            )
 
         cleaned_description = (description or "").strip() or None
         cleaned_category = (category or "").strip() or None
@@ -671,7 +812,7 @@ class BrandGuidelineService:
             dict.fromkeys(t.strip() for t in (tags or []) if t and t.strip())
         )
 
-        # 3. Create placeholder with is_default=False (default promotion happens on COMPLETED)
+        # 4. Create placeholder with is_default=False (default promotion happens on COMPLETED)
         placeholder_guideline = BrandGuidelineModel(
             name=name.strip(),
             description=cleaned_description,
@@ -680,12 +821,14 @@ class BrandGuidelineService:
             is_default=False,
             created_by=current_user.id,
             workspace_id=workspace_id,
+            parent_guideline_id=resolved_parent_id,
+            inheritance_modes=resolved_modes,
             status=JobStatusEnum.PROCESSING,
             source_pdf_gcs_uris=[gcs_uri],  # Store the initial upload URI
         )
         placeholder_guideline = await self.repo.create(placeholder_guideline)
 
-        # 4. Submit the job to the background process pool
+        # 5. Submit the job to the background process pool
         executor.submit(
             _process_brand_guideline_in_background,
             guideline_id=placeholder_guideline.id,
@@ -695,6 +838,8 @@ class BrandGuidelineService:
             source_gcs_uri=gcs_uri,
             is_default_preference=is_default,
             replace_guideline_id=replace_guideline_id,
+            parent_guideline_id=resolved_parent_id,
+            initial_inheritance_modes=resolved_modes,
         )
 
         logger.info(
@@ -703,7 +848,10 @@ class BrandGuidelineService:
 
         # 6. Return the placeholder DTO to the client
         return await self._create_brand_guideline_response(
-            placeholder_guideline
+            placeholder_guideline,
+            parent=parent_model,
+            parent_resolved=True,
+            child_count=0,
         )
 
     async def create_manual_guideline(
@@ -723,6 +871,12 @@ class BrandGuidelineService:
                 detail="Only a system admin can create global brand guidelines.",
             )
 
+        parent_model: BrandGuidelineModel | None = None
+        if dto.parent_guideline_id is not None:
+            parent_model = await self._validate_parent_guideline(
+                dto.parent_guideline_id, dto.workspace_id
+            )
+
         guideline = BrandGuidelineModel(
             name=dto.name,
             description=dto.description,
@@ -731,6 +885,8 @@ class BrandGuidelineService:
             is_default=False,
             created_by=current_user.id,
             workspace_id=dto.workspace_id,
+            parent_guideline_id=dto.parent_guideline_id,
+            inheritance_modes=dto.inheritance_modes,
             status=JobStatusEnum.COMPLETED,
             source_pdf_gcs_uris=[],
             color_palette=dto.color_palette,
@@ -742,6 +898,20 @@ class BrandGuidelineService:
             audio_guidance=dto.audio_guidance,
             copy_guidance=dto.copy_guidance,
         )
+
+        if parent_model is not None:
+            effective_model = resolve_effective_brand_guideline(
+                guideline, parent_model
+            )
+            if not any(
+                (getattr(effective_model, field, None) or "").strip()
+                for field in CONTENT_FIELDS
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Provide or inherit at least one style, voice, or per-medium guidance summary.",
+                )
+
         created = await self.repo.create(guideline)
 
         if dto.workspace_id is not None and created.id is not None:
@@ -759,7 +929,11 @@ class BrandGuidelineService:
                     created = promoted
 
         return await self._create_brand_guideline_response(
-            created, include_presigned_urls=False
+            created,
+            include_presigned_urls=False,
+            parent=parent_model,
+            parent_resolved=True,
+            child_count=0,
         )
 
     async def update_guideline(
@@ -802,17 +976,35 @@ class BrandGuidelineService:
         update_data = {
             field: getattr(dto, field) for field in dto.model_fields_set
         }
+        if (
+            "inheritance_modes" in update_data
+            and guideline.parent_guideline_id is None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="inheritance_modes can only be set on a sub-guideline.",
+            )
 
-        if any(field in update_data for field in CONTENT_FIELDS):
+        parent_model: BrandGuidelineModel | None = None
+        if guideline.parent_guideline_id is not None:
+            fetched_parent = await self.repo.get_by_id(
+                guideline.parent_guideline_id
+            )
+            if isinstance(fetched_parent, BrandGuidelineModel):
+                parent_model = fetched_parent
+
+        if (
+            any(field in update_data for field in CONTENT_FIELDS)
+            or "inheritance_modes" in update_data
+        ):
+            candidate_model = guideline.model_copy(update=update_data)
+            effective_candidate = (
+                resolve_effective_brand_guideline(candidate_model, parent_model)
+                if parent_model is not None
+                else candidate_model
+            )
             has_any_content = any(
-                (
-                    (
-                        update_data[field]
-                        if field in update_data
-                        else getattr(guideline, field, None)
-                    )
-                    or ""
-                ).strip()
+                (getattr(effective_candidate, field, None) or "").strip()
                 for field in CONTENT_FIELDS
             )
             if not has_any_content:
@@ -827,7 +1019,70 @@ class BrandGuidelineService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Brand guideline not found.",
             )
-        return await self._create_brand_guideline_response(updated)
+        return await self._create_brand_guideline_response(
+            updated, parent=parent_model, parent_resolved=True
+        )
+
+    async def detach_guideline(
+        self,
+        guideline_id: int,
+        current_user: UserModel,
+    ) -> BrandGuidelineResponseDto:
+        """Materializes effective inherited fields onto a sub-guideline and breaks the parent link."""
+        guideline = await self.repo.get_by_id(guideline_id)
+        if not guideline:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Brand guideline not found.",
+            )
+
+        is_system_admin = UserRoleEnum.ADMIN in (current_user.roles or [])
+        if guideline.workspace_id is None:
+            if not is_system_admin:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only a system admin can detach global brand guidelines.",
+                )
+        else:
+            await self._authorize_workspace_manage(
+                guideline.workspace_id, current_user
+            )
+
+        status_val = (
+            guideline.status.value
+            if isinstance(guideline.status, JobStatusEnum)
+            else str(guideline.status)
+        )
+        if status_val != JobStatusEnum.COMPLETED.value:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only completed sub-guidelines can be detached.",
+            )
+        if guideline.parent_guideline_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This brand guideline is already standalone.",
+            )
+
+        parent = await self.repo.get_by_id(guideline.parent_guideline_id)
+        resolved_fields: dict[str, object] = {}
+        if isinstance(parent, BrandGuidelineModel):
+            resolved_fields, _ = resolve_effective_fields(guideline, parent)
+
+        detach_update: dict[str, object] = {
+            **resolved_fields,
+            "parent_guideline_id": None,
+            "inheritance_modes": {},
+        }
+        updated = await self.repo.update(guideline_id, detach_update)
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Brand guideline not found.",
+            )
+        return await self._create_brand_guideline_response(
+            updated, parent=None, parent_resolved=True, child_count=0
+        )
 
     async def get_guideline_by_id(
         self,
@@ -889,11 +1144,45 @@ class BrandGuidelineService:
             offset=offset,
         )
         page = await self.repo.query(search_dto, workspace_id=workspace_id)
+        rows = page.data or []
+        by_id = {g.id: g for g in rows if g.id is not None}
+        missing_parent_ids = {
+            g.parent_guideline_id
+            for g in rows
+            if g.parent_guideline_id is not None
+            and g.parent_guideline_id not in by_id
+        }
+        if missing_parent_ids:
+            fetched_parents = await self.repo.get_by_ids(missing_parent_ids)
+            if isinstance(fetched_parents, dict):
+                by_id.update(fetched_parents)
+
+        root_ids = [
+            g.id
+            for g in rows
+            if g.id is not None and g.parent_guideline_id is None
+        ]
+        child_counts: dict[int, int] = {}
+        if root_ids:
+            raw_counts = await self.repo.count_children_by_parent_ids(root_ids)
+            if isinstance(raw_counts, dict):
+                child_counts = raw_counts
+
         items = [
             await self._create_brand_guideline_response(
-                g, include_presigned_urls=False
+                g,
+                include_presigned_urls=False,
+                parent=(
+                    by_id.get(g.parent_guideline_id)
+                    if g.parent_guideline_id is not None
+                    else None
+                ),
+                parent_resolved=True,
+                child_count=(
+                    child_counts.get(g.id, 0) if g.id is not None else 0
+                ),
             )
-            for g in (page.data or [])
+            for g in rows
         ]
         return PaginationResponseDto[BrandGuidelineResponseDto](
             data=items,
@@ -976,12 +1265,24 @@ class BrandGuidelineService:
                 guideline.workspace_id, current_user
             )
 
+        # 3. Block deletion if active sub-guidelines inherit from this kit
+        child_count = await self.repo.count_children(guideline_id)
+        if isinstance(child_count, int) and child_count > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Cannot delete '{guideline.name}' because {child_count} "
+                    "sub-guideline(s) inherit from it. Detach or delete the "
+                    "sub-guidelines first."
+                ),
+            )
+
         was_default = bool(guideline.is_default)
         workspace_id = guideline.workspace_id
 
-        # 3. Perform deletion
+        # 4. Perform deletion
         await self._delete_guideline_and_assets(guideline)
 
-        # 4. Promote the newest remaining kit if the default was deleted
+        # 5. Promote the newest remaining kit if the default was deleted
         if was_default and workspace_id is not None:
             await self.repo.promote_latest_default(workspace_id)

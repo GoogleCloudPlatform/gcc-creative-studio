@@ -128,6 +128,15 @@ export class BrandGuidelineService {
     if (options?.replaceGuidelineId) {
       body['replace_guideline_id'] = options.replaceGuidelineId;
     }
+    if (options?.parentGuidelineId) {
+      body['parent_guideline_id'] = options.parentGuidelineId;
+    }
+    if (
+      options?.inheritanceModes &&
+      Object.keys(options.inheritanceModes).length > 0
+    ) {
+      body['inheritance_modes'] = options.inheritanceModes;
+    }
     return this.http.post<BrandGuidelineModel>(
       `${this.apiUrl}/finalize-upload`,
       body,
@@ -332,6 +341,15 @@ export class BrandGuidelineService {
     if (payload.isDefault !== undefined && payload.isDefault !== null) {
       body['is_default'] = payload.isDefault;
     }
+    if (payload.parentGuidelineId) {
+      body['parent_guideline_id'] = payload.parentGuidelineId;
+    }
+    if (
+      payload.inheritanceModes &&
+      Object.keys(payload.inheritanceModes).length > 0
+    ) {
+      body['inheritance_modes'] = payload.inheritanceModes;
+    }
 
     return this.http
       .post<BrandGuidelineModel>(`${this.apiUrl}/manual`, body)
@@ -339,6 +357,9 @@ export class BrandGuidelineService {
         tap(created => {
           const wsId = created.workspaceId ?? payload.workspaceId;
           this.upsertCatalogueItem(wsId, created);
+          if (created.parentGuidelineId) {
+            this.adjustParentChildCount(wsId, created.parentGuidelineId, 1);
+          }
           this.totalCountByWorkspace.update(current => ({
             ...current,
             [wsId]: (current[wsId] ?? 0) + 1,
@@ -391,6 +412,9 @@ export class BrandGuidelineService {
     if (payload.copyGuidance !== undefined) {
       body['copy_guidance'] = payload.copyGuidance;
     }
+    if (payload.inheritanceModes !== undefined) {
+      body['inheritance_modes'] = payload.inheritanceModes;
+    }
 
     return this.http
       .patch<BrandGuidelineModel>(`${this.apiUrl}/${id}`, body)
@@ -407,6 +431,33 @@ export class BrandGuidelineService {
       );
   }
 
+  detachBrandGuideline(
+    id: number,
+    previousParentId?: number | null,
+  ): Observable<BrandGuidelineModel> {
+    this.clearCache();
+    return this.http
+      .post<BrandGuidelineModel>(`${this.apiUrl}/${id}/detach`, {})
+      .pipe(
+        tap(detached => {
+          if (detached.workspaceId) {
+            this.upsertCatalogueItem(detached.workspaceId, detached);
+            if (previousParentId) {
+              this.adjustParentChildCount(
+                detached.workspaceId,
+                previousParentId,
+                -1,
+              );
+            }
+          }
+          const cached = this.cachedBrandGuidelineSubject.getValue();
+          if (cached?.id === detached.id || detached.isDefault) {
+            this.cachedBrandGuidelineSubject.next(detached);
+          }
+        }),
+      );
+  }
+
   /**
    * Deletes a brand guideline by its ID.
    */
@@ -417,11 +468,19 @@ export class BrandGuidelineService {
       tap(() => {
         if (workspaceId !== undefined) {
           const before = this.catalogueByWorkspace()[workspaceId] ?? [];
+          const removed = before.find(item => item.id === id);
           const after = before.filter(item => item.id !== id);
           this.catalogueByWorkspace.update(current => ({
             ...current,
             [workspaceId]: after,
           }));
+          if (removed?.parentGuidelineId) {
+            this.adjustParentChildCount(
+              workspaceId,
+              removed.parentGuidelineId,
+              -1,
+            );
+          }
           if (after.length < before.length) {
             this.totalCountByWorkspace.update(current => ({
               ...current,
@@ -455,6 +514,27 @@ export class BrandGuidelineService {
         return timeB - timeA;
       }
       return (b.id ?? 0) - (a.id ?? 0);
+    });
+  }
+
+  private adjustParentChildCount(
+    workspaceId: number,
+    parentId: number,
+    delta: number,
+  ): void {
+    this.catalogueByWorkspace.update(current => {
+      const list = current[workspaceId];
+      if (!list) {
+        return current;
+      }
+      return {
+        ...current,
+        [workspaceId]: list.map(item =>
+          item.id === parentId
+            ? {...item, childCount: Math.max(0, (item.childCount ?? 0) + delta)}
+            : item,
+        ),
+      };
     });
   }
 

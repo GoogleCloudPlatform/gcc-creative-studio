@@ -86,7 +86,7 @@ def test_structured_brand_prompt_engine_upgrade_and_downgrade(
         legacy_kit_id = asyncio.run(_seed_pre_migration())
         run_alembic_upgrade(throwaway_db, REVISION)
 
-        async def _verify_upgraded() -> None:
+        async def _verify_upgraded_schema() -> None:
             conn = await connect_throwaway_db(throwaway_db)
             try:
                 cols = {
@@ -112,6 +112,7 @@ def test_structured_brand_prompt_engine_upgrade_and_downgrade(
             finally:
                 await conn.close()
 
+        async def _verify_repository() -> None:
             engine, session_factory = make_nullpool_session_factory(
                 throwaway_db
             )
@@ -148,7 +149,10 @@ def test_structured_brand_prompt_engine_upgrade_and_downgrade(
             finally:
                 await engine.dispose()
 
-        asyncio.run(_verify_upgraded())
+        asyncio.run(_verify_upgraded_schema())
+        # Upgrade to head before exercising the current SQLAlchemy ORM model.
+        run_alembic_upgrade(throwaway_db, "head")
+        asyncio.run(_verify_repository())
         run_alembic_downgrade(throwaway_db, DOWN_REVISION)
 
         async def _verify_downgraded() -> None:

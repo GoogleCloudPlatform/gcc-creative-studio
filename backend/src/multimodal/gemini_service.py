@@ -36,6 +36,9 @@ from tenacity import (
 from src.brand_guidelines.dto.brand_guideline_search_dto import (
     BrandGuidelineSearchDto,
 )
+from src.brand_guidelines.inheritance import (
+    resolve_effective_brand_guideline,
+)
 from src.brand_guidelines.repository.brand_guideline_repository import (
     BrandGuidelineRepository,
 )
@@ -720,10 +723,16 @@ class GeminiService:
         workspace_id: int | None,
         guideline_id: int | None = None,
     ) -> BrandGuidelineModel | None:
-        """Resolves an explicit or default COMPLETED brand guideline in a workspace."""
+        """Resolves an explicit or default COMPLETED brand guideline in a workspace.
+
+        When the resolved guideline is a sub-guideline (``parent_guideline_id`` set),
+        live parent-child inheritance is resolved transparently so every generation
+        modality receives the merged effective rules.
+        """
         if not workspace_id:
             return None
 
+        resolved: BrandGuidelineModel | None = None
         if guideline_id is not None:
             candidate = await brand_guideline_repo.get_by_id(guideline_id)
             if candidate is not None:
@@ -740,27 +749,48 @@ class GeminiService:
                         JobStatusEnum.FAILED.value,
                     )
                 ):
-                    return candidate
+                    resolved = candidate
+        else:
+            search_dto = BrandGuidelineSearchDto(
+                workspace_id=workspace_id,
+                limit=1,
+                status=JobStatusEnum.COMPLETED,
+            )
+            guideline_response = await brand_guideline_repo.query(
+                search_dto,
+                workspace_id=workspace_id,
+            )
+            if guideline_response and guideline_response.data:
+                resolved = guideline_response.data[0]
+
+        if resolved is None:
+            logger.info(
+                "No brand guidelines found for workspace '%s' (guideline_id=%s).",
+                workspace_id,
+                guideline_id,
+            )
             return None
 
-        search_dto = BrandGuidelineSearchDto(
-            workspace_id=workspace_id,
-            limit=1,
-            status=JobStatusEnum.COMPLETED,
-        )
-        guideline_response = await brand_guideline_repo.query(
-            search_dto,
-            workspace_id=workspace_id,
-        )
-        if guideline_response and guideline_response.data:
-            return guideline_response.data[0]
+        parent_id = getattr(resolved, "parent_guideline_id", None)
+        if isinstance(parent_id, int):
+            parent = await brand_guideline_repo.get_by_id(parent_id)
+            if isinstance(parent, BrandGuidelineModel):
+                parent_status = (
+                    parent.status.value
+                    if isinstance(parent.status, JobStatusEnum)
+                    else str(parent.status)
+                )
+                if (
+                    parent.workspace_id == workspace_id
+                    and parent_status
+                    not in (
+                        JobStatusEnum.PROCESSING.value,
+                        JobStatusEnum.FAILED.value,
+                    )
+                ):
+                    return resolve_effective_brand_guideline(resolved, parent)
 
-        logger.info(
-            "No brand guidelines found for workspace '%s' (guideline_id=%s).",
-            workspace_id,
-            guideline_id,
-        )
-        return None
+        return resolved
 
     async def _resolve_brand_guideline(
         self,

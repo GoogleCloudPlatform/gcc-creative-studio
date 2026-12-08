@@ -23,6 +23,31 @@ export const BRAND_GUIDELINE_CATEGORIES = [
   'Product',
 ] as const;
 
+export type BrandInheritanceMode = 'inherit' | 'extend' | 'override';
+
+export type BrandFieldSource = 'inherited' | 'extended' | 'overridden';
+
+export type BrandInheritableField =
+  | 'color_palette'
+  | 'visual_style_summary'
+  | 'tone_of_voice_summary'
+  | 'image_guidance'
+  | 'video_guidance'
+  | 'audio_guidance'
+  | 'copy_guidance';
+
+export interface EffectiveBrandGuideline {
+  colorPalette: string[];
+  visualStyleSummary?: string | null;
+  toneOfVoiceSummary?: string | null;
+  brandDonts: string[];
+  imageGuidance?: string | null;
+  videoGuidance?: string | null;
+  audioGuidance?: string | null;
+  copyGuidance?: string | null;
+  fieldSources: Record<string, BrandFieldSource>;
+}
+
 export interface BrandGuidelineModel {
   id: number;
   name: string;
@@ -34,6 +59,11 @@ export interface BrandGuidelineModel {
   createdAt?: string;
   updatedAt?: string;
   workspaceId: number;
+  parentGuidelineId?: number | null;
+  parentGuidelineName?: string | null;
+  inheritanceModes?: Record<string, BrandInheritanceMode>;
+  childCount?: number;
+  effective?: EffectiveBrandGuideline | null;
   sourcePdfGcsUris: string[];
   colorPalette: string[];
   logoAssetId?: string;
@@ -63,6 +93,8 @@ export interface BrandGuidelineUploadOptions {
   tags?: string[];
   isDefault?: boolean | null;
   replaceGuidelineId?: number | null;
+  parentGuidelineId?: number | null;
+  inheritanceModes?: Record<string, BrandInheritanceMode>;
 }
 
 export interface CreateManualBrandGuidelinePayload {
@@ -80,6 +112,8 @@ export interface CreateManualBrandGuidelinePayload {
   audioGuidance?: string | null;
   copyGuidance?: string | null;
   isDefault?: boolean | null;
+  parentGuidelineId?: number | null;
+  inheritanceModes?: Record<string, BrandInheritanceMode>;
 }
 
 export interface UpdateBrandGuidelinePayload {
@@ -95,6 +129,7 @@ export interface UpdateBrandGuidelinePayload {
   videoGuidance?: string | null;
   audioGuidance?: string | null;
   copyGuidance?: string | null;
+  inheritanceModes?: Record<string, BrandInheritanceMode>;
 }
 
 /**
