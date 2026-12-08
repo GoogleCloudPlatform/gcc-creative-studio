@@ -26,6 +26,11 @@ import {
   TemplateFilter,
 } from './media-template.model';
 import {Router} from '@angular/router';
+import {
+  MODEL_CONFIGS,
+  isNanoBanana3Model,
+  normalizeImageModelId,
+} from '../common/config/model-config';
 import {MediaItem} from '../common/models/media-item.model';
 import {MediaTemplatesService} from '../admin/media-templates-management/media-templates.service';
 
@@ -48,6 +53,7 @@ export class FunTemplatesComponent implements OnInit, OnDestroy {
   };
   public industries: string[] = [];
   public readonly mediaTypes = Object.values(MimeTypeEnum);
+  public modelOptions: Array<{value: string; label: string}> = [];
   private autoSlideIntervals: {[id: string]: any} = {};
   public currentImageIndices: {[id: string]: number} = {};
   public hoveredVideoId: number | null = null;
@@ -78,6 +84,7 @@ export class FunTemplatesComponent implements OnInit, OnDestroy {
   constructor() {}
 
   ngOnInit(): void {
+    this.updateModelOptions();
     this.fetchTemplates();
   }
 
@@ -132,6 +139,45 @@ export class FunTemplatesComponent implements OnInit, OnDestroy {
     return template.id;
   }
 
+  private updateModelOptions(): void {
+    const mt = this.templateFilter.mediaType;
+    const typeMap: Partial<Record<MimeTypeEnum, string>> = {
+      [MimeTypeEnum.IMAGE]: 'IMAGE',
+      [MimeTypeEnum.VIDEO]: 'VIDEO',
+      [MimeTypeEnum.AUDIO]: 'AUDIO',
+    };
+    const want = mt ? typeMap[mt] : null;
+    this.modelOptions = MODEL_CONFIGS.filter(m =>
+      want ? m.type === want : m.type === 'IMAGE' || m.type === 'VIDEO',
+    ).map(m => ({
+      value: m.value,
+      label: m.viewValue.replace(/\s+/g, ' ').trim(),
+    }));
+  }
+
+  getModelLabel(modelId?: string | null): string {
+    if (!modelId) return '';
+    const lookup = isNanoBanana3Model(modelId)
+      ? normalizeImageModelId(modelId)
+      : modelId;
+    return (
+      MODEL_CONFIGS.find(m => m.value === lookup)
+        ?.viewValue.replace(/\s+/g, ' ')
+        .trim() || modelId
+    );
+  }
+
+  onMediaTypeChange(): void {
+    this.updateModelOptions();
+    if (
+      this.templateFilter.model &&
+      !this.modelOptions.some(o => o.value === this.templateFilter.model)
+    ) {
+      this.templateFilter.model = null;
+    }
+    this.applyFilters();
+  }
+
   /**
    * Filters the templates based on the current `templateFilter` values.
    */
@@ -156,13 +202,16 @@ export class FunTemplatesComponent implements OnInit, OnDestroy {
       );
     }
 
-    // Filter by Model (case-insensitive)
+    // Filter by Model (case-insensitive, with NB3 alias compatibility)
     if (filter.model) {
-      templates = templates.filter(t =>
-        t.generationParameters.model
-          ?.toLowerCase()
-          .includes(filter.model!.toLowerCase()),
-      );
+      const targetIsNb3 = isNanoBanana3Model(filter.model);
+      const needle = filter.model.toLowerCase();
+      templates = templates.filter(t => {
+        const model = t.generationParameters?.model;
+        if (!model) return false;
+        if (targetIsNb3 && isNanoBanana3Model(model)) return true;
+        return model.toLowerCase().includes(needle);
+      });
     }
 
     // Filter by Tags (case-insensitive search within the tags array)
@@ -195,12 +244,22 @@ export class FunTemplatesComponent implements OnInit, OnDestroy {
    * @param template The template object that was clicked.
    */
   useTemplate(template: MediaTemplate): void {
+    const rawModel = template.generationParameters?.model;
+    const normalizedModel =
+      rawModel && isNanoBanana3Model(rawModel)
+        ? normalizeImageModelId(rawModel)
+        : rawModel;
+    const templateParams =
+      normalizedModel !== rawModel
+        ? {...template.generationParameters, model: normalizedModel}
+        : template.generationParameters;
+
     // Navigate to the homepage (or your generator page) and pass the parameters
     void this.router.navigate(
       [template.mimeType === MimeTypeEnum.VIDEO ? '/video' : '/'],
       {
         state: {
-          templateParams: template.generationParameters,
+          templateParams,
           sourceAssets: template.enrichedSourceAssets,
         },
       },
@@ -218,6 +277,7 @@ export class FunTemplatesComponent implements OnInit, OnDestroy {
       model: null,
       name: null,
     };
+    this.updateModelOptions();
     this.applyFilters();
   }
 

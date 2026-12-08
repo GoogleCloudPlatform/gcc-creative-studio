@@ -48,7 +48,11 @@ import {
   CopyToFolderDialogResult,
 } from '../../common/components/copy-to-folder-dialog/copy-to-folder-dialog.component';
 import {DropdownOption} from '../../common/components/studio-dropdown/studio-dropdown.component';
-import {MODEL_CONFIGS} from '../../common/config/model-config';
+import {
+  MODEL_CONFIGS,
+  isNanoBanana3Model,
+  normalizeImageModelId,
+} from '../../common/config/model-config';
 import {JobStatus, MediaItem} from '../../common/models/media-item.model';
 import {
   BulkCopyItem,
@@ -544,7 +548,10 @@ export class MediaGalleryComponent
         this.startDateFilter = savedState.startDate;
         this.endDateFilter = savedState.endDate;
         this.mediaTypeFilter = savedState.mimeType;
-        this.generationModelFilter = savedState.model;
+        this.generationModelFilter =
+          savedState.model && isNanoBanana3Model(savedState.model)
+            ? normalizeImageModelId(savedState.model)
+            : savedState.model;
         this.assetTypeFilter = savedState.itemType;
         this.tagsFilter = savedState.tags;
         this.onlyMyMedia = savedState.onlyMyMedia;

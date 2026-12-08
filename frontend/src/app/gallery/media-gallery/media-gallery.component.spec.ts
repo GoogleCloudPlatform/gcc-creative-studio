@@ -41,6 +41,7 @@ import {
   FolderBreadcrumb,
   GalleryFolderLocation,
 } from '../../common/models/folder.model';
+import {NANO_BANANA_3_MODEL_ID} from '../../common/config/model-config';
 import {WorkspaceService} from '../../services/workspace/workspace.service';
 import {WorkspaceRole} from '../../common/models/workspace-member.model';
 import {Workspace, WorkspaceScope} from '../../common/models/workspace.model';
@@ -1938,6 +1939,48 @@ describe('MediaGalleryComponent', () => {
       ).not.toBeNull();
       expect(root.querySelector('#empty-upload-team-btn')).toBeNull();
       expect(root.querySelector('#empty-promote-personal-btn')).toBeNull();
+    });
+
+    it('exposes Nano Banana 3 in modelOptions, filters by NB3, and normalizes mixed-case/padded NB3 filter state', () => {
+      component.mediaTypeFilter = '';
+      expect(
+        component.modelOptions.some(
+          o =>
+            o.value === NANO_BANANA_3_MODEL_ID && o.label === 'Nano Banana 3',
+        ),
+      ).toBeTrue();
+
+      component.onMediaTypeChange('image/*');
+      expect(
+        component.modelOptions.some(o => o.value === NANO_BANANA_3_MODEL_ID),
+      ).toBeTrue();
+
+      const galleryService = TestBed.inject(GalleryService);
+      const setFiltersSpy = spyOn(galleryService, 'setFilters');
+      component.generationModelFilter = NANO_BANANA_3_MODEL_ID;
+      component.searchTerm();
+      expect(setFiltersSpy).toHaveBeenCalledWith(
+        jasmine.objectContaining({model: NANO_BANANA_3_MODEL_ID}),
+      );
+
+      component.onMediaTypeChange('video/*');
+      expect(
+        component.modelOptions.some(o => o.value === NANO_BANANA_3_MODEL_ID),
+      ).toBeFalse();
+      expect(component.generationModelFilter).toBe('');
+
+      (galleryService as unknown as {filtersState: unknown}).filtersState = {
+        query: '',
+        startDate: null,
+        endDate: null,
+        mimeType: 'image/*',
+        model: '  GEMINI-NANO-BANANA-3  ',
+        itemType: '',
+        tags: [],
+        onlyMyMedia: false,
+      };
+      component.ngOnInit();
+      expect(component.generationModelFilter).toBe(NANO_BANANA_3_MODEL_ID);
     });
   });
 });

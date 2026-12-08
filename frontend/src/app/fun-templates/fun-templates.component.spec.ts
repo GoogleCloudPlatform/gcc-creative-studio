@@ -24,17 +24,55 @@ import {MatIconModule} from '@angular/material/icon';
 import {MatProgressSpinnerModule} from '@angular/material/progress-spinner';
 import {provideHttpClient} from '@angular/common/http';
 import {provideHttpClientTesting} from '@angular/common/http/testing';
-import {provideRouter} from '@angular/router';
+import {provideRouter, Router} from '@angular/router';
 import {NoopAnimationsModule} from '@angular/platform-browser/animations';
 import {CUSTOM_ELEMENTS_SCHEMA} from '@angular/core';
 import {of} from 'rxjs';
 
 import {FunTemplatesComponent} from './fun-templates.component';
+import {
+  IndustryEnum,
+  MediaTemplate,
+  MimeTypeEnum,
+} from './media-template.model';
 import {MediaTemplatesService} from '../admin/media-templates-management/media-templates.service';
 
 describe('FunTemplatesComponent', () => {
   let component: FunTemplatesComponent;
   let fixture: ComponentFixture<FunTemplatesComponent>;
+
+  const sampleTemplates: MediaTemplate[] = [
+    {
+      id: 1,
+      name: 'NB3 Canonical',
+      description: 'Canonical NB3 template',
+      mimeType: MimeTypeEnum.IMAGE,
+      industry: IndustryEnum.TECHNOLOGY,
+      tags: ['studio'],
+      presignedUrls: ['https://example.com/1.png'],
+      generationParameters: {model: 'gemini-nano-banana-3'},
+    },
+    {
+      id: 2,
+      name: 'Legacy Alias',
+      description: 'Legacy alias template',
+      mimeType: MimeTypeEnum.IMAGE,
+      industry: IndustryEnum.TECHNOLOGY,
+      tags: ['legacy'],
+      presignedUrls: ['https://example.com/2.png'],
+      generationParameters: {model: '  GEMINI-NANO-BANANA-3  '},
+    },
+    {
+      id: 3,
+      name: 'Veo Promo',
+      description: 'Video template',
+      mimeType: MimeTypeEnum.VIDEO,
+      industry: IndustryEnum.ENTERTAINMENT,
+      tags: ['video'],
+      presignedUrls: ['https://example.com/3.mp4'],
+      generationParameters: {model: 'veo-3.1-fast-generate-001'},
+    },
+  ];
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
@@ -57,7 +95,7 @@ describe('FunTemplatesComponent', () => {
         {
           provide: MediaTemplatesService,
           useValue: {
-            getMediaTemplates: () => of({data: []}),
+            getMediaTemplates: () => of({data: sampleTemplates}),
           },
         },
       ],
@@ -71,5 +109,38 @@ describe('FunTemplatesComponent', () => {
 
   it('should create', () => {
     expect(component).toBeTruthy();
+  });
+
+  it('aligns model labels and filters with MODEL_CONFIGS and normalizes NB3 casing/whitespace', () => {
+    expect(component.getModelLabel('gemini-nano-banana-3')).toContain(
+      'Nano Banana 3',
+    );
+    expect(component.getModelLabel('  GEMINI-NANO-BANANA-3  ')).toContain(
+      'Nano Banana 3',
+    );
+    expect(
+      component.modelOptions.some(o => o.value === 'gemini-nano-banana-3'),
+    ).toBeTrue();
+
+    component.templateFilter.model = 'gemini-nano-banana-3';
+    component.applyFilters();
+    expect(component.filteredTemplates.map(t => t.id)).toEqual([1, 2]);
+
+    component.templateFilter.mediaType = MimeTypeEnum.VIDEO;
+    component.onMediaTypeChange();
+    expect(component.templateFilter.model).toBeNull();
+    expect(component.filteredTemplates.map(t => t.id)).toEqual([3]);
+  });
+
+  it('normalizes mixed-case/padded gemini-nano-banana-3 model on useTemplate', () => {
+    const router = TestBed.inject(Router);
+    const navSpy = spyOn(router, 'navigate');
+    component.useTemplate(sampleTemplates[1]);
+    expect(navSpy).toHaveBeenCalledWith(['/'], {
+      state: {
+        templateParams: {model: 'gemini-nano-banana-3'},
+        sourceAssets: undefined,
+      },
+    });
   });
 });
