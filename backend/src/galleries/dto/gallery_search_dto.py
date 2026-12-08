@@ -14,9 +14,10 @@
 
 import datetime
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from src.common.base_dto import (
+    NANO_BANANA_3_MODEL_ALIASES,
     GenerationModelEnum,
     MimeTypeEnum,
     WildcardMimeTypeEnum,
@@ -44,3 +45,13 @@ class GallerySearchDto(BaseSearchDto):
     tags: list[str] | None = None
     folder_id: int | None = None
     is_root: bool | None = None
+
+    @field_validator("model", mode="before")
+    @classmethod
+    def normalize_nb3_model_alias(cls, value: object) -> object:
+        if (
+            isinstance(value, str)
+            and value.strip().lower() in NANO_BANANA_3_MODEL_ALIASES
+        ):
+            return GenerationModelEnum.GEMINI_NANO_BANANA_3
+        return value

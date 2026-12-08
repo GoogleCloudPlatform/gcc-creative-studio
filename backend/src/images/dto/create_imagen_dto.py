@@ -21,6 +21,7 @@ from pydantic import Field, PositiveInt, field_validator, model_validator
 from src.common.media_utils import extract_youtube_video_id
 
 from src.common.base_dto import (
+    NANO_BANANA_3_MODEL_ALIASES,
     AspectRatioEnum,
     AssetReferenceDto,
     BaseDto,
@@ -129,7 +130,7 @@ class CreateImagenDto(BaseDto):
         default=False,
         description="Whether to use Google Search for image generation.",
     )
-    resolution: Literal["1K", "2K", "4K"] = Field(
+    resolution: Literal["1K", "2K", "4K", "8K"] = Field(
         default="1K",
         description="Resolution of the generated image.",
     )
@@ -153,6 +154,43 @@ class CreateImagenDto(BaseDto):
         default=None,
         description="Optional parent media item ID to link this generation into its revision stack.",
     )
+    background: Literal["AUTO", "OPAQUE", "TRANSPARENT"] | None = None
+    output_format: Literal["image/png", "image/jpeg"] | None = None
+    thinking_level: Literal["MINIMAL", "LOW", "MEDIUM", "HIGH"] | None = None
+    image_search: bool = False
+    url_context: bool = False
+    ultra_high_reference_detail: bool = False
+
+    @field_validator("generation_model", mode="before")
+    @classmethod
+    def normalize_generation_model(cls, value: object) -> object:
+        if (
+            isinstance(value, str)
+            and value.strip().lower() in NANO_BANANA_3_MODEL_ALIASES
+        ):
+            return GenerationModelEnum.GEMINI_NANO_BANANA_3
+        return value
+
+    @field_validator("background", "thinking_level", mode="before")
+    @classmethod
+    def normalize_upper_nb3_choice(cls, value: object) -> object:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned.upper() if cleaned else None
+        return value
+
+    @field_validator("output_format", mode="before")
+    @classmethod
+    def normalize_output_format(cls, value: object) -> object:
+        if isinstance(value, str):
+            upper = value.strip().upper()
+            if not upper or upper == "AUTO":
+                return None
+            if upper in ("PNG", "IMAGE/PNG"):
+                return "image/png"
+            if upper in ("JPEG", "JPG", "IMAGE/JPEG"):
+                return "image/jpeg"
+        return value
 
     @field_validator("external_url")
     @classmethod
@@ -206,6 +244,7 @@ class CreateImagenDto(BaseDto):
             GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
             GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
             GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE,
+            GenerationModelEnum.GEMINI_NANO_BANANA_3,
         ]
         if value not in valid_generation_models:
             raise ValueError("Invalid generation model for imagen.")
@@ -231,6 +270,41 @@ class CreateImagenDto(BaseDto):
             source_assets_count + generated_inputs_count + video_refs_count
         )
         model = self.generation_model
+        is_nb3 = model == GenerationModelEnum.GEMINI_NANO_BANANA_3
+
+        if self.resolution not in model.supported_resolutions:
+            supported = ", ".join(model.supported_resolutions)
+            raise ValueError(
+                f"Model '{model.value}' only supports {supported} resolution."
+            )
+
+        if not is_nb3:
+            for fname in (
+                "background",
+                "output_format",
+                "thinking_level",
+                "ultra_high_reference_detail",
+                "image_search",
+                "url_context",
+            ):
+                if getattr(self, fname):
+                    raise ValueError(
+                        f"'{fname}' is only supported with model "
+                        f"'{GenerationModelEnum.GEMINI_NANO_BANANA_3.value}'."
+                    )
+
+        if self.resolution == "8K" and self.number_of_media != 1:
+            raise ValueError(
+                "8K generation supports only 1 image per request "
+                "(number_of_media=1)."
+            )
+        if (
+            self.background == "TRANSPARENT"
+            and self.output_format == "image/jpeg"
+        ):
+            raise ValueError(
+                "TRANSPARENT background requires PNG output format (incompatible with JPEG)."
+            )
 
         # Aspect Ratio Validation
         if self.aspect_ratio == AspectRatioEnum.AUTO:
@@ -242,7 +316,10 @@ class CreateImagenDto(BaseDto):
                 raise ValueError(
                     "Auto aspect ratio is only supported when input/reference images are provided (Ingredients to Image mode).",
                 )
-        elif self.aspect_ratio not in model.valid_aspect_ratios:
+        elif (
+            self.aspect_ratio == AspectRatioEnum.OTHER
+            or self.aspect_ratio not in model.valid_aspect_ratios
+        ):
             raise ValueError(
                 f"Aspect ratio {self.aspect_ratio} is not supported for model {model.value}.",
             )
@@ -256,13 +333,6 @@ class CreateImagenDto(BaseDto):
             raise ValueError(
                 f"Model '{model.value}' does not support video references."
             )
-
-        # Resolution Validation (applies to both Text-to-Image and I2I)
-        if model == GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE:
-            if self.resolution != "1K":
-                raise ValueError(
-                    f"Model '{model.value}' only supports 1K resolution."
-                )
 
         if total_inputs == 0:
             return self  # No inputs, nothing to validate here.

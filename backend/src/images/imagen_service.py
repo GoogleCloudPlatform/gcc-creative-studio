@@ -40,6 +40,8 @@ from src.common.base_dto import (
     AspectRatioEnum,
     GenerationModelEnum,
     MimeTypeEnum,
+    is_nano_banana_3_model,
+    resolve_nano_banana_3_vertex_model,
 )
 from src.common.media_utils import (
     extract_youtube_video_id,
@@ -67,6 +69,11 @@ from src.galleries.revision_lineage import (
 from src.images.dto.create_imagen_dto import CreateImagenDto
 from src.images.dto.upscale_imagen_dto import UpscaleImagenDto
 from src.images.dto.vto_dto import VtoDto
+from src.images.nb3_generation_handlers import (
+    format_nb3_vertex_error,
+    start_nb3_generation_job,
+    validate_nb3_request,
+)
 from src.images.repository.media_item_repository import MediaRepository
 from src.workspaces.generation_workspace import (
     GenerationContext,
@@ -2311,6 +2318,49 @@ class ImagenService:
         generation in the background.
         """
         media_ids, asset_ids = self._collect_imagen_input_ids(request_dto)
+        if is_nano_banana_3_model(request_dto.generation_model):
+            await ensure_can_reference_inputs(
+                self.media_repo.db,
+                user,
+                media_item_ids=media_ids,
+                source_asset_ids=asset_ids,
+            )
+            ctx = await resolve_generation_context(
+                self.media_repo.db,
+                request_dto.workspace_id,
+                user,
+                requested_folder_id=request_dto.folder_id,
+                context_workspace_id=request_dto.context_workspace_id,
+            )
+            folder_parent = await validate_nb3_request(self, request_dto)
+            multi_nb3 = request_dto.number_of_media > 1
+            lineage = await resolve_revision_lineage(
+                self.media_repo.db,
+                user,
+                ctx.output_workspace_id,
+                explicit_parent_id=(
+                    None if multi_nb3 else request_dto.parent_media_item_id
+                ),
+                source_media_items=(
+                    None if multi_nb3 else request_dto.source_media_items
+                ),
+                requested_folder_id=request_dto.folder_id,
+                resolved_folder_id=ctx.resolved_folder_id,
+            )
+            effective_folder_id = effective_revision_folder(
+                request_dto.folder_id, ctx.resolved_folder_id, lineage
+            )
+            return await start_nb3_generation_job(
+                self,
+                request_dto,
+                user,
+                executor,
+                ctx=ctx,
+                lineage=lineage,
+                effective_folder_id=effective_folder_id,
+                folder_parent=folder_parent,
+                validated=True,
+            )
         ctx, lineage, effective_folder_id = (
             await self._prepare_generation_target(
                 user=user,
@@ -2624,10 +2674,20 @@ class ImagenService:
         except HTTPException:
             raise
         except Exception as e:
-            friendly_error = format_vertex_model_error(
-                e,
-                model_name=request_dto.generation_model.value,
-                location="global",
+            friendly_error = (
+                format_nb3_vertex_error(
+                    e,
+                    model_name=resolve_nano_banana_3_vertex_model(
+                        config_service.NANO_BANANA_3_MODEL_ID
+                    ),
+                    location=config_service.NANO_BANANA_3_LOCATION,
+                )
+                if is_nano_banana_3_model(request_dto.generation_model)
+                else format_vertex_model_error(
+                    e,
+                    model_name=request_dto.generation_model.value,
+                    location="global",
+                )
             )
             if friendly_error:
                 raise HTTPException(

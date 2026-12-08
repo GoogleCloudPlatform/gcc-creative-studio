@@ -14,21 +14,28 @@
 """Unit tests for NanoBanana3Adapter and NB3 model/config resolution."""
 
 import base64
+import io
 import logging
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+from PIL import Image as PILImage
+from pydantic import ValidationError
 import pytest
 
 from src.common.base_dto import (
+    AspectRatioEnum,
     GenerationModelEnum,
     is_nano_banana_3_model,
     resolve_nano_banana_3_vertex_model,
 )
 from src.config.config_service import ConfigService
+from src.images.dto.create_imagen_dto import CreateImagenDto
 from src.images.nano_banana_3_adapter import (
     NanoBanana3Adapter,
     NanoBanana3ApiError,
+    Nb3GenerateResult,
+    Nb3OutputImage,
     _BearerRedactionFilter,
     build_generate_payload,
     build_upscale_payload,
@@ -39,6 +46,7 @@ from src.images.nano_banana_3_adapter import (
     register_redact_token,
     scrub_auth_secrets,
 )
+from src.images.nb3_generation_handlers import _persist_nb3_outputs_sync
 
 
 def _b64(data: bytes) -> str:
@@ -683,3 +691,130 @@ async def test_adapter_timeout_retry_and_upscale_images() -> None:
     assert exc_info.value.status_code == 504
     assert secret_tok not in str(exc_info.value)
     assert "[REDACTED]" in str(exc_info.value)
+
+
+def test_dto_defaults_and_nb3_cross_field_validation() -> None:
+    default_img = CreateImagenDto(workspace_id=1, prompt="Studio shot")
+    assert (
+        default_img.generation_model
+        == GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE
+    )
+    assert default_img.resolution == "1K"
+    assert default_img.number_of_media == 1
+
+    nb3 = GenerationModelEnum.GEMINI_NANO_BANANA_3
+
+    # Remix mixed-case/whitespace model string normalizes to GEMINI_NANO_BANANA_3.
+    remix_dto = CreateImagenDto(
+        workspace_id=1,
+        prompt="Remix",
+        generation_model="  GEMINI-NANO-BANANA-3  ",
+    )
+    assert remix_dto.generation_model == nb3
+
+    # AspectRatioEnum.OTHER is rejected on standard NB3 generation.
+    with pytest.raises(ValidationError, match="Aspect ratio"):
+        CreateImagenDto(
+            workspace_id=1,
+            prompt="No AR",
+            generation_model=nb3,
+            aspect_ratio=AspectRatioEnum.OTHER,
+        )
+
+    # 8K allows number_of_media=1 only; rejects >1.
+    ok_8k = CreateImagenDto(
+        workspace_id=1,
+        prompt="8K poster",
+        generation_model=nb3,
+        resolution="8K",
+    )
+    assert ok_8k.resolution == "8K"
+    with pytest.raises(ValidationError, match="only 1 image"):
+        CreateImagenDto(
+            workspace_id=1,
+            prompt="8K poster",
+            generation_model=nb3,
+            resolution="8K",
+            number_of_media=2,
+        )
+
+    # Reject TRANSPARENT + JPEG and unsupported XHIGH thinking level.
+    with pytest.raises(ValidationError, match="incompatible with JPEG"):
+        CreateImagenDto(
+            workspace_id=1,
+            prompt="Sticker",
+            generation_model=nb3,
+            background="TRANSPARENT",
+            output_format="JPEG",
+        )
+    with pytest.raises(ValidationError):
+        CreateImagenDto(
+            workspace_id=1,
+            prompt="Deep",
+            generation_model=nb3,
+            thinking_level="XHIGH",  # type: ignore[arg-type]
+        )
+
+    # NB3-only fields rejected on legacy and default Gemini models.
+    with pytest.raises(ValidationError, match="gemini-nano-banana-3"):
+        CreateImagenDto(
+            workspace_id=1,
+            prompt="Legacy",
+            generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
+            background="TRANSPARENT",
+        )
+    with pytest.raises(ValidationError, match="gemini-nano-banana-3"):
+        CreateImagenDto(
+            workspace_id=1,
+            prompt="Default Lite",
+            background="TRANSPARENT",
+        )
+
+
+def test_persist_nb3_outputs_sync_alpha_jpeg_and_text_fail_closed() -> None:
+    buf_rgba = io.BytesIO()
+    PILImage.new("RGBA", (16, 16), (10, 20, 30, 0)).save(buf_rgba, format="PNG")
+    gcs = MagicMock()
+    gcs.upload_bytes_to_gcs.side_effect = (
+        lambda data, blob, mime: f"gs://test-bucket/{blob}"
+    )
+
+    with patch(
+        "src.images.nb3_generation_handlers.generate_image_thumbnail_from_gcs",
+        return_value="gs://test-bucket/thumb.webp",
+    ):
+        uris, thumbs, alpha = _persist_nb3_outputs_sync(
+            gcs,
+            Nb3GenerateResult(
+                images=[Nb3OutputImage(buf_rgba.getvalue(), "image/png")]
+            ),
+            "OPAQUE",
+        )
+    assert len(uris) == 1
+    assert uris[0].endswith(".png")
+    assert thumbs == ["gs://test-bucket/thumb.webp"]
+    assert alpha is True
+
+    buf_rgb = io.BytesIO()
+    PILImage.new("RGB", (16, 16), (10, 20, 30)).save(buf_rgb, format="JPEG")
+    with patch(
+        "src.images.nb3_generation_handlers.generate_image_thumbnail_from_gcs",
+        return_value=None,
+    ):
+        j_uris, j_thumbs, j_alpha = _persist_nb3_outputs_sync(
+            gcs,
+            Nb3GenerateResult(
+                images=[Nb3OutputImage(buf_rgb.getvalue(), "image/jpeg")]
+            ),
+            None,
+        )
+    assert j_uris[0].endswith(".jpg")
+    assert j_thumbs == j_uris
+    assert j_alpha is False
+
+    with pytest.raises(ValueError, match="Safety refusal"):
+        _persist_nb3_outputs_sync(
+            gcs,
+            Nb3GenerateResult(images=[], text_parts=["Safety refusal"]),
+            None,
+        )

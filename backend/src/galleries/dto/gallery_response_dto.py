@@ -61,6 +61,7 @@ class MediaItemResponse(MediaItemModel):
     enriched_source_media_items: list[SourceMediaItemLinkResponse] | None = None
     tags: list[TagModel] | None = None
     user_picture: str | None = None
+    batch_items: list["MediaItemResponse"] | None = None
 
     @field_validator("error_message", mode="before")
     @classmethod
