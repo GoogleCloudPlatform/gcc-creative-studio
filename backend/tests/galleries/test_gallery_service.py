@@ -881,6 +881,12 @@ async def test_bulk_move_media_item_success(service):
     service.mock_tags_repo.clear_tags_for_media_item.assert_called_once_with(1)
     service.mock_media_repo.update.assert_not_called()
     assert service.mock_db.execute.call_count == 1
+    update_sql = str(
+        service.mock_db.execute.call_args.args[0].compile(
+            compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "batch_id=NULL" in update_sql
     assert service.mock_db.flush.call_count == 1
     service.mock_db.commit.assert_called_once()
 
@@ -926,6 +932,12 @@ async def test_bulk_move_media_item_same_workspace(service):
     service.mock_tags_repo.clear_tags_for_media_item.assert_not_called()
     service.mock_media_repo.update.assert_not_called()
     assert service.mock_db.execute.call_count == 1
+    same_ws_sql = str(
+        service.mock_db.execute.call_args.args[0].compile(
+            compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "batch_id" not in same_ws_sql
     assert service.mock_db.flush.call_count == 1
     service.mock_db.commit.assert_called_once()
 

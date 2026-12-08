@@ -29,6 +29,7 @@ from src.common.schema.media_item_model import (
 )
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
 from src.galleries.revision_lineage import (
+    COPIED_MEDIA_EXCLUDE_FIELDS,
     RevisionLineage,
     _resolve_promoted_personal_origin,
     effective_revision_folder,
@@ -265,6 +266,29 @@ class TestRevisionLineageHelpers:
             resolved_folder_id=40,
         )
         assert same_folder_lineage == RevisionLineage(10, 10, 2, 40)
+
+    @pytest.mark.anyio
+    async def test_resolve_revision_lineage_skips_foreign_and_unattributed_owner(
+        self,
+    ):
+        assert "batch_id" in COPIED_MEDIA_EXCLUDE_FIELDS
+
+        # Same-workspace parent owned by another user or unattributed stays standalone.
+        for foreign_uid in (2, None):
+            mock_db = AsyncMock()
+            parent = _media(12, workspace_id=10, user_id=1)
+            parent.user_id = foreign_uid
+            parent_res = MagicMock()
+            parent_res.scalar_one_or_none.return_value = parent
+            mock_db.execute.return_value = parent_res
+            lineage = await resolve_revision_lineage(
+                mock_db,
+                _user(1),
+                output_workspace_id=10,
+                explicit_parent_id=12,
+            )
+            assert lineage == RevisionLineage(None, None, 1, None)
+            assert mock_db.execute.await_count == 1
 
 
 class TestRevisionService:

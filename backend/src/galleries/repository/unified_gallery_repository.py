@@ -22,6 +22,10 @@ from fastapi import Depends
 from sqlalchemy import and_, any_, exists, func, literal, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.common.base_dto import (
+    GenerationModelEnum,
+    NANO_BANANA_3_MODEL_ALIASES,
+)
 from src.common.base_repository import BaseRepository
 from src.common.dto.pagination_response_dto import PaginationResponseDto
 from src.common.schema.media_item_model import JobStatusEnum, MediaItem
@@ -188,9 +192,14 @@ class UnifiedGalleryRepository(
                     MediaItem.status == search_dto.status.value
                 )
             if search_dto.model:
-                media_stmt = media_stmt.where(
-                    MediaItem.model == search_dto.model.value
-                )
+                if search_dto.model == GenerationModelEnum.GEMINI_NANO_BANANA_3:
+                    media_stmt = media_stmt.where(
+                        MediaItem.model.in_(NANO_BANANA_3_MODEL_ALIASES)
+                    )
+                else:
+                    media_stmt = media_stmt.where(
+                        MediaItem.model == search_dto.model.value
+                    )
             for tag_name in tags:
                 media_stmt = media_stmt.where(
                     exists(
@@ -282,7 +291,7 @@ class UnifiedGalleryRepository(
 
         Contract note: relies on the columns, eligibility, and metadata shape of
         ``unified_gallery_view`` defined in
-        ``d4e5f6a7b8c9_create_folders_and_hierarchy.py``. ``user_id`` is
+        ``d4f9a2b7c1e3_add_nb3_media_columns.py``. ``user_id`` is
         resolved from ``search_dto.user_email`` in the service layer when set.
         """
         page = (search_dto.offset // search_dto.limit) + 1

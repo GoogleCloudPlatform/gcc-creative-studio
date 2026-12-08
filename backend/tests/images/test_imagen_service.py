@@ -5112,3 +5112,99 @@ class TestUpscaleSecurity:
         assert update_payload["status"] == JobStatusEnum.COMPLETED
         assert update_payload["gcs_uris"] == ["gs://bucket/upscaled_shared.png"]
         assert update_payload["source_media_items"][0]["media_item_id"] == 403
+
+
+class TestNanoBanana3DispatchAndErrors:
+    @pytest.mark.anyio
+    async def test_start_image_generation_job_routes_nb3_and_suppresses_batch_lineage(
+        self,
+        imagen_service,
+        mock_media_repo,
+        sample_user,
+    ):
+        from src.workspaces.generation_workspace import GenerationContext
+
+        mock_media_repo.create.side_effect = _assign_placeholder_id
+        mock_executor = MagicMock()
+        ctx = GenerationContext(10, 10, None)
+
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value={10}),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=ctx),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(None, None, 1, None)
+                ),
+            ) as mock_lineage,
+        ):
+            res = await imagen_service.start_image_generation_job(
+                CreateImagenDto(
+                    workspace_id=10,
+                    prompt="Studio sneaker",
+                    generation_model=GenerationModelEnum.GEMINI_NANO_BANANA_3,
+                    number_of_media=2,
+                    parent_media_item_id=None,
+                    background="TRANSPARENT",
+                    thinking_level="HIGH",
+                    image_search=True,
+                    url_context=True,
+                    ultra_high_reference_detail=True,
+                ),
+                sample_user,
+                mock_executor,
+            )
+
+        assert res.batch_id is not None
+        assert res.batch_items is not None
+        assert len(res.batch_items) == 2
+        assert res.has_alpha is True
+        assert res.thinking_level == "HIGH"
+        assert res.image_search is True
+        assert res.url_context is True
+        assert res.ultra_high_reference_detail is True
+        mock_lineage.assert_awaited_once()
+        assert mock_lineage.await_args.kwargs["explicit_parent_id"] is None
+        assert mock_lineage.await_args.kwargs["source_media_items"] is None
+        mock_executor.submit.assert_called_once()
+
+    @pytest.mark.anyio
+    async def test_upscale_image_for_user_formats_nb3_vertex_error_as_502(
+        self, imagen_service, sample_user
+    ):
+        from src.images.nano_banana_3_adapter import (
+            NanoBanana3ApiError,
+            register_redact_token,
+        )
+
+        tok = ("ya" + "29.") + "nb3-upscale-secret-token-123"
+        register_redact_token(tok)
+        err_404 = NanoBanana3ApiError(
+            404,
+            "Publisher Model `projects/p/locations/global/publishers/google/models/gemini-nano-banana-3` "
+            f"was not found (Bearer {tok})",
+        )
+        imagen_service.upscale_image = AsyncMock(side_effect=err_404)
+
+        with pytest.raises(HTTPException) as exc:
+            await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto.model_construct(
+                    user_image="data:image/png;base64,AAAA",
+                    upscale_factor="x2",
+                    mime_type=MimeTypeEnum.IMAGE_PNG,
+                    generation_model=GenerationModelEnum.GEMINI_NANO_BANANA_3,
+                ),
+                sample_user,
+            )
+
+        assert exc.value.status_code == 502
+        assert (
+            "Model 'gemini-nano-banana-3' is not available" in exc.value.detail
+        )
+        assert tok not in exc.value.detail
