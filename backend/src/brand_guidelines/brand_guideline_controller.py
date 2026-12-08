@@ -24,6 +24,10 @@ from fastapi import (
 
 from src.auth.auth_guard import RoleChecker, get_current_user
 from src.brand_guidelines.brand_guideline_service import BrandGuidelineService
+from src.brand_guidelines.dto.brand_guideline_editor_dto import (
+    CreateManualBrandGuidelineDto,
+    UpdateBrandGuidelineDto,
+)
 from src.brand_guidelines.dto.brand_guideline_response_dto import (
     BrandGuidelineResponseDto,
 )
@@ -113,6 +117,24 @@ async def finalize_upload_and_process(
         tags=request_dto.tags,
         is_default=request_dto.is_default,
         replace_guideline_id=request_dto.replace_guideline_id,
+    )
+
+
+@router.post(
+    "/manual",
+    response_model=BrandGuidelineResponseDto,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a Brand Guideline Manually",
+)
+async def create_manual_brand_guideline(
+    request_dto: CreateManualBrandGuidelineDto,
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Creates a completed brand guideline directly without uploading a PDF."""
+    return await service.create_manual_guideline(
+        dto=request_dto,
+        current_user=current_user,
     )
 
 
@@ -207,6 +229,25 @@ async def get_single_brand_guideline(
             detail="Brand guideline not found.",
         )
     return guideline
+
+
+@router.patch(
+    "/{guideline_id}",
+    response_model=BrandGuidelineResponseDto,
+    summary="Update a Brand Guideline Inline",
+)
+async def update_brand_guideline(
+    guideline_id: int,
+    request_dto: UpdateBrandGuidelineDto,
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Updates metadata and brand content on an existing completed brand guideline."""
+    return await service.update_guideline(
+        guideline_id=guideline_id,
+        dto=request_dto,
+        current_user=current_user,
+    )
 
 
 @router.delete(

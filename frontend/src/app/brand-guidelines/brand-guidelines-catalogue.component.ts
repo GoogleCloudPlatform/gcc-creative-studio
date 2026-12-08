@@ -26,7 +26,11 @@ import {
   BrandGuidelineDialogUploadResult,
 } from '../common/components/brand-guideline-dialog/brand-guideline-dialog.component';
 import {ConfirmationDialogComponent} from '../common/components/confirmation-dialog/confirmation-dialog.component';
-import {BrandGuidelineModel} from '../common/models/brand-guideline.model';
+import {
+  BrandGuidelineModel,
+  CreateManualBrandGuidelinePayload,
+  UpdateBrandGuidelinePayload,
+} from '../common/models/brand-guideline.model';
 import {JobStatus} from '../common/models/media-item.model';
 import {WorkspaceScope} from '../common/models/workspace.model';
 import {BrandGuidelineService} from '../common/services/brand-guideline/brand-guideline.service';
@@ -231,10 +235,29 @@ export class BrandGuidelinesCatalogueComponent {
     });
 
     dialogRef.afterClosed().subscribe(result => {
-      if (result && 'file' in result && result.file && result.name) {
+      if (!result) {
+        return;
+      }
+      if ('manualCreate' in result) {
+        this.createManualGuideline(result.manualCreate);
+      } else if ('file' in result && result.file && result.name) {
         this.startUpload(ws.id, result);
       }
     });
+  }
+
+  openEditDialog(guideline: BrandGuidelineModel, event?: MouseEvent): void {
+    event?.stopPropagation();
+    const ws = this.activeWorkspace();
+    if (
+      !ws ||
+      ws.scope === WorkspaceScope.PERSONAL ||
+      !this.canManage() ||
+      guideline.status !== JobStatus.COMPLETED
+    ) {
+      return;
+    }
+    this.showGuidelineDetailModal(ws.id, guideline, 'edit');
   }
 
   openDetailDialog(guideline: BrandGuidelineModel): void {
@@ -257,6 +280,7 @@ export class BrandGuidelinesCatalogueComponent {
   private showGuidelineDetailModal(
     workspaceId: number,
     guideline: BrandGuidelineModel,
+    initialMode: 'view' | 'edit' = 'view',
   ): void {
     const dialogRef = this.dialog.open<
       BrandGuidelineDialogComponent,
@@ -272,6 +296,7 @@ export class BrandGuidelinesCatalogueComponent {
         canEdit: this.canManage(),
         showStudioActions: true,
         allowDefaultToggle: true,
+        initialMode,
       },
     });
 
@@ -285,6 +310,8 @@ export class BrandGuidelinesCatalogueComponent {
         this.setDefault(guideline);
       } else if ('delete' in result && result.delete) {
         this.confirmDelete(guideline);
+      } else if ('inlineEdit' in result) {
+        this.saveInlineEdit(guideline, result.inlineEdit);
       } else if ('file' in result && result.file && result.name) {
         this.startUpload(workspaceId, result);
       }
@@ -382,6 +409,52 @@ export class BrandGuidelinesCatalogueComponent {
       });
       void this.router.navigate(['/video']);
     }
+  }
+
+  private createManualGuideline(
+    payload: CreateManualBrandGuidelinePayload,
+  ): void {
+    if (!this.canManage()) {
+      return;
+    }
+    this.brandGuidelineService.createManualBrandGuideline(payload).subscribe({
+      next: created => {
+        handleSuccessSnackbar(
+          this.snackBar,
+          `Created "${created.name}" brand guideline.`,
+        );
+      },
+      error: err => {
+        handleErrorSnackbar(
+          this.snackBar,
+          err,
+          'Could not create brand guideline',
+        );
+      },
+    });
+  }
+
+  private saveInlineEdit(
+    guideline: BrandGuidelineModel,
+    payload: UpdateBrandGuidelinePayload,
+  ): void {
+    if (!this.canManage()) {
+      return;
+    }
+    this.brandGuidelineService
+      .updateBrandGuideline(guideline.id, payload)
+      .subscribe({
+        next: updated => {
+          handleSuccessSnackbar(this.snackBar, `Saved "${updated.name}".`);
+        },
+        error: err => {
+          handleErrorSnackbar(
+            this.snackBar,
+            err,
+            'Could not save brand guideline',
+          );
+        },
+      });
   }
 
   private startUpload(

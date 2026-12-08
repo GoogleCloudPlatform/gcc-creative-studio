@@ -30,6 +30,10 @@ from google.cloud.logging.handlers import CloudLoggingHandler
 from pypdf import PdfReader, PdfWriter
 
 from src.auth.iam_signer_credentials_service import IamSignerCredentials
+from src.brand_guidelines.dto.brand_guideline_editor_dto import (
+    CreateManualBrandGuidelineDto,
+    UpdateBrandGuidelineDto,
+)
 from src.brand_guidelines.dto.brand_guideline_response_dto import (
     BrandGuidelineResponseDto,
 )
@@ -695,6 +699,129 @@ class BrandGuidelineService:
         return await self._create_brand_guideline_response(
             placeholder_guideline
         )
+
+    async def create_manual_guideline(
+        self,
+        dto: CreateManualBrandGuidelineDto,
+        current_user: UserModel,
+    ) -> BrandGuidelineResponseDto:
+        """Creates a COMPLETED brand guideline directly from manual inputs without a PDF."""
+        is_system_admin = UserRoleEnum.ADMIN in (current_user.roles or [])
+        if dto.workspace_id is not None:
+            await self._authorize_workspace_manage(
+                dto.workspace_id, current_user
+            )
+        elif not is_system_admin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only a system admin can create global brand guidelines.",
+            )
+
+        guideline = BrandGuidelineModel(
+            name=dto.name,
+            description=dto.description,
+            category=dto.category,
+            tags=dto.tags,
+            is_default=False,
+            created_by=current_user.id,
+            workspace_id=dto.workspace_id,
+            status=JobStatusEnum.COMPLETED,
+            source_pdf_gcs_uris=[],
+            color_palette=dto.color_palette,
+            tone_of_voice_summary=dto.tone_of_voice_summary,
+            visual_style_summary=dto.visual_style_summary,
+        )
+        created = await self.repo.create(guideline)
+
+        if dto.workspace_id is not None and created.id is not None:
+            if dto.is_default is True:
+                promoted = await self.repo.set_default(
+                    dto.workspace_id, created.id
+                )
+                if promoted is not None:
+                    created = promoted
+            elif dto.is_default is None:
+                promoted = await self.repo.set_default_if_none(
+                    dto.workspace_id, created.id
+                )
+                if promoted is not None:
+                    created = promoted
+
+        return await self._create_brand_guideline_response(
+            created, include_presigned_urls=False
+        )
+
+    async def update_guideline(
+        self,
+        guideline_id: int,
+        dto: UpdateBrandGuidelineDto,
+        current_user: UserModel,
+    ) -> BrandGuidelineResponseDto:
+        """Updates metadata and/or brand content on an existing COMPLETED brand guideline."""
+        guideline = await self.repo.get_by_id(guideline_id)
+        if not guideline:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Brand guideline not found.",
+            )
+
+        is_system_admin = UserRoleEnum.ADMIN in (current_user.roles or [])
+        if guideline.workspace_id is None:
+            if not is_system_admin:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only a system admin can update global brand guidelines.",
+                )
+        else:
+            await self._authorize_workspace_manage(
+                guideline.workspace_id, current_user
+            )
+
+        status_val = (
+            guideline.status.value
+            if isinstance(guideline.status, JobStatusEnum)
+            else str(guideline.status)
+        )
+        if status_val != JobStatusEnum.COMPLETED.value:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only completed brand guidelines can be edited.",
+            )
+
+        update_data = {
+            field: getattr(dto, field) for field in dto.model_fields_set
+        }
+
+        if (
+            "visual_style_summary" in update_data
+            or "tone_of_voice_summary" in update_data
+        ):
+            final_visual = (
+                update_data["visual_style_summary"]
+                if "visual_style_summary" in update_data
+                else guideline.visual_style_summary
+            )
+            final_tone = (
+                update_data["tone_of_voice_summary"]
+                if "tone_of_voice_summary" in update_data
+                else guideline.tone_of_voice_summary
+            )
+            if (
+                not (final_visual or "").strip()
+                and not (final_tone or "").strip()
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Provide at least a Visual Style Summary or Tone of Voice Summary.",
+                )
+
+        updated = await self.repo.update(guideline_id, update_data)
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Brand guideline not found.",
+            )
+        return await self._create_brand_guideline_response(updated)
 
     async def get_guideline_by_id(
         self,

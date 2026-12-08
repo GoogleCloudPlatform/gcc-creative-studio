@@ -201,8 +201,8 @@
               (click)="openAddDialog()"
               class="mt-2"
             >
-              <mat-icon>upload_file</mat-icon>
-              <span>Upload First Brand Guideline</span>
+              <mat-icon>add</mat-icon>
+              <span>Add First Brand Guideline</span>
             </button>
           }
         </div>
@@ -279,6 +279,15 @@
                         <button
                           mat-icon-button
                           type="button"
+                          matTooltip="Edit guideline"
+                          (click)="openEditDialog(kit, $event)"
+                          class="text-neutral-500 hover:text-blue-400"
+                        >
+                          <mat-icon>edit</mat-icon>
+                        </button>
+                        <button
+                          mat-icon-button
+                          type="button"
                           [matTooltip]="
                             kit.isDefault
                               ? 'Workspace default'
@@ -326,9 +335,17 @@
                 }
 
                 <!-- Description / Preview -->
-                @if (kit.description || kit.visualStyleSummary) {
+                @if (
+                  kit.description ||
+                  kit.visualStyleSummary ||
+                  kit.toneOfVoiceSummary
+                ) {
                   <p class="text-xs text-neutral-400 line-clamp-2 m-0">
-                    {{ kit.description || kit.visualStyleSummary }}
+                    {{
+                      kit.description ||
+                        kit.visualStyleSummary ||
+                        kit.toneOfVoiceSummary
+                    }}
                   </p>
                 }
 
@@ -351,8 +368,12 @@
                 class="pt-3 border-t border-white/10 flex items-center justify-between text-xs text-neutral-400"
               >
                 <span>
-                  {{ kit.sourcePdfGcsUris.length }}
-                  {{ kit.sourcePdfGcsUris.length === 1 ? 'PDF' : 'PDFs' }}
+                  @if (kit.sourcePdfGcsUris.length === 0) {
+                    Manual
+                  } @else {
+                    {{ kit.sourcePdfGcsUris.length }}
+                    {{ kit.sourcePdfGcsUris.length === 1 ? 'PDF' : 'PDFs' }}
+                  }
                 </span>
 
                 @if (kit.status === JobStatus.COMPLETED) {

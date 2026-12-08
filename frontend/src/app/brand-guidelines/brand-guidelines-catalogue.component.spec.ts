@@ -133,6 +133,8 @@ describe('BrandGuidelinesCatalogueComponent', () => {
         'listBrandGuidelinesForWorkspace',
         'getBrandGuidelineById',
         'createBrandGuideline',
+        'createManualBrandGuideline',
+        'updateBrandGuideline',
         'setDefaultBrandGuideline',
         'deleteBrandGuideline',
       ],
@@ -153,6 +155,19 @@ describe('BrandGuidelinesCatalogueComponent', () => {
     );
     brandServiceSpy.setDefaultBrandGuideline.and.returnValue(
       of({...kits[1], isDefault: true}),
+    );
+    brandServiceSpy.createManualBrandGuideline.and.returnValue(
+      of({
+        id: 201,
+        name: 'Manual Kit',
+        workspaceId: 10,
+        status: JobStatus.COMPLETED,
+        colorPalette: ['#1A73E8'],
+        sourcePdfGcsUris: [],
+      } as BrandGuidelineModel),
+    );
+    brandServiceSpy.updateBrandGuideline.and.returnValue(
+      of({...kits[0], name: 'Acme Core Updated'}),
     );
     brandServiceSpy.deleteBrandGuideline.and.returnValue(of(void 0));
 
@@ -310,5 +325,36 @@ describe('BrandGuidelinesCatalogueComponent', () => {
     expect(videoStateService.getState().useBrandGuidelines).toBeTrue();
     expect(videoStateService.getState().brandGuidelineId).toBe(101);
     expect(routerSpy.navigate).toHaveBeenCalledWith(['/video']);
+  });
+
+  it('handles manual creation from Add dialog and inline editing from card Edit action', () => {
+    workspaceStateService.setActiveWorkspaceId(adminTeamWs.id);
+    fixture.detectChanges();
+
+    const manualPayload = {
+      workspaceId: 10,
+      name: 'Manual Kit',
+      colorPalette: ['#1A73E8'],
+      visualStyleSummary: 'Bright studio.',
+    };
+    dialogSpy.open.and.returnValue({
+      afterClosed: () => of({manualCreate: manualPayload}),
+    } as MatDialogRef<unknown>);
+
+    component.openAddDialog();
+    expect(brandServiceSpy.createManualBrandGuideline).toHaveBeenCalledWith(
+      manualPayload,
+    );
+
+    const editPayload = {name: 'Acme Core Updated'};
+    dialogSpy.open.and.returnValue({
+      afterClosed: () => of({inlineEdit: editPayload}),
+    } as MatDialogRef<unknown>);
+
+    component.openEditDialog(kits[0]);
+    expect(brandServiceSpy.updateBrandGuideline).toHaveBeenCalledWith(
+      101,
+      editPayload,
+    );
   });
 });

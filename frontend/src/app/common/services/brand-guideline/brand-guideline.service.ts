@@ -40,7 +40,9 @@ import {
   BrandGuidelineCatalogueResponse,
   BrandGuidelineModel,
   BrandGuidelineUploadOptions,
+  CreateManualBrandGuidelinePayload,
   GenerateUploadUrlResponse,
+  UpdateBrandGuidelinePayload,
 } from '../../models/brand-guideline.model';
 import {JobStatus} from '../../models/media-item.model';
 
@@ -283,6 +285,94 @@ export class BrandGuidelineService {
             });
           }
           this.cachedBrandGuidelineSubject.next(updated);
+        }),
+      );
+  }
+
+  createManualBrandGuideline(
+    payload: CreateManualBrandGuidelinePayload,
+  ): Observable<BrandGuidelineModel> {
+    const body: Record<string, unknown> = {
+      workspace_id: payload.workspaceId,
+      name: payload.name,
+    };
+    if (payload.description !== undefined) {
+      body['description'] = payload.description;
+    }
+    if (payload.category !== undefined) {
+      body['category'] = payload.category;
+    }
+    if (payload.tags !== undefined) {
+      body['tags'] = payload.tags;
+    }
+    if (payload.colorPalette !== undefined) {
+      body['color_palette'] = payload.colorPalette;
+    }
+    if (payload.toneOfVoiceSummary !== undefined) {
+      body['tone_of_voice_summary'] = payload.toneOfVoiceSummary;
+    }
+    if (payload.visualStyleSummary !== undefined) {
+      body['visual_style_summary'] = payload.visualStyleSummary;
+    }
+    if (payload.isDefault !== undefined && payload.isDefault !== null) {
+      body['is_default'] = payload.isDefault;
+    }
+
+    return this.http
+      .post<BrandGuidelineModel>(`${this.apiUrl}/manual`, body)
+      .pipe(
+        tap(created => {
+          const wsId = created.workspaceId ?? payload.workspaceId;
+          this.upsertCatalogueItem(wsId, created);
+          this.totalCountByWorkspace.update(current => ({
+            ...current,
+            [wsId]: (current[wsId] ?? 0) + 1,
+          }));
+          if (created.isDefault) {
+            this.cachedBrandGuidelineSubject.next(created);
+          }
+        }),
+      );
+  }
+
+  updateBrandGuideline(
+    id: number,
+    payload: UpdateBrandGuidelinePayload,
+  ): Observable<BrandGuidelineModel> {
+    const body: Record<string, unknown> = {};
+    if (payload.name !== undefined) {
+      body['name'] = payload.name;
+    }
+    if (payload.description !== undefined) {
+      body['description'] = payload.description;
+    }
+    if (payload.category !== undefined) {
+      body['category'] = payload.category;
+    }
+    if (payload.tags !== undefined) {
+      body['tags'] = payload.tags;
+    }
+    if (payload.colorPalette !== undefined) {
+      body['color_palette'] = payload.colorPalette;
+    }
+    if (payload.toneOfVoiceSummary !== undefined) {
+      body['tone_of_voice_summary'] = payload.toneOfVoiceSummary;
+    }
+    if (payload.visualStyleSummary !== undefined) {
+      body['visual_style_summary'] = payload.visualStyleSummary;
+    }
+
+    return this.http
+      .patch<BrandGuidelineModel>(`${this.apiUrl}/${id}`, body)
+      .pipe(
+        tap(updated => {
+          if (updated.workspaceId) {
+            this.upsertCatalogueItem(updated.workspaceId, updated);
+          }
+          const cached = this.cachedBrandGuidelineSubject.getValue();
+          if (cached?.id === updated.id || updated.isDefault) {
+            this.cachedBrandGuidelineSubject.next(updated);
+          }
         }),
       );
   }
