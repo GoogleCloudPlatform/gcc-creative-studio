@@ -447,41 +447,39 @@ async def _execute_clean_upscale_batch(
         return
 
     for (mid, sp), (out_b, _) in zip(active, outs, strict=True):
-        async with db_factory() as row_db:
-            row_repo = MediaRepository(row_db)
-            try:
-                norm, out_a = await asyncio.to_thread(
-                    _prepare_upscale_png, out_b
-                )
-                uri, thumb = await asyncio.to_thread(
-                    upload_bytes_and_thumb,
-                    gcs,
-                    norm,
-                    "upscaled_images",
-                    ".png",
-                    "image/png",
-                )
-                sa = (
-                    [
-                        mm.SourceAssetLink(
-                            asset_id=sp.source_asset_id,
-                            role=mm.AssetRoleEnum.INPUT,
-                        ).model_dump()
-                    ]
-                    if sp.source_asset_id is not None
-                    else None
-                )
-                mi = (
-                    [
-                        mm.SourceMediaItemLink(
-                            media_item_id=sp.media_item_id,
-                            media_index=sp.media_index,
-                            role=mm.AssetRoleEnum.INPUT,
-                        ).model_dump()
-                    ]
-                    if sp.media_item_id is not None
-                    else None
-                )
+        try:
+            norm, out_a = await asyncio.to_thread(_prepare_upscale_png, out_b)
+            uri, thumb = await asyncio.to_thread(
+                upload_bytes_and_thumb,
+                gcs,
+                norm,
+                "upscaled_images",
+                ".png",
+                "image/png",
+            )
+            sa = (
+                [
+                    mm.SourceAssetLink(
+                        asset_id=sp.source_asset_id,
+                        role=mm.AssetRoleEnum.INPUT,
+                    ).model_dump()
+                ]
+                if sp.source_asset_id is not None
+                else None
+            )
+            mi = (
+                [
+                    mm.SourceMediaItemLink(
+                        media_item_id=sp.media_item_id,
+                        media_index=sp.media_index,
+                        role=mm.AssetRoleEnum.INPUT,
+                    ).model_dump()
+                ]
+                if sp.media_item_id is not None
+                else None
+            )
+            async with db_factory() as row_db:
+                row_repo = MediaRepository(row_db)
                 upd = await row_repo.update(
                     mid,
                     {
@@ -526,14 +524,8 @@ async def _execute_clean_upscale_batch(
                         source_media_items=mi,
                         explicit_primary=primary,
                     )
-            except Exception as exc:
-                await fail_rows(
-                    row_repo,
-                    [mid],
-                    exc,
-                    model_name=nb3_model,
-                    location=nb3_location,
-                )
+        except Exception as exc:
+            await _fail_with_fresh_or_check([mid], exc)
 
 
 def _process_clean_upscale_in_background(

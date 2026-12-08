@@ -1292,10 +1292,12 @@ async def test_clean_upscale_partial_failure_limits_and_controller_routes() -> (
         mock_lin.assert_not_awaited()
 
     # Clean upscale batch bypasses Pillow re-encode for PNG, sets exact has_alpha=False,
-    # and keeps DB sessions closed during Vertex API call.
+    # and keeps DB sessions closed during Vertex API call, PNG prep, and GCS/thumb upload.
     rgb_out = _png_bytes((256, 256), (1, 2, 3), "RGB")
     no_reencode_adapter = AsyncMock()
     active_during_upscale: list[int] = []
+    active_during_prep: list[int] = []
+    active_during_upload: list[int] = []
     open_cnt = 0
 
     class _ShortDb:
@@ -1313,9 +1315,19 @@ async def test_clean_upscale_partial_failure_limits_and_controller_routes() -> (
         active_during_upscale.append(open_cnt)
         return [(rgb_out, "image/png")]
 
+    from src.images.nb3_upscale_handlers import _prepare_upscale_png
+
+    def _spy_prep(raw: bytes):
+        active_during_prep.append(open_cnt)
+        return _prepare_upscale_png(raw)
+
+    def _spy_upload(d, n, m):
+        active_during_upload.append(open_cnt)
+        return f"gs://b/{n}"
+
     no_reencode_adapter.upscale_images = AsyncMock(side_effect=_up)
     mock_row_repo = AsyncMock(db=AsyncMock())
-    gcs.upload_bytes_to_gcs.side_effect = lambda d, n, m: f"gs://b/{n}"
+    gcs.upload_bytes_to_gcs.side_effect = _spy_upload
     with (
         patch(
             "src.images.nb3_upscale_handlers._make_nb3_adapter",
@@ -1325,6 +1337,10 @@ async def test_clean_upscale_partial_failure_limits_and_controller_routes() -> (
         patch(
             "src.images.nb3_upscale_handlers.MediaRepository",
             return_value=mock_row_repo,
+        ),
+        patch(
+            "src.images.nb3_upscale_handlers._prepare_upscale_png",
+            side_effect=_spy_prep,
         ),
         patch(
             "src.images.nb3_upscale_handlers.normalize_to_png"
@@ -1350,6 +1366,8 @@ async def test_clean_upscale_partial_failure_limits_and_controller_routes() -> (
             lambda: _ShortDb(),
         )
     assert active_during_upscale == [0]
+    assert active_during_prep == [0]
+    assert active_during_upload == [0]
     mock_reencode.assert_not_called()
     assert mock_row_repo.update.call_args.args[1]["has_alpha"] is False
 
