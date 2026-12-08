@@ -28,6 +28,10 @@ from fastapi import status as Status
 from src.auth.auth_guard import RoleChecker, get_current_user
 from src.common.base_dto import AspectRatioEnum
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
+from src.images.dto.clean_upscale_dto import (
+    CleanUpscaleDto,
+    CleanUpscaleResponseDto,
+)
 from src.images.dto.create_imagen_dto import CreateImagenDto
 from src.images.dto.upscale_imagen_dto import UpscaleImagenDto
 from src.images.dto.vto_dto import VtoDto
@@ -250,3 +254,32 @@ async def upscale_image(
             status_code=Status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e),
         ) from e
+
+
+async def _run_nb3_endpoint(coro):
+    try:
+        return await coro
+    except HTTPException:
+        raise
+    except ValueError as value_error:
+        raise HTTPException(
+            status_code=Status.HTTP_400_BAD_REQUEST,
+            detail=str(value_error),
+        ) from value_error
+
+
+@router.post("/clean-upscale", response_model=CleanUpscaleResponseDto)
+async def clean_upscale_images(
+    upscale_request: CleanUpscaleDto,
+    request: Request,
+    service: ImagenService = Depends(),
+    current_user: UserModel = Depends(get_current_user),
+) -> CleanUpscaleResponseDto:
+    """Batch upscales 1-14 images via Nano Banana 3 into independent items."""
+    return await _run_nb3_endpoint(
+        service.start_clean_upscale_job(
+            request_dto=upscale_request,
+            user=current_user,
+            executor=request.app.state.executor,
+        )
+    )

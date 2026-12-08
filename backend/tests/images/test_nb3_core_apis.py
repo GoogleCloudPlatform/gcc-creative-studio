@@ -13,16 +13,20 @@
 # limitations under the License.
 """Behavioral, security, auth, and gallery tests for NB3 core generation APIs."""
 
+import asyncio
 import base64
 import io
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from PIL import Image as PILImage
 import pytest
 from sqlalchemy.dialects import postgresql
+
+from src.auth.auth_guard import get_current_user
 
 from src.common.base_dto import (
     NANO_BANANA_3_MODEL_ALIASES,
@@ -48,7 +52,10 @@ from src.galleries.repository.unified_gallery_repository import (
     UnifiedGalleryRepository,
 )
 from src.galleries.revision_lineage import RevisionLineage
+from src.images.dto.clean_upscale_dto import CleanUpscaleDto
 from src.images.dto.create_imagen_dto import CreateImagenDto
+from src.images.dto.upscale_imagen_dto import UpscaleImagenDto
+from src.images.imagen_controller import router as imagen_router
 from src.images.imagen_service import ImagenService
 from src.images.nano_banana_3_adapter import (
     NanoBanana3ApiError,
@@ -61,6 +68,13 @@ from src.images.nb3_generation_handlers import (
     fail_rows,
     format_nb3_vertex_error,
 )
+from src.images.nb3_upscale_handlers import (
+    MAX_UPSCALE_BATCH_BYTES,
+    _execute_clean_upscale_batch,
+    _process_clean_upscale_in_background,
+    _UpscaleInputSpec,
+    upscale_bytes_via_nb3,
+)
 from src.multimodal.gemini_service import GEMINI_I2I_TEXT_PRESERVATION_HEADER
 from src.source_assets.schema.source_asset_model import (
     AssetScopeEnum,
@@ -70,6 +84,11 @@ from src.users.user_model import UserModel, UserRoleEnum
 from src.workspaces.generation_workspace import (
     GenerationContext,
     WorkerReferenceAuthorizer,
+)
+from src.workspaces.schema.workspace_model import (
+    WorkspaceModel,
+    WorkspaceRoleEnum,
+    WorkspaceScopeEnum,
 )
 
 
@@ -94,6 +113,21 @@ def _user(uid: int = 10, role: UserRoleEnum = UserRoleEnum.USER) -> UserModel:
         email=f"u{uid}@example.com",
         name=f"User {uid}",
         roles=[role],
+    )
+
+
+def _ws(
+    ws_id: int,
+    scope: WorkspaceScopeEnum,
+    owner_id: int,
+    role: WorkspaceRoleEnum = WorkspaceRoleEnum.EDITOR,
+) -> WorkspaceModel:
+    return WorkspaceModel(
+        id=ws_id,
+        name=f"WS-{ws_id}",
+        owner_id=owner_id,
+        scope=scope,
+        current_user_role=role,
     )
 
 
@@ -736,6 +770,12 @@ def test_nb3_normalization_and_gallery_model_alias_filter() -> None:
         == "image/jpeg"
     )
 
+    up_dto = UpscaleImagenDto(
+        generation_model="  GEMINI-NANO-BANANA-3 ",
+        user_image="gs://test-bucket/img.png",
+    )
+    assert up_dto.generation_model == GenerationModelEnum.GEMINI_NANO_BANANA_3
+
     search_alias = GallerySearchDto(model="  gemini-nano-banana-3  ")
     assert search_alias.model == GenerationModelEnum.GEMINI_NANO_BANANA_3
 
@@ -822,3 +862,651 @@ async def test_folder_cross_workspace_move_clears_batch_id() -> None:
     media_updates = [s for s in move_sqls if s.startswith("UPDATE media_items")]
     assert len(media_updates) == 1
     assert "batch_id=NULL" in media_updates[0]
+
+
+@pytest.mark.anyio
+async def test_clean_upscale_cross_workspace_id_injection_rejected_403() -> (
+    None
+):
+    caller = _user(1)
+    media_repo = AsyncMock()
+    media_repo.db = AsyncMock()
+    img_svc = ImagenService(
+        iam_signer_credentials=MagicMock(),
+        media_repo=media_repo,
+        gemini_service=AsyncMock(),
+        gcs_service=MagicMock(bucket_name="test-bucket"),
+        source_asset_repo=AsyncMock(),
+    )
+
+    with patch(
+        "src.workspaces.generation_workspace.WorkspaceAuth.authorize",
+        new=AsyncMock(side_effect=HTTPException(403, detail="Denied")),
+    ):
+        db_res = MagicMock()
+        db_res.all.return_value = [(999,)]
+        media_repo.db.execute = AsyncMock(return_value=db_res)
+
+        with pytest.raises(HTTPException) as exc_cu:
+            await img_svc.start_clean_upscale_job(
+                CleanUpscaleDto(
+                    workspace_id=1,
+                    target_resolution="2K",
+                    media_item_ids=[888],
+                ),
+                caller,
+                MagicMock(),
+            )
+        assert exc_cu.value.status_code == 403
+        img_svc.gcs_service.download_bytes_from_gcs.assert_not_called()
+
+
+def test_clean_upscale_controller_bounds_batch() -> None:
+    editor = _user(1)
+    mock_svc = AsyncMock()
+    mock_svc.start_clean_upscale_job = AsyncMock()
+
+    app = FastAPI()
+    app.include_router(imagen_router)
+    app.state.executor = MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: editor
+    app.dependency_overrides[ImagenService] = lambda: mock_svc
+    client = TestClient(app)
+
+    # > 14 images rejected (422), 0 rejected (422).
+    small_b64 = _b64(_png_bytes((64, 64)))
+    resp_15 = client.post(
+        "/api/images/clean-upscale",
+        json={
+            "workspaceId": 1,
+            "targetResolution": "2K",
+            "inlineImagesBase64": [small_b64] * 15,
+        },
+    )
+    assert resp_15.status_code == 422
+
+    resp_0 = client.post(
+        "/api/images/clean-upscale",
+        json={"workspaceId": 1, "targetResolution": "2K"},
+    )
+    assert resp_0.status_code == 422
+
+    # 14 images accepted via controller.
+    mock_svc.start_clean_upscale_job.return_value = {
+        "batchId": "b14",
+        "items": [],
+    }
+    resp_14 = client.post(
+        "/api/images/clean-upscale",
+        json={
+            "workspaceId": 1,
+            "targetResolution": "2K",
+            "inlineImagesBase64": [small_b64] * 14,
+        },
+    )
+    assert resp_14.status_code == 200
+    assert resp_14.json()["batchId"] == "b14"
+
+
+@pytest.mark.anyio
+async def test_clean_upscale_8k_floor_downscale_alpha_and_legacy_mapping() -> (
+    None
+):
+    user = _user(1)
+    personal_ws = _ws(
+        1, WorkspaceScopeEnum.PERSONAL, 1, WorkspaceRoleEnum.OWNER
+    )
+    media_repo = AsyncMock()
+    media_repo.db = AsyncMock()
+    nid = 300
+
+    async def _create(item: MediaItemModel) -> MediaItemModel:
+        nonlocal nid
+        nid += 1
+        item.id = nid
+        return item
+
+    media_repo.create = AsyncMock(side_effect=_create)
+    gcs = MagicMock(bucket_name="test-bucket")
+    gcs.upload_bytes_to_gcs.side_effect = (
+        lambda data, name, mime: f"gs://test-bucket/{name}"
+    )
+    svc = ImagenService(
+        iam_signer_credentials=MagicMock(
+            generate_presigned_url=lambda u: f"https://signed/{u}",
+            generate_presigned_url_async=AsyncMock(
+                side_effect=lambda u: f"https://signed/{u}"
+            ),
+        ),
+        media_repo=media_repo,
+        gemini_service=AsyncMock(),
+        gcs_service=gcs,
+        source_asset_repo=AsyncMock(),
+    )
+
+    # 1920x1080 -> 8K fails 400 (sub-2K), downscale fails 400, 4096x512 -> 8K passes.
+    hd_b64 = _b64(_png_bytes((1920, 1080)))
+    wide_b64 = _b64(_png_bytes((4096, 512), (50, 90, 200, 128), "RGBA"))
+    ultra_b64 = _b64(_png_bytes((4096, 4096)))
+
+    with (
+        patch(
+            "src.workspaces.generation_workspace.WorkspaceAuth.authorize",
+            new=AsyncMock(return_value=personal_ws),
+        ),
+        patch(
+            "src.galleries.revision_lineage.resolve_revision_lineage",
+            new=AsyncMock(return_value=RevisionLineage(None, None, 1, None)),
+        ),
+    ):
+        with pytest.raises(ValueError, match="under 2K"):
+            await svc.start_clean_upscale_job(
+                CleanUpscaleDto(
+                    workspace_id=1,
+                    target_resolution="8K",
+                    inline_images_base64=[hd_b64],
+                ),
+                user,
+                MagicMock(),
+            )
+        with pytest.raises(ValueError, match="already at or above"):
+            await svc.start_clean_upscale_job(
+                CleanUpscaleDto(
+                    workspace_id=1,
+                    target_resolution="4K",
+                    inline_images_base64=[ultra_b64],
+                ),
+                user,
+                MagicMock(),
+            )
+
+        exec_mock = MagicMock()
+        res = await svc.start_clean_upscale_job(
+            CleanUpscaleDto(
+                workspace_id=1,
+                target_resolution="8K",
+                inline_images_base64=[wide_b64],
+            ),
+            user,
+            exec_mock,
+        )
+        assert len(res.items) == 1
+        assert res.items[0].has_alpha is True
+        exec_mock.submit.assert_called_once()
+
+    # Worker preserves RGBA alpha on upscaled PNG output.
+    out_rgba = _png_bytes((8192, 1024), (10, 20, 30, 64), "RGBA")
+    worker_repo = AsyncMock()
+    worker_repo.db = AsyncMock()
+    fake_adapter = AsyncMock()
+    fake_adapter.upscale_images = AsyncMock(
+        return_value=[(out_rgba, "image/png")]
+    )
+    with (
+        patch(
+            "src.images.nb3_upscale_handlers._make_nb3_adapter",
+            return_value=fake_adapter,
+        ),
+        patch(
+            "src.images.nb3_upscale_handlers.GcsService",
+            return_value=gcs,
+        ),
+        patch(
+            "src.images.nb3_upscale_handlers.MediaRepository",
+            return_value=worker_repo,
+        ),
+        patch(
+            "src.images.nb3_generation_handlers.generate_image_thumbnail_from_gcs",
+            return_value="gs://test-bucket/t.webp",
+        ),
+    ):
+        db_ctx = AsyncMock()
+        with patch("src.images.nb3_upscale_handlers.WorkerDatabase") as wdb:
+            wdb.return_value.__aenter__.return_value = MagicMock(
+                return_value=db_ctx
+            )
+            await asyncio.to_thread(
+                _process_clean_upscale_in_background,
+                media_item_ids=[301],
+                specs=[
+                    _UpscaleInputSpec(
+                        _png_bytes((4096, 512)),
+                        "image/png",
+                        4096,
+                        512,
+                        True,
+                    )
+                ],
+                target_resolution="8K",
+                workspace_id=1,
+            )
+    payload = worker_repo.update.call_args.args[1]
+    assert payload["status"] == JobStatusEnum.COMPLETED
+    assert payload["has_alpha"] is True
+
+    # Legacy upscale_image with NB3 model maps factor via map_legacy_upscale_factor_to_tier.
+    with patch(
+        "src.images.nb3_upscale_handlers._make_nb3_adapter",
+        return_value=AsyncMock(
+            upscale_images=AsyncMock(
+                return_value=[(_png_bytes((2048, 2048)), "image/png")]
+            )
+        ),
+    ) as mk_ad:
+        legacy_res = await svc.upscale_image(
+            UpscaleImagenDto(
+                user_image=_b64(_png_bytes((1024, 1024))),
+                upscale_factor="x4",
+                generation_model="gemini-nano-banana-3",
+            )
+        )
+        assert legacy_res is not None
+        assert (
+            mk_ad.return_value.upscale_images.call_args.kwargs[
+                "target_resolution"
+            ]
+            == "4K"
+        )
+
+
+@pytest.mark.anyio
+async def test_clean_upscale_partial_failure_limits_and_controller_routes() -> (
+    None
+):
+    # Per-item partial failure isolation + image/png MIME normalization.
+    adapter = AsyncMock()
+    adapter.upscale_images = AsyncMock(
+        return_value=[
+            (_png_bytes((128, 128)), "image/jpeg"),
+            (_png_bytes((128, 128)), "image/jpeg"),
+        ]
+    )
+    gcs = MagicMock(bucket_name="test-bucket")
+    upload_calls = 0
+
+    def _upload_side(data: bytes, name: str, mime: str) -> str:
+        nonlocal upload_calls
+        upload_calls += 1
+        if upload_calls == 2:
+            raise RuntimeError("GCS transient failure")
+        return f"gs://test-bucket/{name}"
+
+    gcs.upload_bytes_to_gcs.side_effect = _upload_side
+
+    row_repos: dict[int, AsyncMock] = {}
+
+    class _RowSession:
+        def __init__(self, idx: int) -> None:
+            self.idx = idx
+
+        async def __aenter__(self) -> AsyncMock:
+            return AsyncMock(idx=self.idx)
+
+        async def __aexit__(self, *args) -> None:
+            return None
+
+    counter = 0
+
+    def _db_factory():
+        nonlocal counter
+        counter += 1
+        return _RowSession(counter)
+
+    def _make_repo(db):
+        idx = db.idx
+        r = AsyncMock()
+        r.db = db
+        row_repos[idx] = r
+        return r
+
+    specs = [
+        _UpscaleInputSpec(_png_bytes((64, 64)), "image/png", 64, 64, False),
+        _UpscaleInputSpec(_png_bytes((64, 64)), "image/png", 64, 64, False),
+    ]
+
+    with (
+        patch(
+            "src.images.nb3_upscale_handlers._make_nb3_adapter",
+            return_value=adapter,
+        ),
+        patch("src.images.nb3_upscale_handlers.GcsService", return_value=gcs),
+        patch(
+            "src.images.nb3_upscale_handlers.MediaRepository",
+            side_effect=_make_repo,
+        ),
+        patch(
+            "src.images.nb3_generation_handlers.generate_image_thumbnail_from_gcs",
+            return_value="gs://t",
+        ),
+        patch(
+            "src.images.nb3_upscale_handlers.record_lineage_safely",
+            new=AsyncMock(),
+        ),
+    ):
+        await _execute_clean_upscale_batch(
+            [402, 403],
+            specs,
+            "2K",
+            1,
+            _db_factory,
+        )
+
+    assert len(adapter.upscale_images.call_args.args[0]) == 2
+    assert gcs.upload_bytes_to_gcs.call_args_list[0].args[2] == "image/png"
+    row1_upd = row_repos[1].update.call_args.args[1]
+    row2_upd = row_repos[2].update.call_args.args[1]
+    assert row1_upd["status"] == JobStatusEnum.COMPLETED
+    assert row2_upd["status"] == JobStatusEnum.FAILED
+    assert row_repos[1].update.call_count == 1
+
+    # Controller HTTP 400 on ValueError.
+    editor = _user(1)
+    ctrl_repo = AsyncMock()
+    ctrl_repo.db = AsyncMock()
+    ctrl_gcs = MagicMock(bucket_name="b")
+    real_svc = ImagenService(
+        iam_signer_credentials=MagicMock(
+            generate_presigned_url=lambda u: f"https://signed/{u}",
+            generate_presigned_url_async=AsyncMock(
+                side_effect=lambda u: f"https://signed/{u}"
+            ),
+        ),
+        media_repo=ctrl_repo,
+        gemini_service=AsyncMock(),
+        gcs_service=ctrl_gcs,
+        source_asset_repo=AsyncMock(),
+    )
+    app = FastAPI()
+    app.include_router(imagen_router)
+    app.state.executor = MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: editor
+    app.dependency_overrides[ImagenService] = lambda: real_svc
+    client = TestClient(app)
+
+    ws_priv = _ws(30, WorkspaceScopeEnum.PRIVATE, 1, WorkspaceRoleEnum.EDITOR)
+    with (
+        patch(
+            "src.workspaces.generation_workspace.WorkspaceAuth.authorize",
+            new=AsyncMock(return_value=ws_priv),
+        ),
+        patch(
+            "src.images.nb3_upscale_handlers.gw.ensure_can_reference_inputs",
+            new=AsyncMock(),
+        ),
+        patch(
+            "src.images.nb3_upscale_handlers.gw.resolve_generation_context",
+            new=AsyncMock(return_value=GenerationContext(30, 30, None)),
+        ),
+    ):
+        bad_8k = client.post(
+            "/api/images/clean-upscale",
+            json={
+                "workspaceId": 30,
+                "targetResolution": "8K",
+                "inlineImagesBase64": [_b64(_png_bytes((1920, 1080)))],
+            },
+        )
+        assert bad_8k.status_code == 400
+        assert "under 2K" in bad_8k.json()["detail"]
+
+    # start_upload_upscale_job under NB3 skips legacy 40MP limit (allows 4000x4000 x4)
+    # and rejects tiny direct file_bytes uploads before locking lineage.
+    ctrl_repo.create = AsyncMock(
+        side_effect=lambda m: m.model_copy(update={"id": 910})
+    )
+    with (
+        patch(
+            "src.images.imagen_service.ensure_can_reference_inputs",
+            new=AsyncMock(),
+        ),
+        patch(
+            "src.images.imagen_service.resolve_generation_context",
+            new=AsyncMock(return_value=GenerationContext(30, 30, None)),
+        ),
+        patch(
+            "src.images.imagen_service.resolve_revision_lineage",
+            new=AsyncMock(return_value=RevisionLineage(None, None, 1, None)),
+        ) as mock_lin,
+    ):
+        ok_4k_up = await real_svc.start_upload_upscale_job(
+            user=editor,
+            executor=MagicMock(),
+            workspace_id=30,
+            mime_type="image/png",
+            file_bytes=_png_bytes((4000, 4000)),
+            upscale_factor="x4",
+        )
+        assert ok_4k_up.model == GenerationModelEnum.GEMINI_NANO_BANANA_3
+        mock_lin.reset_mock()
+
+        with pytest.raises(HTTPException) as exc_tiny:
+            await real_svc.start_upload_upscale_job(
+                user=editor,
+                executor=MagicMock(),
+                workspace_id=30,
+                mime_type="image/png",
+                file_bytes=_png_bytes((8, 8)),
+                upscale_factor="x2",
+            )
+        assert exc_tiny.value.status_code == 400
+        mock_lin.assert_not_awaited()
+
+    # Clean upscale batch bypasses Pillow re-encode for PNG, sets exact has_alpha=False,
+    # and keeps DB sessions closed during Vertex API call.
+    rgb_out = _png_bytes((256, 256), (1, 2, 3), "RGB")
+    no_reencode_adapter = AsyncMock()
+    active_during_upscale: list[int] = []
+    open_cnt = 0
+
+    class _ShortDb:
+        async def __aenter__(self):
+            nonlocal open_cnt
+            open_cnt += 1
+            return AsyncMock()
+
+        async def __aexit__(self, *args):
+            nonlocal open_cnt
+            open_cnt -= 1
+            return None
+
+    async def _up(*args, **kwargs):
+        active_during_upscale.append(open_cnt)
+        return [(rgb_out, "image/png")]
+
+    no_reencode_adapter.upscale_images = AsyncMock(side_effect=_up)
+    mock_row_repo = AsyncMock(db=AsyncMock())
+    gcs.upload_bytes_to_gcs.side_effect = lambda d, n, m: f"gs://b/{n}"
+    with (
+        patch(
+            "src.images.nb3_upscale_handlers._make_nb3_adapter",
+            return_value=no_reencode_adapter,
+        ),
+        patch("src.images.nb3_upscale_handlers.GcsService", return_value=gcs),
+        patch(
+            "src.images.nb3_upscale_handlers.MediaRepository",
+            return_value=mock_row_repo,
+        ),
+        patch(
+            "src.images.nb3_upscale_handlers.normalize_to_png"
+        ) as mock_reencode,
+        patch(
+            "src.images.nb3_generation_handlers.generate_image_thumbnail_from_gcs",
+            return_value="gs://t",
+        ),
+        patch(
+            "src.images.nb3_upscale_handlers.record_lineage_safely",
+            new=AsyncMock(),
+        ),
+    ):
+        await _execute_clean_upscale_batch(
+            [501],
+            [
+                _UpscaleInputSpec(
+                    _png_bytes((64, 64)), "image/png", 64, 64, True
+                )
+            ],
+            "2K",
+            1,
+            lambda: _ShortDb(),
+        )
+    assert active_during_upscale == [0]
+    mock_reencode.assert_not_called()
+    assert mock_row_repo.update.call_args.args[1]["has_alpha"] is False
+
+    # start_clean_upscale_job rejects non-image MIME BEFORE gcs_get_bytes & enforces MAX_UPSCALE_BATCH_BYTES.
+    vid_item = _media_item(item_id=61, workspace_id=1).model_copy(
+        update={"mime_type": MimeTypeEnum.VIDEO_MP4}
+    )
+    up_svc_repo = AsyncMock(
+        db=AsyncMock(), get_by_id=AsyncMock(return_value=vid_item)
+    )
+    up_gcs = MagicMock(bucket_name="b")
+    up_svc = ImagenService(
+        iam_signer_credentials=MagicMock(),
+        media_repo=up_svc_repo,
+        gemini_service=AsyncMock(),
+        gcs_service=up_gcs,
+        source_asset_repo=AsyncMock(),
+    )
+    with (
+        patch(
+            "src.workspaces.generation_workspace.WorkspaceAuth.authorize",
+            new=AsyncMock(
+                return_value=_ws(
+                    1, WorkspaceScopeEnum.PERSONAL, 1, WorkspaceRoleEnum.OWNER
+                )
+            ),
+        ),
+        patch(
+            "src.images.nb3_upscale_handlers.gw.ensure_can_reference_inputs",
+            new=AsyncMock(),
+        ),
+        patch(
+            "src.images.nb3_upscale_handlers.gw.resolve_generation_context",
+            new=AsyncMock(return_value=GenerationContext(1, 1, None)),
+        ),
+    ):
+        with pytest.raises(HTTPException) as exc_mime:
+            await up_svc.start_clean_upscale_job(
+                CleanUpscaleDto(
+                    workspace_id=1, target_resolution="2K", media_item_ids=[61]
+                ),
+                editor,
+                MagicMock(),
+            )
+        assert exc_mime.value.status_code == 400
+        up_gcs.download_bytes_from_gcs.assert_not_called()
+
+        up_svc_repo.get_by_id = AsyncMock(
+            return_value=_media_item(item_id=62, workspace_id=1)
+        )
+        up_gcs.download_bytes_from_gcs.return_value = b"0" * (
+            MAX_UPSCALE_BATCH_BYTES + 1
+        )
+        with pytest.raises(HTTPException, match="180MB"):
+            await up_svc.start_clean_upscale_job(
+                CleanUpscaleDto(
+                    workspace_id=1, target_resolution="2K", media_item_ids=[62]
+                ),
+                editor,
+                MagicMock(),
+            )
+
+    # upscale_bytes_via_nb3 normalizes JPEG Vertex output back to PNG and returns "image/png".
+    j_buf = io.BytesIO()
+    PILImage.new("RGB", (128, 128), (9, 8, 7)).save(j_buf, format="JPEG")
+    ad_jpg = AsyncMock(
+        upscale_images=AsyncMock(
+            return_value=[(j_buf.getvalue(), "image/jpeg")]
+        )
+    )
+    up_b, up_m, _ = await upscale_bytes_via_nb3(
+        gcs, _png_bytes((64, 64)), "image/png", "x2", adapter=ad_jpg
+    )
+    assert up_m == "image/png"
+    assert PILImage.open(io.BytesIO(up_b)).format == "PNG"
+
+
+@pytest.mark.anyio
+async def test_clean_upscale_vertex_error_formatting_and_502() -> None:
+    oauth_prefix = "ya" + "29."
+    secret_tok = f"{oauth_prefix}nb3-upscale-secret-token-987654"
+    register_redact_token(secret_tok)
+    err_404 = NanoBanana3ApiError(
+        404,
+        "Publisher Model `projects/p/locations/global/publishers/google/models/gemini-nano-banana-3` "
+        f"was not found (Bearer {secret_tok})",
+    )
+
+    # _execute_clean_upscale_batch persists formatted Vertex 404 copy on upscale failure.
+    up_repo = AsyncMock()
+    up_repo.db = AsyncMock()
+    up_repo.update = AsyncMock(return_value=_media_item(item_id=303))
+
+    class _UpDbCtx:
+        async def __aenter__(self):
+            return up_repo.db
+
+        async def __aexit__(self, *args):
+            return False
+
+    failing_up_adapter = MagicMock(
+        model_id="gemini-nano-banana-3", location="global"
+    )
+    failing_up_adapter.upscale_images = AsyncMock(side_effect=err_404)
+    spec = _UpscaleInputSpec(
+        data=_png_bytes((64, 64)),
+        mime_type="image/png",
+        width=64,
+        height=64,
+        has_alpha=False,
+        source_asset_id=None,
+        media_item_id=None,
+        media_index=0,
+    )
+    with (
+        patch("src.images.nb3_upscale_handlers.GcsService"),
+        patch(
+            "src.images.nb3_upscale_handlers._make_nb3_adapter",
+            return_value=failing_up_adapter,
+        ),
+    ):
+        await _execute_clean_upscale_batch(
+            [303], [spec], "2K", 1, _UpDbCtx, check_repo=up_repo
+        )
+    up_fail = up_repo.update.call_args.args[1]
+    assert up_fail["status"] == JobStatusEnum.FAILED
+    assert (
+        "Model 'gemini-nano-banana-3' is not available"
+        in up_fail["error_message"]
+    )
+    assert secret_tok not in up_fail["error_message"]
+
+    # ImagenService.upscale_image_for_user converts NB3 Vertex 404 into HTTP 502 with friendly detail.
+    user = _user(1)
+    img_svc = ImagenService(
+        iam_signer_credentials=MagicMock(),
+        media_repo=AsyncMock(),
+        gemini_service=AsyncMock(),
+        gcs_service=MagicMock(bucket_name="test-bucket"),
+        source_asset_repo=AsyncMock(),
+    )
+    with patch(
+        "src.images.imagen_service.upscale_bytes_via_nb3",
+        new=AsyncMock(side_effect=err_404),
+    ):
+        with pytest.raises(HTTPException) as exc_502:
+            await img_svc.upscale_image_for_user(
+                UpscaleImagenDto(
+                    user_image=_b64(_png_bytes((64, 64))),
+                    upscale_factor="x2",
+                    mime_type=MimeTypeEnum.IMAGE_PNG,
+                    generation_model=GenerationModelEnum.GEMINI_NANO_BANANA_3,
+                ),
+                user,
+            )
+    assert exc_502.value.status_code == 502
+    assert (
+        "Model 'gemini-nano-banana-3' is not available" in exc_502.value.detail
+    )
+    assert secret_tok not in exc_502.value.detail
