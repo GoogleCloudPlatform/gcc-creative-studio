@@ -234,31 +234,10 @@
                 [ngClass]="{'menu-item-selected': selectedVoice() === voice.id}"
                 (click)="selectVoice(voice.id)"
               >
-                <span>
-                  {{ voice.type === 'custom' ? '🎤 ' : '' }}{{ voice.name }}
-                </span>
+                <span>{{ voice.name }}</span>
               </button>
             }
           </mat-menu>
-        </div>
-
-        <div
-          matTooltip="Clone Custom Voice"
-          class="cursor-pointer w-32 inline-flex flex-col justify-start items-center"
-        >
-          <button
-            mat-fab
-            aria-label="Clone Custom Voice"
-            (click)="openAddVoiceDialog()"
-            class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300 text-2xl"
-          >
-            <mat-icon>mic</mat-icon>
-          </button>
-          <div
-            class="text-center justify-center text-neutral-200 text-base mt-2"
-          >
-            Add Voice
-          </div>
         </div>
       }
     </div>

@@ -59,7 +59,7 @@ def fixture_service():
             "src.workflows_executor.workflows_executor_service.RestClient",
         ) as mock_rest_client_class,
         patch(
-            "src.workflows_executor.workflows_executor_service.GenAIModelSetup.init",
+            "src.workflows_executor.workflows_executor_service.GenAIModelSetup.get_global_client",
         ) as mock_genai_init,
     ):
         mock_rest_client = AsyncMock()
@@ -1282,7 +1282,7 @@ def test_rest_client_timeout_stays_below_the_step_timeout():
         ) as rest_client_class,
         patch(
             "src.workflows_executor.workflows_executor_service"
-            ".GenAIModelSetup.init"
+            ".GenAIModelSetup.get_global_client"
         ),
     ):
         WorkflowsExecutorService()

@@ -274,9 +274,44 @@ describe('AudioComponent', () => {
     expect(
       fixture.debugElement.queryAll(By.css('.control-options button[mat-fab]'))
         .length,
-    ).toBe(3);
+    ).toBe(2);
+    expect(
+      fixture.debugElement.query(
+        By.css('button[aria-label="Clone Custom Voice"]'),
+      ),
+    ).toBeNull();
     expect(component.selectedLanguageName()).toBe('French (France)');
     expect(component.selectedVoiceLabel()).toBe('Aoede');
+  });
+
+  it('should sanitize legacy custom voice IDs back to Puck', () => {
+    component.onVoiceSelectionChange('custom-1796336500000');
+    expect(component.selectedVoice()).toBe(VoiceEnum.PUCK);
+  });
+
+  it('should reset legacy custom voice IDs on restoreState and persist Puck', () => {
+    const audioState = TestBed.inject(AudioStateService);
+    spyOn(audioState, 'getState').and.returnValue({
+      model: 'gemini-tts',
+      lyriaModel: DEFAULT_LYRIA_MODEL,
+      ttsModel: 'gemini-2.5-flash-tts',
+      prompt: 'Hello',
+      negativePrompt: '',
+      enhancePrompt: false,
+      seed: undefined,
+      sampleCount: 1,
+      selectedLanguage: LanguageEnum.EN_US,
+      selectedVoice: 'custom-1796336500000' as unknown as VoiceEnum,
+    });
+    const updateSpy = audioState.updateState as jasmine.Spy;
+    updateSpy.calls.reset();
+
+    (component as unknown as {restoreState: () => void}).restoreState();
+
+    expect(component.selectedVoice()).toBe(VoiceEnum.PUCK);
+    expect(updateSpy).toHaveBeenCalledWith(
+      jasmine.objectContaining({selectedVoice: VoiceEnum.PUCK}),
+    );
   });
 
   it('should expose Seed inside FlowPromptBox settings only when Lyria 2 is selected', () => {
