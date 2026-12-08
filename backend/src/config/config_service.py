@@ -67,6 +67,8 @@ class ConfigService(BaseSettings):
     GEMINI_MODEL_ID: str = "gemini-4-argon"
     GEMINI_AUDIO_ANALYSIS_MODEL_ID: str = "gemini-4-argon"
     GEMINI_AUDIO_REWRITER_MODEL_ID: str = "gemini-3.1-pro-preview"
+    NANO_BANANA_3_MODEL_ID: str = "gemini-nano-banana-3"
+    NANO_BANANA_3_LOCATION: str = "global"
 
     # --- Database Configuration ---
     INSTANCE_CONNECTION_NAME: str = ""

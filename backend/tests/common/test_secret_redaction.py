@@ -13,6 +13,7 @@
 # limitations under the License.
 """Tests for token redaction in logs and error details."""
 
+import json
 import logging
 import sys
 
@@ -21,10 +22,14 @@ import pytest
 from src.common.secret_redaction import (
     MAX_ERROR_DETAIL_BYTES,
     REDACTED,
+    _ACTIVE_REDACT_TOKENS,
+    _ACTIVE_TOKENS_LOCK,
+    _MAX_ACTIVE_REDACT_TOKENS,
     SecretRedactionFilter,
     install_global_secret_redaction,
     install_secret_redaction,
     redact_secrets,
+    register_redact_token,
     sanitize_error_detail,
 )
 from src.config.logger_config import setup_logging
@@ -391,3 +396,73 @@ def test_setup_logging_installs_global_redaction(isolated_logging, monkeypatch):
         and _redaction_filters(handler)
     ]
     assert stream_handlers
+
+
+@pytest.fixture
+def clean_active_redact_tokens():
+    with _ACTIVE_TOKENS_LOCK:
+        saved = list(_ACTIVE_REDACT_TOKENS.keys())
+        _ACTIVE_REDACT_TOKENS.clear()
+    try:
+        yield
+    finally:
+        with _ACTIVE_TOKENS_LOCK:
+            _ACTIVE_REDACT_TOKENS.clear()
+            for tok in saved:
+                _ACTIVE_REDACT_TOKENS[tok] = None
+
+
+def test_register_redact_token_strips_rejects_short_and_evicts_lru(
+    clean_active_redact_tokens,
+):
+    del clean_active_redact_tokens
+    register_redact_token(None)
+    register_redact_token("        ")
+    register_redact_token("   short ")
+    assert redact_secrets("short        keep") == "short        keep"
+
+    tok = "dyn-oauth-secret-123456"
+    register_redact_token(f"  {tok}  ")
+    payload = json.dumps({"token": tok, "nested": [f"({tok})"]})
+    redacted_json = redact_secrets(payload)
+    assert redacted_json == json.dumps(
+        {"token": REDACTED, "nested": [f"({REDACTED})"]}
+    )
+    assert json.loads(redacted_json) == {
+        "token": REDACTED,
+        "nested": [f"({REDACTED})"],
+    }
+    assert redact_secrets(f'["{tok}"] ({tok})') == (
+        f'["{REDACTED}"] ({REDACTED})'
+    )
+
+    # Fill to LRU capacity + 1; refresh tok first so it survives eviction.
+    first_extra = "extra-token-000000"
+    register_redact_token(first_extra)
+    register_redact_token(tok)
+    for idx in range(1, _MAX_ACTIVE_REDACT_TOKENS):
+        register_redact_token(f"extra-token-{idx:06d}")
+    assert redact_secrets(first_extra) == first_extra
+    assert redact_secrets(tok) == REDACTED
+
+
+def test_filter_handles_base_exception_and_empty_exc_info_tuple(
+    clean_active_redact_tokens,
+):
+    del clean_active_redact_tokens
+    tok = "dyn-exc-secret-987654"
+    register_redact_token(tok)
+
+    rec_exc = _record("failed")
+    rec_exc.exc_info = RuntimeError(f"boom {tok}")  # type: ignore[assignment]
+    assert SecretRedactionFilter().filter(rec_exc) is True
+    assert rec_exc.exc_text is not None
+    assert tok not in rec_exc.exc_text
+    assert REDACTED in rec_exc.exc_text
+    assert rec_exc.exc_info is None
+
+    rec_empty = _record("benign")
+    rec_empty.exc_info = (None, None, None)
+    assert SecretRedactionFilter().filter(rec_empty) is True
+    assert rec_empty.exc_info is None
+    assert rec_empty.exc_text is None
