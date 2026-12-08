@@ -14,7 +14,10 @@
  * limitations under the License.
  */
 
-import {MODEL_CONFIGS} from '../../../../common/config/model-config';
+import {
+  DEFAULT_IMAGE_MODEL_ID,
+  MODEL_CONFIGS,
+} from '../../../../common/config/model-config';
 import {NodeTypes} from '../../../workflow.models';
 import {StepConfig} from '../generic-step/step.model';
 import {LOOP_ENDING_OUTPUT} from './loop-step.config';
@@ -51,11 +54,32 @@ const model_options = MODEL_CONFIGS.filter(model => model.type === 'IMAGE').map(
   }),
 );
 
-const UPSCALE_FACTORS = [
-  {value: 'x2', label: '2x (Double Resolution)'},
-  {value: 'x3', label: '3x (Triple Resolution)'},
-  {value: 'x4', label: '4x (Quadruple Resolution)'},
-];
+const kv = (spec: string): Array<{value: string | null; label: string}> =>
+  spec.split(',').map(p => {
+    const [v, l] = p.split(':');
+    return {value: v === 'NULL' ? null : v, label: l || v};
+  });
+const selOpt = (
+  name: string,
+  label: string,
+  spec: string,
+  defaultValue: string | null,
+  hidden = true,
+) => ({
+  name,
+  label,
+  type: 'select' as const,
+  options: kv(spec),
+  defaultValue,
+  hidden,
+});
+const chkOpt = (name: string, label: string, hidden = true) => ({
+  name,
+  label,
+  type: 'checkbox' as const,
+  defaultValue: false,
+  hidden,
+});
 
 export const IMAGE_STEP_CONFIG: StepConfig = {
   type: NodeTypes.IMAGE,
@@ -136,7 +160,7 @@ export const IMAGE_STEP_CONFIG: StepConfig = {
       label: 'Model',
       type: 'select',
       options: model_options,
-      defaultValue: 'gemini-3.1-flash-image',
+      defaultValue: DEFAULT_IMAGE_MODEL_ID,
     },
     {
       name: 'aspect_ratio',
@@ -145,31 +169,46 @@ export const IMAGE_STEP_CONFIG: StepConfig = {
       options: [],
       defaultValue: '1:1',
     },
-    {
-      name: 'resolution',
-      label: 'Resolution',
-      type: 'select',
-      options: [
-        {value: '1K', label: '1K'},
-        {value: '2K', label: '2K'},
-        {value: '4K', label: '4K'},
-      ],
-      defaultValue: '1K',
-    },
-    {
-      name: 'brand_guidelines',
-      label: 'Use Brand Guidelines',
-      type: 'checkbox',
-      defaultValue: false,
-    },
-    {
-      name: 'upscale_factor',
-      label: 'Upscale Factor',
-      type: 'select',
-      options: UPSCALE_FACTORS,
-      defaultValue: 'x2',
-      hidden: true,
-    },
+    selOpt('resolution', 'Resolution', '1K,2K,4K,8K', '1K', false),
+    selOpt(
+      'background',
+      'Background',
+      'NULL:Default,AUTO:Auto,OPAQUE:Opaque,TRANSPARENT:Transparent (PNG)',
+      null,
+    ),
+    selOpt(
+      'output_format',
+      'Output Format',
+      'NULL:Default,AUTO:Auto,PNG,JPEG',
+      null,
+    ),
+    selOpt(
+      'thinking_level',
+      'Thinking Level',
+      'NULL:Default,MINIMAL:Minimal,LOW:Low,MEDIUM:Medium,HIGH:High',
+      null,
+    ),
+    ...(
+      [
+        ['ultra_high_reference_detail', 'Ultra-High Reference Detail'],
+        ['google_search', 'Google Search Grounding'],
+        ['image_search', 'Image Search Grounding'],
+        ['url_context', 'URL Context Grounding'],
+      ] as const
+    ).map(([n, l]) => chkOpt(n, l)),
+    chkOpt('brand_guidelines', 'Use Brand Guidelines', false),
+    selOpt(
+      'upscale_resolution',
+      'Target Resolution (Clean Upscale)',
+      'NULL:Keep Legacy Relative Factor,2K:2K (Native Clean Upscale),4K:4K (Native Clean Upscale),8K:8K (Native Clean Upscale)',
+      null,
+    ),
+    selOpt(
+      'upscale_factor',
+      'Upscale Factor',
+      'x2:2x (Double Resolution),x3:3x (Triple Resolution),x4:4x (Quadruple Resolution)',
+      'x2',
+    ),
     {
       name: 'enhance_input_image',
       label: 'Enhance Input Image',
