@@ -80,6 +80,7 @@ from src.videos.dto.create_veo_dto import (
 from src.workspaces.generation_workspace import (
     WorkerReferenceAuthorizer,
     ensure_can_reference_inputs,
+    ensure_can_use_brand_guideline,
     get_active_media_item as _get_active_media_item,
     is_asset_deleted as _is_asset_deleted,
     resolve_generation_context,
@@ -1879,6 +1880,12 @@ class VeoService:
             user,
             requested_folder_id=request_dto.folder_id,
             context_workspace_id=request_dto.context_workspace_id,
+        )
+        await ensure_can_use_brand_guideline(
+            self.media_repo.db,
+            user,
+            request_dto.brand_guideline_id,
+            ctx.brand_workspace_id,
         )
         lineage = await resolve_revision_lineage(
             self.media_repo.db,

@@ -955,6 +955,7 @@ async def test_execute_image_generate_mode_auto_aspect_ratio_fallback(service):
     request.config.model = "gemini-3.1-flash-image"
     request.config.aspect_ratio = "auto"
     request.config.brand_guidelines = False
+    request.config.brand_guideline_id = None
     request.config.resolution = "2K"
     request.inputs.output_folder = None
 
@@ -971,6 +972,7 @@ async def test_execute_image_generate_mode_auto_aspect_ratio_fallback(service):
             model="gemini-3.1-flash-image",
             aspect_ratio="1:1",
             brand_guidelines=False,
+            brand_guideline_id=None,
             resolution="2K",
             authorization=None,
             guard=None,
@@ -988,6 +990,7 @@ async def test_execute_image_edit_mode_auto_aspect_ratio_preserved(service):
     request.config.model = "gemini-3.1-flash-image"
     request.config.aspect_ratio = "auto"
     request.config.brand_guidelines = False
+    request.config.brand_guideline_id = None
     request.config.resolution = "4K"
     request.inputs.output_folder = None
 
@@ -1005,6 +1008,7 @@ async def test_execute_image_edit_mode_auto_aspect_ratio_preserved(service):
             model="gemini-3.1-flash-image",
             aspect_ratio="auto",
             brand_guidelines=False,
+            brand_guideline_id=None,
             resolution="4K",
             authorization=None,
             guard=None,
@@ -2132,3 +2136,110 @@ async def test_resolve_media_to_parts_fails_on_out_of_range_index(service):
 
     assert exc.value.status_code == 400
     assert exc.value.error_category is ErrorCategory.INVALID_INPUT
+
+
+# --- Workflow step brand_guideline_id forwarding ------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("brand_guidelines", "brand_guideline_id", "expected_in_body"),
+    [
+        (True, 42, 42),
+        (True, None, None),
+        (False, None, None),
+    ],
+)
+async def test_generate_image_forwards_brand_guideline_id(
+    service, brand_guidelines, brand_guideline_id, expected_in_body
+):
+    service.mock_rest_client.post.return_value = Response(200, json={"id": 11})
+    service.mock_rest_client.get.return_value = Response(
+        200, json={"status": "completed"}
+    )
+
+    request = ImageStepRequest(
+        workspace_id=1,
+        inputs=ImageInputs(prompt="A clean product shot"),
+        config=ImageSettings(
+            mode="generate_image",
+            brand_guidelines=brand_guidelines,
+            brand_guideline_id=brand_guideline_id,
+        ),
+    )
+
+    with patch("asyncio.sleep", AsyncMock()):
+        result = await service.execute_image(request, USER_AUTH)
+
+    assert result == {"generated_image": 11}
+    body = service.mock_rest_client.post.call_args.kwargs["json"]
+    assert body["use_brand_guidelines"] is brand_guidelines
+    if expected_in_body is None:
+        assert "brand_guideline_id" not in body
+    else:
+        assert body["brand_guideline_id"] == expected_in_body
+
+
+@pytest.mark.anyio
+async def test_edit_image_forwards_brand_guideline_id(service):
+    service.mock_rest_client.post.return_value = Response(200, json={"id": 12})
+    service.mock_rest_client.get.return_value = Response(
+        200, json={"status": "completed"}
+    )
+
+    request = ImageStepRequest(
+        workspace_id=1,
+        inputs=ImageInputs(prompt="Restyle background", input_images=55),
+        config=ImageSettings(
+            mode="edit_image",
+            brand_guidelines=True,
+            brand_guideline_id=88,
+        ),
+    )
+
+    with patch("asyncio.sleep", AsyncMock()):
+        result = await service.execute_image(request, USER_AUTH)
+
+    assert result == {"generated_image": 12}
+    body = service.mock_rest_client.post.call_args.kwargs["json"]
+    assert body["use_brand_guidelines"] is True
+    assert body["brand_guideline_id"] == 88
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("brand_guidelines", "brand_guideline_id", "expected_in_body"),
+    [
+        (True, 31, 31),
+        (True, None, None),
+        (False, None, None),
+    ],
+)
+async def test_generate_video_forwards_brand_guideline_id(
+    service, brand_guidelines, brand_guideline_id, expected_in_body
+):
+    service.mock_rest_client.post.return_value = Response(200, json={"id": 13})
+    service.mock_rest_client.get.return_value = Response(
+        200, json={"status": "completed"}
+    )
+
+    request = GenerateVideoRequest(
+        workspace_id=1,
+        inputs=GenerateVideoInputs(prompt="Brand reveal video"),
+        config=GenerateVideoSettings(
+            model="veo-3.1-generate-001",
+            brand_guidelines=brand_guidelines,
+            brand_guideline_id=brand_guideline_id,
+        ),
+    )
+
+    with patch("asyncio.sleep", AsyncMock()):
+        result = await service.generate_video(request, USER_AUTH)
+
+    assert result == {"generated_video": 13}
+    body = service.mock_rest_client.post.call_args.kwargs["json"]
+    assert body["use_brand_guidelines"] is brand_guidelines
+    if expected_in_body is None:
+        assert "brand_guideline_id" not in body
+    else:
+        assert body["brand_guideline_id"] == expected_in_body

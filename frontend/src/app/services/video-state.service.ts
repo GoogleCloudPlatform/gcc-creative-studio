@@ -36,6 +36,7 @@ interface VideoState {
   generateAudio: boolean;
   negativePrompt: string;
   useBrandGuidelines: boolean;
+  brandGuidelineId: number | null;
   enhancePrompt: boolean;
   mode: string;
   referenceImages: ReferenceImage[];
@@ -69,6 +70,7 @@ export class VideoStateService {
       generateAudio: true,
       negativePrompt: '',
       useBrandGuidelines: false,
+      brandGuidelineId: null,
       enhancePrompt: false,
       mode: 'Text to Video',
       referenceImages: [],

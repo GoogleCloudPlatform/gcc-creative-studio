@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import {NO_ERRORS_SCHEMA, SimpleChange} from '@angular/core';
+import {NO_ERRORS_SCHEMA, SimpleChange, signal} from '@angular/core';
 import {
   ComponentFixture,
   TestBed,
@@ -63,6 +63,13 @@ import {WorkflowStatusPipe} from '../../../workflow-status.pipe';
 import {GenericStepComponent} from './generic-step.component';
 import {of} from 'rxjs';
 import {FolderService} from '../../../../common/services/folder.service';
+import {BrandGuidelineModel} from '../../../../common/models/brand-guideline.model';
+import {JobStatus} from '../../../../common/models/media-item.model';
+import {
+  Workspace,
+  WorkspaceScope,
+} from '../../../../common/models/workspace.model';
+import {BrandGuidelineService} from '../../../../common/services/brand-guideline/brand-guideline.service';
 import {WorkspaceStateService} from '../../../../services/workspace/workspace-state.service';
 import {WorkflowFolderTreeStore} from '../../workflow-folder-tree.store';
 import {folderInputValidator} from '../step-configs/folder-setting.util';
@@ -84,9 +91,34 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
   let fixture: ComponentFixture<GenericStepComponent>;
   let fb: FormBuilder;
   let dialogSpy: jasmine.SpyObj<MatDialog>;
+  let activeWorkspaceSignal: ReturnType<typeof signal<Workspace | null>>;
+  let brandCatalogueSignal: ReturnType<
+    typeof signal<Record<number, BrandGuidelineModel[]>>
+  >;
+  let brandGuidelineServiceStub: {
+    catalogueByWorkspace: ReturnType<
+      typeof signal<Record<number, BrandGuidelineModel[]>>
+    >;
+    listBrandGuidelinesForWorkspace: jasmine.Spy;
+  };
 
   beforeEach(async () => {
     dialogSpy = jasmine.createSpyObj<MatDialog>('MatDialog', ['open']);
+    activeWorkspaceSignal = signal<Workspace | null>({
+      id: 1,
+      name: 'Shared Workspace',
+      ownerId: '1',
+      scope: WorkspaceScope.PRIVATE,
+      members: [],
+      memberIds: [],
+    });
+    brandCatalogueSignal = signal<Record<number, BrandGuidelineModel[]>>({});
+    brandGuidelineServiceStub = {
+      catalogueByWorkspace: brandCatalogueSignal,
+      listBrandGuidelinesForWorkspace: jasmine
+        .createSpy('listBrandGuidelinesForWorkspace')
+        .and.returnValue(of({data: [], count: 0})),
+    };
     await TestBed.configureTestingModule({
       declarations: [GenericStepComponent, StudioSliderComponent],
       imports: [
@@ -120,11 +152,18 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
           }),
         },
         {
+          provide: BrandGuidelineService,
+          useValue: brandGuidelineServiceStub,
+        },
+        {
           provide: WorkspaceStateService,
           useValue: jasmine.createSpyObj<WorkspaceStateService>(
             'WorkspaceStateService',
             {getActiveWorkspaceId: 1},
-            {activeWorkspaceId$: of(1)},
+            {
+              activeWorkspaceId$: of(1),
+              activeWorkspace: activeWorkspaceSignal,
+            },
           ),
         },
       ],
@@ -3031,6 +3070,160 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       fixture.detectChanges();
 
       expect(getComputedStyle(queryHeader()).cursor).not.toBe('move');
+    });
+  });
+
+  describe('Brand Guideline Pinning', () => {
+    const completedDefaultKit: BrandGuidelineModel = {
+      id: 10,
+      name: 'Acme Core',
+      workspaceId: 1,
+      status: JobStatus.COMPLETED,
+      sourcePdfGcsUris: [],
+      colorPalette: ['#112233', '#445566'],
+      isDefault: true,
+    };
+    const completedSecondaryKit: BrandGuidelineModel = {
+      id: 11,
+      name: 'Acme Summer',
+      workspaceId: 1,
+      status: JobStatus.COMPLETED,
+      sourcePdfGcsUris: [],
+      colorPalette: ['#ffaa00'],
+      isDefault: false,
+    };
+    const processingKit: BrandGuidelineModel = {
+      id: 12,
+      name: 'In Progress Kit',
+      workspaceId: 1,
+      status: JobStatus.PROCESSING,
+      sourcePdfGcsUris: [],
+      colorPalette: [],
+      isDefault: false,
+    };
+
+    it('loads completed workspace kits and switches between off, default, and pinned kit', () => {
+      brandCatalogueSignal.set({
+        1: [completedDefaultKit, completedSecondaryKit, processingKit],
+      });
+      fixture.detectChanges();
+
+      expect(
+        brandGuidelineServiceStub.listBrandGuidelinesForWorkspace,
+      ).toHaveBeenCalledWith(1, {limit: 100});
+      expect(component.activeWorkspaceBrandGuidelines().map(g => g.id)).toEqual(
+        [10, 11],
+      );
+      expect(component.workspaceDefaultBrandLabel()).toBe(
+        'Workspace Default (Acme Core)',
+      );
+      expect(component.selectedBrandGuidelineOption()).toBe('off');
+
+      component.onBrandGuidelineSelectionChange('default');
+      expect(component.stepForm.get('settings.brand_guidelines')?.value).toBe(
+        true,
+      );
+      expect(component.stepForm.get('settings.brand_guideline_id')?.value).toBe(
+        null,
+      );
+      expect(component.selectedBrandGuidelineOption()).toBe('default');
+      expect(component.selectedBrandGuidelineTriggerLabel()).toBe(
+        'Workspace Default (Acme Core)',
+      );
+
+      component.onBrandGuidelineSelectionChange('kit:11');
+      expect(component.stepForm.get('settings.brand_guidelines')?.value).toBe(
+        true,
+      );
+      expect(component.stepForm.get('settings.brand_guideline_id')?.value).toBe(
+        11,
+      );
+      expect(component.selectedBrandGuidelineOption()).toBe('kit:11');
+      expect(component.selectedBrandGuidelineTriggerLabel()).toBe(
+        'Acme Summer',
+      );
+
+      component.onBrandGuidelineSelectionChange('off');
+      expect(component.stepForm.get('settings.brand_guidelines')?.value).toBe(
+        false,
+      );
+      expect(component.stepForm.get('settings.brand_guideline_id')?.value).toBe(
+        null,
+      );
+      expect(component.selectedBrandGuidelineOption()).toBe('off');
+    });
+
+    it('shows a warning fallback option when a pinned kit is not in the active shared workspace', () => {
+      brandCatalogueSignal.set({1: [completedDefaultKit]});
+      component.stepForm.get('settings')?.patchValue({brand_guidelines: true});
+      component.onBrandGuidelineSelectionChange('kit:99');
+      fixture.detectChanges();
+
+      const missing = component.missingPinnedBrandOption();
+      expect(missing).toEqual({
+        value: 'kit:99',
+        label: 'Pinned Kit #99 (not in current workspace)',
+        isMissing: true,
+      });
+      expect(component.brandGuidelineHint()?.isWarning).toBeTrue();
+    });
+
+    it('shows a hint when Personal workspace is active and warns on pinned kits', () => {
+      activeWorkspaceSignal.set({
+        id: 2,
+        name: 'My Workspace',
+        ownerId: '1',
+        scope: WorkspaceScope.PERSONAL,
+        members: [],
+        memberIds: [],
+      });
+      fixture.detectChanges();
+
+      expect(component.isPersonalWorkspace()).toBeTrue();
+      expect(component.activeWorkspaceBrandGuidelines()).toEqual([]);
+      expect(component.brandGuidelineHint()).toEqual({
+        isWarning: false,
+        text: 'Switch to a shared workspace to pin a specific brand kit.',
+      });
+
+      component.onBrandGuidelineSelectionChange('kit:10');
+      fixture.detectChanges();
+
+      expect(component.missingPinnedBrandOption()?.isMissing).toBeTrue();
+      expect(component.brandGuidelineHint()).toEqual({
+        isWarning: true,
+        text: 'Pinned kit requires a shared workspace to run.',
+      });
+    });
+
+    it('works on Generate Video steps with a pre-pinned brand_guideline_id', () => {
+      brandCatalogueSignal.set({1: [completedDefaultKit]});
+      component.config = GENERATE_VIDEO_STEP_CONFIG;
+      component.stepForm = fb.group({
+        stepId: ['video_step_1'],
+        type: [NodeTypes.GENERATE_VIDEO],
+        status: ['idle'],
+        collapsed: [false],
+        inputs: fb.group({prompt: ['A promo clip']}),
+        settings: fb.group({
+          model: ['veo-3.1-generate-001'],
+          input_mode: ['Text to Video'],
+          aspect_ratio: ['16:9'],
+          duration_seconds: [8],
+          brand_guidelines: [true],
+          brand_guideline_id: [10],
+        }),
+        outputs: fb.group({generated_video: [{type: 'video'}]}),
+      });
+      component.ngOnChanges({
+        stepForm: new SimpleChange(null, component.stepForm, false),
+        config: new SimpleChange(null, component.config, false),
+      });
+      fixture.detectChanges();
+
+      expect(component.selectedBrandGuidelineOption()).toBe('kit:10');
+      expect(component.selectedBrandGuidelineTriggerLabel()).toBe('Acme Core');
+      expect(component.missingPinnedBrandOption()).toBeNull();
     });
   });
 });

@@ -34,7 +34,10 @@ from src.folders.repository.folder_repository import FolderRepository
 from src.images.imagen_service import ImagenService
 from src.source_assets.source_asset_service import SourceAssetService
 from src.users.user_model import UserModel
-from src.workspaces.generation_workspace import resolve_generation_context
+from src.workspaces.generation_workspace import (
+    ensure_can_use_brand_guideline,
+    resolve_generation_context,
+)
 from src.workflows.dto.batch_execution_dto import (
     BatchExecutionRequestDto,
     BatchExecutionResponseDto,
@@ -59,6 +62,7 @@ from src.workflows.repository.workflow_template_repository import (
 )
 from src.workflows.schema.folder_parameters import folder_arg_names
 from src.workflows.schema.workflow_model import (
+    NodeTypes,
     WorkflowBase,
     WorkflowCreateDto,
     WorkflowModel,
@@ -495,6 +499,10 @@ class WorkflowService:
                 cleaned_args["workspace_id"] = workspace_id
             except (TypeError, ValueError):
                 workspace_id = None
+
+        await self._validate_pinned_brand_guidelines(
+            workflow_model.steps, workspace_id, user
+        )
 
         snapshot_data = workflow_model.model_dump(
             mode="json",
@@ -1000,6 +1008,70 @@ class WorkflowService:
                     exc_info=True,
                 )
 
+    @staticmethod
+    def _collect_pinned_brand_guideline_ids(steps: list[Any]) -> list[int]:
+        """Returns deduplicated pinned brand_guideline_id values across active workflow steps."""
+        pinned: list[int] = []
+        for step in steps:
+            settings = getattr(step, "settings", None)
+            if settings is None:
+                continue
+            step_type = getattr(step, "type", None)
+            if step_type == NodeTypes.IMAGE:
+                mode = getattr(settings, "mode", "generate_image")
+                if mode not in ("generate_image", "edit_image"):
+                    continue
+            elif step_type != NodeTypes.GENERATE_VIDEO:
+                continue
+            if getattr(settings, "brand_guidelines", False):
+                gid = getattr(settings, "brand_guideline_id", None)
+                if gid is not None and gid not in pinned:
+                    pinned.append(gid)
+        return pinned
+
+    async def _validate_pinned_brand_guidelines(
+        self,
+        steps: list[Any],
+        workspace_id: int | None,
+        user: UserModel,
+    ) -> None:
+        """Fail-fast check that pinned brand guidelines belong to the run's shared workspace."""
+        pinned_ids = self._collect_pinned_brand_guideline_ids(steps)
+        if not pinned_ids:
+            return
+        if workspace_id is None:
+            raise HTTPException(
+                status_code=400,
+                detail="A shared workspace is required to run a workflow with pinned brand guidelines.",
+            )
+        for gid in pinned_ids:
+            await ensure_can_use_brand_guideline(
+                self.workflow_repository.db,
+                user,
+                gid,
+                workspace_id,
+            )
+
+    @staticmethod
+    def _strip_pinned_brand_guidelines(steps: list[Any]) -> list[Any]:
+        """Strips workspace-specific brand_guideline_id pins when saving portable templates."""
+        cleaned: list[Any] = []
+        for step in steps:
+            settings = getattr(step, "settings", None)
+            if (
+                settings is not None
+                and getattr(settings, "brand_guideline_id", None) is not None
+            ):
+                new_settings = settings.model_copy(
+                    update={"brand_guideline_id": None}
+                )
+                cleaned.append(
+                    step.model_copy(update={"settings": new_settings})
+                )
+            else:
+                cleaned.append(step)
+        return cleaned
+
     async def create_template(
         self,
         template_dto: WorkflowTemplateCreateDto,
@@ -1014,18 +1086,21 @@ class WorkflowService:
                 f"A template named '{template_dto.name}' already exists. Please choose a unique name."
             )
 
+        portable_steps = self._strip_pinned_brand_guidelines(template_dto.steps)
+        portable_dto = template_dto.model_copy(update={"steps": portable_steps})
+
         template_id = f"tmpl-{uuid.uuid4()}"
         template_model = WorkflowTemplateModel(
             id=template_id,
             user_id=user.id,
             name=template_dto.name.strip(),
             description=template_dto.description,
-            steps=template_dto.steps,
+            steps=portable_steps,
         )
 
         # Validate workflow steps structure by generating GCP workflow YAML representation.
         # This guarantees that the template is a correct working version before saving.
-        self.validate_workflow(template_dto, user)
+        self.validate_workflow(portable_dto, user)
 
         return await self.workflow_template_repository.create(template_model)
 

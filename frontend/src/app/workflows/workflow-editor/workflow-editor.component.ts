@@ -2636,6 +2636,25 @@ export class WorkflowEditorComponent
 
         newStep.inputs = newInputs;
       }
+      if (newStep.settings) {
+        const newSettings = {...newStep.settings};
+        if (newStep.type === NodeTypes.IMAGE) {
+          const mode = newSettings['mode'] || 'generate_image';
+          const supportsBrand =
+            mode === 'generate_image' || mode === 'edit_image';
+          if (!supportsBrand) {
+            newSettings['brand_guidelines'] = false;
+            newSettings['brand_guideline_id'] = null;
+          } else if (!newSettings['brand_guidelines']) {
+            newSettings['brand_guideline_id'] = null;
+          }
+        } else if (newStep.type === NodeTypes.GENERATE_VIDEO) {
+          if (!newSettings['brand_guidelines']) {
+            newSettings['brand_guideline_id'] = null;
+          }
+        }
+        newStep.settings = newSettings;
+      }
       return newStep;
     });
 

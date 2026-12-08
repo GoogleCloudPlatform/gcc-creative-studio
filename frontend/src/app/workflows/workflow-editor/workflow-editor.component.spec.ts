@@ -3634,4 +3634,70 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       expect(onMouseUpSpy).not.toHaveBeenCalled();
     });
   });
+
+  describe('prepareSteps brand guideline normalization', () => {
+    it('clears brand_guideline_id when brand_guidelines is false or image mode is upscale', () => {
+      const prepared = (component as any).prepareSteps({
+        userInput: {inputs: {}, outputs: {}, settings: {definitions: []}},
+        steps: [
+          {
+            stepId: 'img_pinned',
+            type: NodeTypes.IMAGE,
+            inputs: {prompt: 'Hero'},
+            settings: {
+              mode: 'generate_image',
+              brand_guidelines: true,
+              brand_guideline_id: 42,
+            },
+            outputs: {},
+          },
+          {
+            stepId: 'img_disabled',
+            type: NodeTypes.IMAGE,
+            inputs: {prompt: 'Hero'},
+            settings: {
+              mode: 'edit_image',
+              brand_guidelines: false,
+              brand_guideline_id: 42,
+            },
+            outputs: {},
+          },
+          {
+            stepId: 'img_upscale',
+            type: NodeTypes.IMAGE,
+            inputs: {input_image: 1},
+            settings: {
+              mode: 'upscale_image',
+              brand_guidelines: true,
+              brand_guideline_id: 42,
+            },
+            outputs: {},
+          },
+          {
+            stepId: 'vid_disabled',
+            type: NodeTypes.GENERATE_VIDEO,
+            inputs: {prompt: 'Clip'},
+            settings: {
+              model: 'veo-3.1-generate-001',
+              brand_guidelines: false,
+              brand_guideline_id: 77,
+            },
+            outputs: {},
+          },
+        ],
+      });
+
+      const byId = new Map<string, any>(
+        prepared.map((s: any) => [s.stepId, s]),
+      );
+      expect(byId.get('img_pinned').settings.brand_guidelines).toBe(true);
+      expect(byId.get('img_pinned').settings.brand_guideline_id).toBe(42);
+      expect(byId.get('img_disabled').settings.brand_guidelines).toBe(false);
+      expect(byId.get('img_disabled').settings.brand_guideline_id).toBeNull();
+      expect(byId.get('img_upscale').settings.brand_guidelines).toBe(false);
+      expect(byId.get('img_upscale').settings.brand_guideline_id).toBeNull();
+      expect(byId.get('vid_disabled').settings.brand_guidelines).toBe(false);
+      expect(byId.get('vid_disabled').settings.brand_guideline_id).toBeNull();
+    });
+  });
 });

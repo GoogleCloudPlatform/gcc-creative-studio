@@ -55,6 +55,7 @@ export interface ImageState {
   numberOfMedia: number;
   composition: string | null;
   useBrandGuidelines: boolean;
+  brandGuidelineId: number | null;
   enhancePrompt: boolean;
   mode: string;
   referenceVideo: ReferenceVideo | null;
@@ -84,6 +85,7 @@ export class ImageStateService {
       numberOfMedia: 1,
       composition: null,
       useBrandGuidelines: false,
+      brandGuidelineId: null,
       enhancePrompt: false,
       mode: 'Text to Image',
       referenceVideo: null,

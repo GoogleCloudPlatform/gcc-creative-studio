@@ -14,10 +14,12 @@
  * limitations under the License.
  */
 
+import {ClipboardModule} from '@angular/cdk/clipboard';
 import {NO_ERRORS_SCHEMA} from '@angular/core';
 import {ComponentFixture, TestBed} from '@angular/core/testing';
 import {ReactiveFormsModule} from '@angular/forms';
 import {MatButtonModule} from '@angular/material/button';
+import {MatCheckboxModule} from '@angular/material/checkbox';
 import {
   MAT_DIALOG_DATA,
   MatDialogModule,
@@ -27,6 +29,7 @@ import {MatFormFieldModule} from '@angular/material/form-field';
 import {MatIconModule} from '@angular/material/icon';
 import {MatInputModule} from '@angular/material/input';
 import {MatProgressSpinnerModule} from '@angular/material/progress-spinner';
+import {MatSelectModule} from '@angular/material/select';
 import {MatSnackBar} from '@angular/material/snack-bar';
 import {MatTooltipModule} from '@angular/material/tooltip';
 import {NoopAnimationsModule} from '@angular/platform-browser/animations';
@@ -64,14 +67,17 @@ describe('BrandGuidelineDialogComponent', () => {
     await TestBed.configureTestingModule({
       declarations: [BrandGuidelineDialogComponent],
       imports: [
+        ClipboardModule,
         ReactiveFormsModule,
         NoopAnimationsModule,
+        MatCheckboxModule,
         MatDialogModule,
         MatFormFieldModule,
         MatInputModule,
         MatButtonModule,
         MatIconModule,
         MatProgressSpinnerModule,
+        MatSelectModule,
         MatTooltipModule,
       ],
       providers: [
@@ -163,6 +169,80 @@ describe('BrandGuidelineDialogComponent', () => {
     fixture.detectChanges();
     expect(component.isEditing).toBeFalse();
     expect(fixture.nativeElement.querySelector('form')).not.toBeNull();
+
+    const replacementFile = new File(['pdf'], 'v2.pdf', {
+      type: 'application/pdf',
+    });
+    component.form.patchValue({
+      name: 'Brand Book v2',
+      category: 'Core Brand',
+      description: 'Updated edition',
+      tagsText: 'core, v2',
+      isDefault: true,
+      file: replacementFile,
+    });
+    component.onUpload();
+    expect(dialogRefSpy.close).toHaveBeenCalledWith({
+      name: 'Brand Book v2',
+      file: replacementFile,
+      description: 'Updated edition',
+      category: 'Core Brand',
+      tags: ['core', 'v2'],
+      isDefault: true,
+      replaceGuidelineId: 7,
+    });
+  });
+
+  it('supports Set as Default action for managers on non-default completed kits', async () => {
+    await setup({
+      workspaceId: 4,
+      guideline: {...sampleGuideline, isDefault: false},
+      canEdit: true,
+    });
+
+    expect(buttonLabels()).toContain('Set as Default');
+    component.onSetDefault();
+    expect(dialogRefSpy.close).toHaveBeenCalledWith({setDefault: true});
+  });
+
+  it('groups Image and Video studio buttons on the left when showStudioActions is true', async () => {
+    await setup({
+      workspaceId: 4,
+      guideline: sampleGuideline,
+      canEdit: true,
+      showStudioActions: true,
+    });
+
+    const el = fixture.nativeElement as HTMLElement;
+    const leftButtons = Array.from(
+      el.querySelectorAll('.studio-actions button'),
+    ).map(btn => btn.textContent?.replace(/image|movie/g, '').trim());
+    expect(leftButtons).toEqual(['Image', 'Video']);
+  });
+
+  it('sends explicit isDefault: false when unchecking default during replacement', async () => {
+    await setup({
+      workspaceId: 4,
+      guideline: {...sampleGuideline, isDefault: true},
+      canEdit: true,
+    });
+
+    component.replaceGuideline();
+    fixture.detectChanges();
+    const file = new File(['pdf'], 'v2.pdf', {type: 'application/pdf'});
+    component.form.patchValue({
+      name: 'Brand Book v2',
+      isDefault: false,
+      file,
+    });
+    component.onUpload();
+
+    expect(dialogRefSpy.close).toHaveBeenCalledWith({
+      name: 'Brand Book v2',
+      file,
+      isDefault: false,
+      replaceGuidelineId: 7,
+    });
   });
 
   it('strips Markdown syntax in collapsed summaries while preserving snake_case and expanded markdown', async () => {

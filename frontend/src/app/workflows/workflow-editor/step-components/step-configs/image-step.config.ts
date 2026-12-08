@@ -158,8 +158,8 @@ export const IMAGE_STEP_CONFIG: StepConfig = {
     },
     {
       name: 'brand_guidelines',
-      label: 'Use Brand Guidelines',
-      type: 'checkbox',
+      label: 'Brand Guidelines',
+      type: 'brand_guideline',
       defaultValue: false,
     },
     {

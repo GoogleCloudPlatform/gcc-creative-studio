@@ -16,9 +16,23 @@
 
 import {JobStatus} from './media-item.model';
 
+export const BRAND_GUIDELINE_CATEGORIES = [
+  'Core Brand',
+  'Campaign',
+  'Sub-Brand',
+  'Product',
+] as const;
+
 export interface BrandGuidelineModel {
   id: number;
   name: string;
+  description?: string | null;
+  category?: string | null;
+  tags?: string[];
+  isDefault?: boolean;
+  createdBy?: number | null;
+  createdAt?: string;
+  updatedAt?: string;
   workspaceId: number;
   sourcePdfGcsUris: string[];
   colorPalette: string[];
@@ -28,6 +42,22 @@ export interface BrandGuidelineModel {
   presignedSourcePdfUrls?: string[];
   status: JobStatus;
   errorMessage?: string;
+}
+
+export interface BrandGuidelineCatalogueResponse {
+  data: BrandGuidelineModel[];
+  count: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface BrandGuidelineUploadOptions {
+  description?: string | null;
+  category?: string | null;
+  tags?: string[];
+  isDefault?: boolean | null;
+  replaceGuidelineId?: number | null;
 }
 
 /**

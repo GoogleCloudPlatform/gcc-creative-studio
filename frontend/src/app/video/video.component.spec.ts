@@ -105,6 +105,7 @@ describe('VideoComponent', () => {
           useValue: {
             getActiveWorkspaceId: () => 1,
             personalWorkspaceId: () => 1,
+            isPersonalWorkspaceActive: () => false,
             getReferencedGenerationWorkspaceParams: () => ({workspaceId: 1}),
           },
         },
@@ -356,6 +357,38 @@ describe('VideoComponent', () => {
     const payload = searchService.startVeoGeneration.calls.mostRecent().args[0];
     expect(payload.workspaceId).toBe(11);
     expect(payload.contextWorkspaceId).toBe(22);
+  });
+
+  it('forwards brandGuidelineId when shared workspace is active and strips it on personal workspace', () => {
+    const searchService = TestBed.inject(SearchService) as any;
+    const workspaceStateService = TestBed.inject(WorkspaceStateService) as any;
+    workspaceStateService.getReferencedGenerationWorkspaceParams = () => ({
+      workspaceId: 11,
+      contextWorkspaceId: 22,
+    });
+    workspaceStateService.isPersonalWorkspaceActive = () => false;
+
+    component.searchRequest.prompt = 'brand hero video';
+    component.currentMode = 'Text to Video';
+    component.onBrandGuidelineSelectionChange({
+      useBrandGuidelines: true,
+      brandGuidelineId: 42,
+    });
+    component.searchTerm();
+
+    const sharedPayload =
+      searchService.startVeoGeneration.calls.mostRecent().args[0];
+    expect(sharedPayload.useBrandGuidelines).toBeTrue();
+    expect(sharedPayload.brandGuidelineId).toBe(42);
+
+    // Under Option A, personal workspace forces brand guidelines off and omits brandGuidelineId.
+    workspaceStateService.isPersonalWorkspaceActive = () => true;
+    component.searchTerm();
+
+    const personalPayload =
+      searchService.startVeoGeneration.calls.mostRecent().args[0];
+    expect(personalPayload.useBrandGuidelines).toBeFalse();
+    expect(personalPayload.brandGuidelineId).toBeUndefined();
   });
 
   it('should send concatenateVideos payload without contextWorkspaceId in concatenate mode', () => {

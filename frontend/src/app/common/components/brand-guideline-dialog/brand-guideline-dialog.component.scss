@@ -20,6 +20,49 @@
   gap: 1rem;
 }
 
+mat-icon.badge-star-icon {
+  font-size: 14px;
+  width: 14px;
+  height: 14px;
+  line-height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.badge-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  border: 2px solid rgba(147, 197, 253, 0.3);
+  border-top-color: #93c5fd;
+  animation: badge-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes badge-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.default-toggle-checkbox {
+  --mdc-form-field-label-text-color: #e5e7eb;
+  --mdc-checkbox-unselected-icon-color: rgba(255, 255, 255, 0.7);
+  --mdc-checkbox-unselected-hover-icon-color: #ffffff;
+  --mdc-checkbox-unselected-focus-icon-color: #ffffff;
+
+  ::ng-deep {
+    label,
+    .mdc-label,
+    .mat-mdc-checkbox-label {
+      color: #e5e7eb;
+    }
+  }
+}
+
 .detail-section {
   strong {
     color: #b0b0b0;

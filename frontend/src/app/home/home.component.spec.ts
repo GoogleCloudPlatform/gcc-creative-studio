@@ -90,10 +90,12 @@ describe('HomeComponent', () => {
     mockWorkspaceStateService = jasmine.createSpyObj('WorkspaceStateService', [
       'getActiveWorkspaceId',
       'personalWorkspaceId',
+      'isPersonalWorkspaceActive',
       'getReferencedGenerationWorkspaceParams',
     ]);
     mockWorkspaceStateService.getActiveWorkspaceId.and.returnValue(1);
     mockWorkspaceStateService.personalWorkspaceId.and.returnValue(1);
+    mockWorkspaceStateService.isPersonalWorkspaceActive.and.returnValue(false);
     mockWorkspaceStateService.getReferencedGenerationWorkspaceParams.and.returnValue(
       {workspaceId: 1},
     );
@@ -166,6 +168,7 @@ describe('HomeComponent', () => {
       addWatermark: false,
       negativePrompt: '',
       useBrandGuidelines: false,
+      brandGuidelineId: null,
       enhancePrompt: false,
       googleSearch: false,
       resolution: '1K' as const,

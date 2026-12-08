@@ -872,6 +872,7 @@ class WorkflowsExecutorService:
         model: str | None = None,
         aspect_ratio: str | None = None,
         brand_guidelines: bool = False,
+        brand_guideline_id: int | None = None,
         resolution: str | None = None,
         authorization: str | None = None,
         guard: StepIdempotencyGuard | None = None,
@@ -890,6 +891,8 @@ class WorkflowsExecutorService:
             "number_of_media": 1,
             "resolution": resolution,
         }
+        if brand_guidelines and brand_guideline_id is not None:
+            body["brand_guideline_id"] = brand_guideline_id
         self._add_output_folder(body, output_folder_id)
 
         # Creates the job and polls it for completion.
@@ -909,6 +912,7 @@ class WorkflowsExecutorService:
         model: str | None = None,
         aspect_ratio: str | None = None,
         brand_guidelines: bool = False,
+        brand_guideline_id: int | None = None,
         resolution: str | None = None,
         authorization: str | None = None,
         guard: StepIdempotencyGuard | None = None,
@@ -931,6 +935,8 @@ class WorkflowsExecutorService:
             "source_asset_ids": asset_ids,
             "resolution": resolution,
         }
+        if brand_guidelines and brand_guideline_id is not None:
+            body["brand_guideline_id"] = brand_guideline_id
         self._add_output_folder(body, output_folder_id)
 
         # Creates the job and polls it for completion.
@@ -1166,6 +1172,11 @@ class WorkflowsExecutorService:
             "number_of_media": 1,
             "duration_seconds": duration_seconds,
         }
+        if (
+            request.config.brand_guidelines
+            and request.config.brand_guideline_id is not None
+        ):
+            body["brand_guideline_id"] = request.config.brand_guideline_id
         self._add_output_folder(body, request.inputs.output_folder)
 
         # Creates the job and polls it for completion.
@@ -1514,6 +1525,7 @@ class WorkflowsExecutorService:
                 model=request.config.model or "gemini-3.1-flash-image",
                 aspect_ratio=aspect_ratio,
                 brand_guidelines=request.config.brand_guidelines,
+                brand_guideline_id=request.config.brand_guideline_id,
                 resolution=request.config.resolution or "1K",
                 authorization=authorization,
                 guard=guard,
@@ -1537,6 +1549,7 @@ class WorkflowsExecutorService:
                 model=request.config.model or "gemini-2.5-flash-image",
                 aspect_ratio=request.config.aspect_ratio or "1:1",
                 brand_guidelines=request.config.brand_guidelines,
+                brand_guideline_id=request.config.brand_guideline_id,
                 resolution=request.config.resolution or "1K",
                 authorization=authorization,
                 guard=guard,

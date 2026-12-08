@@ -121,6 +121,10 @@ class CreateImagenDto(BaseDto):
         default=False,
         description="Whether to prepend brand guidelines to the prompt.",
     )
+    brand_guideline_id: PositiveInt | None = Field(
+        default=None,
+        description="Optional ID of a specific brand guideline in the active shared workspace catalogue.",
+    )
     enhance_prompt: bool = Field(
         default=False,
         description="Whether to enhance the prompt using Gemini.",
@@ -218,6 +222,13 @@ class CreateImagenDto(BaseDto):
         - For non-Gemini models, only one input is allowed, and the model must support editing.
         - Aspect ratio validation based on model.
         """
+        if (
+            self.brand_guideline_id is not None
+            and not self.use_brand_guidelines
+        ):
+            raise ValueError(
+                "brand_guideline_id requires use_brand_guidelines=True."
+            )
         source_assets_count = (
             len(self.source_asset_ids) if self.source_asset_ids else 0
         )

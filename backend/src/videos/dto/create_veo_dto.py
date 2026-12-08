@@ -173,6 +173,10 @@ class CreateVeoDto(BaseDto):
         default=False,
         description="Whether to prepend brand guidelines to the prompt.",
     )
+    brand_guideline_id: PositiveInt | None = Field(
+        default=None,
+        description="Optional ID of a specific brand guideline in the active shared workspace catalogue.",
+    )
     enhance_prompt: bool = Field(
         default=False,
         description="Whether to enhance the prompt using Gemini.",
@@ -226,6 +230,13 @@ class CreateVeoDto(BaseDto):
         4. Enforces per-model reference image, reference video, and extension support.
         5. Validates model-specific resolution and mode-aware duration limits.
         """
+        if (
+            self.brand_guideline_id is not None
+            and not self.use_brand_guidelines
+        ):
+            raise ValueError(
+                "brand_guideline_id requires use_brand_guidelines=True."
+            )
         conflicting_roles_present = False
         reference_roles_present = False
         model = self.generation_model

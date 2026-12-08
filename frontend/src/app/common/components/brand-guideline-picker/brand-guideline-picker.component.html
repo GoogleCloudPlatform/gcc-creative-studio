@@ -1,0 +1,119 @@
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+
+<div
+  [matTooltip]="buttonTooltip()"
+  class="w-36 inline-flex flex-col justify-start items-center"
+>
+  <button
+    type="button"
+    mat-fab
+    [disabled]="isDisabled()"
+    [matMenuTriggerFor]="brandMenu"
+    [class.picker-active]="isActive()"
+    [class.picker-disabled]="isDisabled()"
+    class="brand-picker-trigger !w-16 !h-16 !shadow-none !flex justify-center items-center"
+    aria-label="Select Brand Guidelines"
+  >
+    @if (selectedGuideline(); as activeKit) {
+      @if (activeKit.colorPalette.length) {
+        <span class="swatch-stack">
+          @for (color of activeKit.colorPalette.slice(0, 3); track color) {
+            <span
+              class="swatch-mini"
+              [style.backgroundColor]="color"
+            ></span>
+          }
+        </span>
+      } @else {
+        <mat-icon class="text-blue-400">style</mat-icon>
+      }
+    } @else {
+      <mat-icon class="text-stone-300">style</mat-icon>
+    }
+  </button>
+
+  <div
+    class="text-center text-neutral-200 text-base mt-2 max-w-[140px] truncate"
+    [class.text-blue-300]="isActive()"
+    [class.opacity-50]="isDisabled()"
+  >
+    {{ buttonLabel() }}
+  </div>
+
+  <mat-menu #brandMenu="matMenu" class="brand-picker-menu">
+    <button
+      mat-menu-item
+      (click)="selectOff()"
+      [class.selected-option]="!isActive()"
+    >
+      <mat-icon>{{ !isActive() ? 'check' : 'block' }}</mat-icon>
+      <span>Off (No Brand Guidelines)</span>
+    </button>
+
+    <mat-divider></mat-divider>
+
+    @if (isLoading()) {
+      <div class="px-4 py-3 flex items-center gap-2 text-xs text-neutral-400">
+        <mat-spinner [diameter]="16"></mat-spinner>
+        <span>Loading catalogue...</span>
+      </div>
+    } @else if (!completedGuidelines().length) {
+      <div class="px-4 py-3 text-xs text-neutral-400 max-w-[240px]">
+        No ready brand guidelines in this workspace yet.
+      </div>
+    } @else {
+      @for (kit of completedGuidelines(); track kit.id) {
+        <button
+          mat-menu-item
+          (click)="selectGuideline(kit)"
+          [class.selected-option]="selectedGuideline()?.id === kit.id"
+        >
+          <mat-icon>
+            {{ selectedGuideline()?.id === kit.id ? 'check' : 'style' }}
+          </mat-icon>
+          <div class="picker-item-content">
+            <div class="picker-item-title">
+              <span class="truncate">{{ kit.name }}</span>
+              @if (kit.isDefault) {
+                <span class="default-pill">Default</span>
+              }
+            </div>
+            @if (kit.colorPalette.length) {
+              <div class="picker-item-swatches">
+                @for (color of kit.colorPalette.slice(0, 5); track color) {
+                  <span
+                    class="swatch-dot"
+                    [style.backgroundColor]="color"
+                  ></span>
+                }
+                @if (kit.category) {
+                  <span class="picker-item-category">{{ kit.category }}</span>
+                }
+              </div>
+            }
+          </div>
+        </button>
+      }
+    }
+
+    <mat-divider></mat-divider>
+    <button mat-menu-item (click)="openCatalogue()">
+      <mat-icon>open_in_new</mat-icon>
+      <span>Manage Brand Catalogue</span>
+    </button>
+  </mat-menu>
+</div>

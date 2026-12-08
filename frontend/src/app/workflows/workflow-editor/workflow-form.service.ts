@@ -187,11 +187,23 @@ export class WorkflowFormService {
       delete rawInputs['input_audio'];
     }
     const rawSettings = {...(stepData.settings || {})};
+    const resolvedStepType = stepData.type || type;
     if (
-      (stepData.type || type) === NodeTypes.GENERATE_TEXT &&
+      resolvedStepType === NodeTypes.GENERATE_TEXT &&
       typeof rawSettings['model'] === 'string'
     ) {
       rawSettings['model'] = normalizeTextModelId(rawSettings['model']);
+    }
+    if (
+      resolvedStepType === NodeTypes.IMAGE ||
+      resolvedStepType === NodeTypes.GENERATE_VIDEO
+    ) {
+      if (!('brand_guidelines' in rawSettings)) {
+        rawSettings['brand_guidelines'] = false;
+      }
+      if (!('brand_guideline_id' in rawSettings)) {
+        rawSettings['brand_guideline_id'] = null;
+      }
     }
     const safeStepData = {
       ...stepData,
@@ -1115,6 +1127,7 @@ export class WorkflowFormService {
         aspect_ratio: '1:1',
         resolution: '1K',
         brand_guidelines: false,
+        brand_guideline_id: null,
       };
     } else if (type === NodeTypes.LOOP) {
       base.inputs = {[LOOP_FOLDER_INPUT]: null};

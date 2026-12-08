@@ -45,6 +45,7 @@ from src.common.base_dto import (
     normalize_retired_text_model,
 )
 from src.common.retry import is_transient_or_quota
+from src.common.schema.media_item_model import JobStatusEnum
 from src.config.config_service import config_service
 from src.audios.dto.create_audio_dto import CreateAudioDto
 from src.images.dto.create_imagen_dto import CreateImagenDto
@@ -516,21 +517,46 @@ class GeminiService:
             and dto.context_workspace_id
             else dto.workspace_id
         )
+        explicit_id = getattr(dto, "brand_guideline_id", None)
         if (
             dto.use_brand_guidelines
             and guideline_workspace_id
             and not self._is_gemini_i2i(dto)
         ):
-            search_dto = BrandGuidelineSearchDto(
-                workspace_id=guideline_workspace_id, limit=1
-            )
-            guideline_response = await self.brand_guideline_repo.query(
-                search_dto,
-                workspace_id=guideline_workspace_id,
-            )
+            guideline: BrandGuidelineModel | None = None
+            if explicit_id is not None:
+                candidate = await self.brand_guideline_repo.get_by_id(
+                    explicit_id
+                )
+                if candidate is not None:
+                    status_val = (
+                        candidate.status.value
+                        if isinstance(candidate.status, JobStatusEnum)
+                        else str(candidate.status)
+                    )
+                    if (
+                        candidate.workspace_id == guideline_workspace_id
+                        and status_val
+                        not in (
+                            JobStatusEnum.PROCESSING.value,
+                            JobStatusEnum.FAILED.value,
+                        )
+                    ):
+                        guideline = candidate
+            else:
+                search_dto = BrandGuidelineSearchDto(
+                    workspace_id=guideline_workspace_id,
+                    limit=1,
+                    status=JobStatusEnum.COMPLETED,
+                )
+                guideline_response = await self.brand_guideline_repo.query(
+                    search_dto,
+                    workspace_id=guideline_workspace_id,
+                )
+                if guideline_response and guideline_response.data:
+                    guideline = guideline_response.data[0]
 
-            if guideline_response and guideline_response.data:
-                guideline = guideline_response.data[0]
+            if guideline is not None:
                 visual = (guideline.visual_style_summary or "").strip()
                 tone = (guideline.tone_of_voice_summary or "").strip()
                 if not visual and not tone:
@@ -549,11 +575,11 @@ class GeminiService:
                 prefix_parts.append("\n---")
                 brand_guideline_prefix = "\n".join(prefix_parts) + "\n\n"
                 return brand_guideline_prefix + dto.prompt
-            else:
-                logger.info(
-                    "No brand guidelines found for workspace '%s'.",
-                    guideline_workspace_id,
-                )
+            logger.info(
+                "No brand guidelines found for workspace '%s' (guideline_id=%s).",
+                guideline_workspace_id,
+                explicit_id,
+            )
         return dto.prompt
 
     @retry(

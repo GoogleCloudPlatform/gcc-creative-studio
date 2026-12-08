@@ -78,7 +78,8 @@ export type StepSettingType =
   | 'select'
   | 'checkbox'
   | 'slider'
-  | 'radio';
+  | 'radio'
+  | 'brand_guideline';
 
 export interface StepSetting {
   name: string;

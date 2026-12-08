@@ -13,7 +13,9 @@
 # limitations under the License.
 
 
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 
 class FinalizeUploadDto(BaseModel):
@@ -35,4 +37,27 @@ class FinalizeUploadDto(BaseModel):
     )
     original_filename: str = Field(
         description="The original name of the uploaded file.",
+    )
+    description: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Optional short description for the catalogue card.",
+    )
+    category: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Optional category label (e.g. Core Brand, Campaign, Sub-Brand).",
+    )
+    tags: list[Annotated[str, Field(max_length=50)]] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Optional list of searchable tags for the guideline.",
+    )
+    is_default: bool | None = Field(
+        default=None,
+        description="Whether to mark this guideline as the workspace default.",
+    )
+    replace_guideline_id: PositiveInt | None = Field(
+        default=None,
+        description="Optional ID of an existing guideline in the same workspace to replace.",
     )

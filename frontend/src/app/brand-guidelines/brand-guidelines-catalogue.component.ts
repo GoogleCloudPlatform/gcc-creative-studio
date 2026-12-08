@@ -1,0 +1,419 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import {Clipboard} from '@angular/cdk/clipboard';
+import {Component, computed, effect, signal} from '@angular/core';
+import {MatDialog} from '@angular/material/dialog';
+import {MatSnackBar} from '@angular/material/snack-bar';
+import {Router} from '@angular/router';
+import {
+  BrandGuidelineDialogComponent,
+  BrandGuidelineDialogData,
+  BrandGuidelineDialogResult,
+  BrandGuidelineDialogUploadResult,
+} from '../common/components/brand-guideline-dialog/brand-guideline-dialog.component';
+import {ConfirmationDialogComponent} from '../common/components/confirmation-dialog/confirmation-dialog.component';
+import {BrandGuidelineModel} from '../common/models/brand-guideline.model';
+import {JobStatus} from '../common/models/media-item.model';
+import {WorkspaceScope} from '../common/models/workspace.model';
+import {BrandGuidelineService} from '../common/services/brand-guideline/brand-guideline.service';
+import {UserService} from '../common/services/user.service';
+import {ImageStateService} from '../services/image-state.service';
+import {VideoStateService} from '../services/video-state.service';
+import {WorkspaceStateService} from '../services/workspace/workspace-state.service';
+import {
+  handleErrorSnackbar,
+  handleSuccessSnackbar,
+} from '../utils/handleMessageSnackbar';
+
+@Component({
+  selector: 'app-brand-guidelines-catalogue',
+  templateUrl: './brand-guidelines-catalogue.component.html',
+  styleUrls: ['./brand-guidelines-catalogue.component.scss'],
+})
+export class BrandGuidelinesCatalogueComponent {
+  private lastLoadedWorkspaceId: number | null = null;
+
+  readonly JobStatus = JobStatus;
+  readonly WorkspaceScope = WorkspaceScope;
+
+  readonly searchQuery = signal<string>('');
+  readonly selectedCategory = signal<string>('All');
+  readonly isLoading = signal<boolean>(false);
+  readonly errorMessage = signal<string | null>(null);
+
+  readonly activeWorkspace = computed(() =>
+    this.workspaceStateService.activeWorkspace(),
+  );
+  readonly isPersonalWorkspace = computed(() =>
+    this.workspaceStateService.isPersonalWorkspaceActive(),
+  );
+
+  readonly sharedWorkspaces = computed(() =>
+    this.workspaceStateService
+      .workspaces()
+      .filter(w => w.scope !== WorkspaceScope.PERSONAL),
+  );
+
+  readonly canManage = computed(() => {
+    const ws = this.activeWorkspace();
+    if (!ws || ws.scope === WorkspaceScope.PERSONAL) {
+      return false;
+    }
+    const currentUser = this.userService.getUserDetails();
+    return this.workspaceStateService.canManageWorkspace(ws, currentUser);
+  });
+
+  readonly workspaceGuidelines = computed<BrandGuidelineModel[]>(() => {
+    const ws = this.activeWorkspace();
+    if (!ws || ws.scope === WorkspaceScope.PERSONAL) {
+      return [];
+    }
+    return this.brandGuidelineService.catalogueByWorkspace()[ws.id] ?? [];
+  });
+
+  readonly totalCount = computed<number>(() => {
+    const ws = this.activeWorkspace();
+    if (!ws || ws.scope === WorkspaceScope.PERSONAL) {
+      return 0;
+    }
+    return (
+      this.brandGuidelineService.totalCountByWorkspace()[ws.id] ??
+      this.workspaceGuidelines().length
+    );
+  });
+
+  readonly availableCategories = computed<string[]>(() => {
+    const cats = new Set<string>();
+    for (const g of this.workspaceGuidelines()) {
+      if (g.category?.trim()) {
+        cats.add(g.category.trim());
+      }
+    }
+    return ['All', ...Array.from(cats).sort()];
+  });
+
+  readonly processingCount = computed(
+    () =>
+      this.workspaceGuidelines().filter(g => g.status === JobStatus.PROCESSING)
+        .length,
+  );
+
+  readonly filteredGuidelines = computed<BrandGuidelineModel[]>(() => {
+    const q = this.searchQuery().trim().toLowerCase();
+    const category = this.selectedCategory();
+    return this.workspaceGuidelines().filter(g => {
+      if (category !== 'All' && (g.category ?? '').trim() !== category) {
+        return false;
+      }
+      if (!q) {
+        return true;
+      }
+      const haystack = [
+        g.name,
+        g.description ?? '',
+        g.category ?? '',
+        ...(g.tags ?? []),
+        ...(g.colorPalette ?? []),
+        g.toneOfVoiceSummary ?? '',
+        g.visualStyleSummary ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  });
+
+  constructor(
+    private workspaceStateService: WorkspaceStateService,
+    private brandGuidelineService: BrandGuidelineService,
+    private userService: UserService,
+    private imageStateService: ImageStateService,
+    private videoStateService: VideoStateService,
+    private dialog: MatDialog,
+    private snackBar: MatSnackBar,
+    private clipboard: Clipboard,
+    private router: Router,
+  ) {
+    effect(
+      () => {
+        const ws = this.activeWorkspace();
+        if (!ws || ws.scope === WorkspaceScope.PERSONAL) {
+          this.lastLoadedWorkspaceId = null;
+          this.isLoading.set(false);
+          this.errorMessage.set(null);
+          return;
+        }
+        if (this.lastLoadedWorkspaceId !== ws.id) {
+          this.lastLoadedWorkspaceId = ws.id;
+          this.selectedCategory.set('All');
+          this.searchQuery.set('');
+          this.loadCatalogue(ws.id);
+        }
+      },
+      {allowSignalWrites: true},
+    );
+  }
+
+  loadCatalogue(workspaceId?: number): void {
+    const targetId = workspaceId ?? this.activeWorkspace()?.id;
+    if (!targetId) {
+      return;
+    }
+    this.isLoading.set(true);
+    this.errorMessage.set(null);
+    this.brandGuidelineService
+      .listBrandGuidelinesForWorkspace(targetId, {limit: 100})
+      .subscribe({
+        next: () => {
+          this.isLoading.set(false);
+        },
+        error: err => {
+          this.isLoading.set(false);
+          this.errorMessage.set(
+            err?.error?.detail || 'Could not load brand guidelines catalogue.',
+          );
+        },
+      });
+  }
+
+  switchToWorkspace(workspaceId: number): void {
+    this.workspaceStateService.setActiveWorkspaceId(workspaceId);
+  }
+
+  onSearchInput(value: string): void {
+    this.searchQuery.set(value);
+  }
+
+  selectCategory(category: string): void {
+    this.selectedCategory.set(category);
+  }
+
+  copyColor(event: MouseEvent, color: string): void {
+    event.stopPropagation();
+    this.clipboard.copy(color);
+    handleSuccessSnackbar(this.snackBar, `Copied ${color}`);
+  }
+
+  openAddDialog(): void {
+    const ws = this.activeWorkspace();
+    if (!ws || ws.scope === WorkspaceScope.PERSONAL || !this.canManage()) {
+      return;
+    }
+
+    const dialogRef = this.dialog.open<
+      BrandGuidelineDialogComponent,
+      BrandGuidelineDialogData,
+      BrandGuidelineDialogResult | undefined
+    >(BrandGuidelineDialogComponent, {
+      width: '680px',
+      maxWidth: '92vw',
+      panelClass: 'brand-guideline-dialog',
+      data: {
+        workspaceId: ws.id,
+        guideline: null,
+        canEdit: this.canManage(),
+        allowDefaultToggle: true,
+      },
+    });
+
+    dialogRef.afterClosed().subscribe(result => {
+      if (result && 'file' in result && result.file && result.name) {
+        this.startUpload(ws.id, result);
+      }
+    });
+  }
+
+  openDetailDialog(guideline: BrandGuidelineModel): void {
+    const ws = this.activeWorkspace();
+    if (!ws || ws.scope === WorkspaceScope.PERSONAL) {
+      return;
+    }
+
+    // Fetch fresh details (with presigned source PDF URLs) when completed.
+    if (guideline.status === JobStatus.COMPLETED) {
+      this.brandGuidelineService.getBrandGuidelineById(guideline.id).subscribe({
+        next: full => this.showGuidelineDetailModal(ws.id, full),
+        error: () => this.showGuidelineDetailModal(ws.id, guideline),
+      });
+    } else {
+      this.showGuidelineDetailModal(ws.id, guideline);
+    }
+  }
+
+  private showGuidelineDetailModal(
+    workspaceId: number,
+    guideline: BrandGuidelineModel,
+  ): void {
+    const dialogRef = this.dialog.open<
+      BrandGuidelineDialogComponent,
+      BrandGuidelineDialogData,
+      BrandGuidelineDialogResult | undefined
+    >(BrandGuidelineDialogComponent, {
+      width: '800px',
+      maxWidth: '92vw',
+      panelClass: 'brand-guideline-dialog',
+      data: {
+        workspaceId,
+        guideline,
+        canEdit: this.canManage(),
+        showStudioActions: true,
+        allowDefaultToggle: true,
+      },
+    });
+
+    dialogRef.afterClosed().subscribe(result => {
+      if (!result) {
+        return;
+      }
+      if ('useIn' in result) {
+        this.useInStudio(guideline, result.useIn);
+      } else if ('setDefault' in result && result.setDefault) {
+        this.setDefault(guideline);
+      } else if ('delete' in result && result.delete) {
+        this.confirmDelete(guideline);
+      } else if ('file' in result && result.file && result.name) {
+        this.startUpload(workspaceId, result);
+      }
+    });
+  }
+
+  setDefault(guideline: BrandGuidelineModel, event?: MouseEvent): void {
+    event?.stopPropagation();
+    if (
+      !this.canManage() ||
+      guideline.isDefault ||
+      guideline.status !== JobStatus.COMPLETED
+    ) {
+      return;
+    }
+    this.brandGuidelineService
+      .setDefaultBrandGuideline(guideline.id)
+      .subscribe({
+        next: () => {
+          handleSuccessSnackbar(
+            this.snackBar,
+            `"${guideline.name}" is now the workspace default.`,
+          );
+        },
+        error: err => {
+          handleErrorSnackbar(
+            this.snackBar,
+            err,
+            'Could not set workspace default',
+          );
+        },
+      });
+  }
+
+  confirmDelete(guideline: BrandGuidelineModel, event?: MouseEvent): void {
+    event?.stopPropagation();
+    if (!this.canManage()) {
+      return;
+    }
+    const confirmRef = this.dialog.open(ConfirmationDialogComponent, {
+      data: {
+        title: 'Delete Brand Guideline?',
+        message: `Are you sure you want to delete "${guideline.name}"? This will remove its PDF assets and cannot be undone.`,
+      },
+    });
+
+    confirmRef.afterClosed().subscribe(confirmed => {
+      if (!confirmed) {
+        return;
+      }
+      const wsId = this.activeWorkspace()?.id;
+      this.brandGuidelineService
+        .deleteBrandGuideline(guideline.id, wsId)
+        .subscribe({
+          next: () => {
+            handleSuccessSnackbar(
+              this.snackBar,
+              `Deleted "${guideline.name}".`,
+            );
+            if (wsId && guideline.isDefault) {
+              // Refresh so the backend-promoted next default reflects immediately.
+              this.loadCatalogue(wsId);
+            }
+          },
+          error: err => {
+            handleErrorSnackbar(
+              this.snackBar,
+              err,
+              'Could not delete brand guideline',
+            );
+          },
+        });
+    });
+  }
+
+  useInStudio(
+    guideline: BrandGuidelineModel,
+    target: 'image' | 'video',
+    event?: MouseEvent,
+  ): void {
+    event?.stopPropagation();
+    if (guideline.status !== JobStatus.COMPLETED) {
+      return;
+    }
+    if (target === 'image') {
+      this.imageStateService.updateState({
+        useBrandGuidelines: true,
+        brandGuidelineId: guideline.id,
+      });
+      void this.router.navigate(['/']);
+    } else {
+      this.videoStateService.updateState({
+        useBrandGuidelines: true,
+        brandGuidelineId: guideline.id,
+      });
+      void this.router.navigate(['/video']);
+    }
+  }
+
+  private startUpload(
+    workspaceId: number,
+    payload: BrandGuidelineDialogUploadResult,
+  ): void {
+    if (!this.canManage()) {
+      return;
+    }
+    handleSuccessSnackbar(
+      this.snackBar,
+      `Uploading "${payload.name}", please keep this tab open until upload completes...`,
+    );
+
+    this.brandGuidelineService
+      .createBrandGuideline(workspaceId, payload.file, payload.name, {
+        description: payload.description,
+        category: payload.category,
+        tags: payload.tags,
+        isDefault: payload.isDefault,
+        replaceGuidelineId: payload.replaceGuidelineId,
+      })
+      .subscribe({
+        next: () => {
+          handleSuccessSnackbar(
+            this.snackBar,
+            `"${payload.name}" uploaded! Gemini is extracting guidelines in the background.`,
+          );
+        },
+        error: err => {
+          handleErrorSnackbar(this.snackBar, err, 'Upload failed');
+        },
+      });
+  }
+}

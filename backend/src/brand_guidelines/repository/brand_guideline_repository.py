@@ -14,7 +14,7 @@
 
 
 from fastapi import Depends
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.brand_guidelines.dto.brand_guideline_search_dto import (
@@ -26,7 +26,9 @@ from src.brand_guidelines.schema.brand_guideline_model import (
 )
 from src.common.base_repository import BaseRepository
 from src.common.dto.pagination_response_dto import PaginationResponseDto
+from src.common.schema.media_item_model import JobStatusEnum
 from src.database import get_db
+from src.workspaces.schema.workspace_model import Workspace
 
 
 class BrandGuidelineRepository(
@@ -49,18 +51,52 @@ class BrandGuidelineRepository(
         query = select(self.model)
 
         # Apply filters
-        # Assuming search_dto has fields like name, etc.
-        # If workspace_id is provided, filter by it
         if workspace_id is not None:
             query = query.where(self.model.workspace_id == workspace_id)
+
+        if search_dto.status is not None:
+            status_val = (
+                search_dto.status.value
+                if isinstance(search_dto.status, JobStatusEnum)
+                else str(search_dto.status)
+            )
+            query = query.where(self.model.status == status_val)
+
+        if search_dto.category:
+            cat = search_dto.category.strip()
+            if cat:
+                query = query.where(
+                    func.lower(self.model.category) == cat.lower()
+                )
+
+        if search_dto.q:
+            term = search_dto.q.strip()
+            if term:
+                pattern = f"%{term}%"
+                query = query.where(
+                    or_(
+                        self.model.name.ilike(pattern),
+                        self.model.description.ilike(pattern),
+                        self.model.category.ilike(pattern),
+                        self.model.tone_of_voice_summary.ilike(pattern),
+                        self.model.visual_style_summary.ilike(pattern),
+                        func.array_to_string(self.model.tags, " ").ilike(
+                            pattern
+                        ),
+                    )
+                )
 
         # Count
         count_query = select(func.count()).select_from(query.subquery())
         count_result = await self.db.execute(count_query)
         total_count = count_result.scalar_one()
 
-        # Order and Pagination
-        query = query.order_by(self.model.created_at.desc())
+        # Order and Pagination (workspace default first, then newest)
+        query = query.order_by(
+            self.model.is_default.desc(),
+            self.model.created_at.desc(),
+            self.model.id.desc(),
+        )
         query = query.offset(search_dto.offset).limit(search_dto.limit)
 
         # Execute
@@ -81,3 +117,122 @@ class BrandGuidelineRepository(
             total_pages=total_pages,
             data=guideline_data,
         )
+
+    async def _lock_workspace(self, workspace_id: int) -> None:
+        """Serializes default-kit mutations for a workspace using FOR UPDATE."""
+        await self.db.execute(
+            select(Workspace.id)
+            .where(Workspace.id == workspace_id)
+            .with_for_update()
+        )
+
+    async def clear_default_for_workspace(
+        self,
+        workspace_id: int,
+        *,
+        exclude_id: int | None = None,
+        commit: bool = False,
+    ) -> None:
+        """Clears the is_default flag on guidelines in a workspace."""
+        stmt = update(self.model).where(
+            self.model.workspace_id == workspace_id,
+            self.model.is_default.is_(True),
+        )
+        if exclude_id is not None:
+            stmt = stmt.where(self.model.id != exclude_id)
+        stmt = stmt.values(is_default=False)
+        await self.db.execute(stmt)
+        if commit:
+            await self.db.commit()
+        else:
+            await self.db.flush()
+
+    async def set_default(
+        self,
+        workspace_id: int,
+        guideline_id: int,
+    ) -> BrandGuidelineModel | None:
+        """Atomically marks a single guideline as the workspace default."""
+        await self._lock_workspace(workspace_id)
+        await self.clear_default_for_workspace(
+            workspace_id, exclude_id=guideline_id, commit=False
+        )
+        await self.db.execute(
+            update(self.model)
+            .where(
+                self.model.id == guideline_id,
+                self.model.workspace_id == workspace_id,
+            )
+            .values(is_default=True)
+        )
+        await self.db.commit()
+        return await self.get_by_id(guideline_id)
+
+    async def set_default_if_none(
+        self,
+        workspace_id: int,
+        guideline_id: int,
+    ) -> BrandGuidelineModel | None:
+        """Marks guideline_id as default only if the workspace has no default yet."""
+        await self._lock_workspace(workspace_id)
+        existing_default = (
+            await self.db.execute(
+                select(self.model.id)
+                .where(
+                    self.model.workspace_id == workspace_id,
+                    self.model.is_default.is_(True),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing_default is not None:
+            await self.db.commit()
+            return await self.get_by_id(guideline_id)
+
+        await self.db.execute(
+            update(self.model)
+            .where(
+                self.model.id == guideline_id,
+                self.model.workspace_id == workspace_id,
+            )
+            .values(is_default=True)
+        )
+        await self.db.commit()
+        return await self.get_by_id(guideline_id)
+
+    async def promote_latest_default(
+        self,
+        workspace_id: int,
+    ) -> BrandGuidelineModel | None:
+        """Promotes the newest remaining completed kit to workspace default."""
+        await self._lock_workspace(workspace_id)
+        stmt = (
+            select(self.model.id)
+            .where(
+                self.model.workspace_id == workspace_id,
+                self.model.status == JobStatusEnum.COMPLETED.value,
+            )
+            .order_by(
+                self.model.created_at.desc(),
+                self.model.id.desc(),
+            )
+            .limit(1)
+        )
+        result = await self.db.execute(stmt)
+        next_id = result.scalar_one_or_none()
+        if next_id is None:
+            await self.db.commit()
+            return None
+        await self.clear_default_for_workspace(
+            workspace_id, exclude_id=next_id, commit=False
+        )
+        await self.db.execute(
+            update(self.model)
+            .where(
+                self.model.id == next_id,
+                self.model.workspace_id == workspace_id,
+            )
+            .values(is_default=True)
+        )
+        await self.db.commit()
+        return await self.get_by_id(next_id)
