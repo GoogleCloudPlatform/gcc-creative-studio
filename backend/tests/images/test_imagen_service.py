@@ -548,7 +548,13 @@ class TestImagenServiceMethods:
             b"fake_image_bytes"
         )
 
-        with patch("PIL.Image.open") as mock_pil_open:
+        with (
+            patch(
+                "src.images.imagen_service.config_service.NANO_BANANA_3_MODEL_ID",
+                "",
+            ),
+            patch("PIL.Image.open") as mock_pil_open,
+        ):
             mock_pil = MagicMock()
             mock_pil.width = 5000
             mock_pil.height = 5000
@@ -1985,6 +1991,29 @@ def test_process_upload_upscale_in_background_metadata_uses_configured_model(
         )
         assert metadata_kwargs["model_name"] == config_service.GEMINI_MODEL_ID
         assert metadata_kwargs["model_name"] == "gemini-4-argon"
+        assert metadata_kwargs["mime_type"] == "image/png"
+
+        # JPEG upload-upscale forwards image/jpeg to generate_media_metadata
+        mock_gemini_service.generate_media_metadata.reset_mock()
+        existing_asset.gcs_uri = "gs://bucket/original.jpg"
+        existing_asset.mime_type = MimeTypeEnum.IMAGE_JPEG
+        mock_result.image.gcs_uri = "gs://bucket/upscaled.jpg"
+        _process_upload_upscale_in_background(
+            media_item_id=335,
+            workspace_id=1,
+            user=sample_user,
+            gcs_uri="gs://bucket/original.jpg",
+            file_bytes=None,
+            filename=None,
+            upscale_factor="x4",
+            aspect_ratio=None,
+            source_asset_id=301,
+            mime_type="image/jpeg",
+        )
+        jpeg_metadata_kwargs = (
+            mock_gemini_service.generate_media_metadata.call_args.kwargs
+        )
+        assert jpeg_metadata_kwargs["mime_type"] == "image/jpeg"
 
 
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
@@ -2041,22 +2070,124 @@ def test_process_upload_upscale_in_background_sync_new_file(
         mock_gcs = AsyncMock()
         mock_gcs_class.return_value = mock_gcs
 
-        # Call the worker with file_bytes (Case 1)
-        _process_upload_upscale_in_background(
-            media_item_id=444,
-            workspace_id=1,
-            user=sample_user,
-            gcs_uri="",
-            file_bytes=b"fake_bytes",
-            filename="test.png",
-            upscale_factor="x4",
-            aspect_ratio=None,
-            source_asset_id=None,
-        )
+        with patch(
+            "src.images.imagen_service.upscale_bytes_via_nb3",
+            new=AsyncMock(
+                return_value=(b"up", "image/png", "gs://bucket/nb3-up.png")
+            ),
+        ) as mock_nb3_up:
+            # Call the worker with file_bytes (Case 1)
+            _process_upload_upscale_in_background(
+                media_item_id=444,
+                workspace_id=1,
+                user=sample_user,
+                gcs_uri="",
+                file_bytes=b"fake_bytes",
+                filename="test.png",
+                upscale_factor="x4",
+                aspect_ratio=None,
+                source_asset_id=None,
+            )
 
+        assert (
+            mock_sa_service.upload_asset.call_args.kwargs["upscale_factor"]
+            is None
+        )
+        mock_nb3_up.assert_awaited_once()
         args, kwargs = mock_media_repo.update.call_args
         assert args[0] == 444
         assert args[1]["status"] == JobStatusEnum.COMPLETED
+        assert args[1]["gcs_uris"] == ["gs://bucket/nb3-up.png"]
+
+
+@patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
+@patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
+@patch("src.database.WorkerDatabase")
+def test_process_upload_upscale_nb3_large_image_and_failure(
+    mock_worker_db_class,
+    mock_thumb_mu,
+    mock_thumb_is,
+    sample_user,
+):
+    """Direct file_bytes NB3 worker supports >17MP inputs and fails closed on upstream errors."""
+    import io as _io
+    from PIL import Image as _PILImage
+    from src.images.nano_banana_3_adapter import NanoBanana3ApiError
+
+    _ = (mock_thumb_mu, mock_thumb_is)
+    mock_db_context = AsyncMock()
+    mock_db_factory = MagicMock(return_value=mock_db_context)
+    mock_worker_db_class.return_value.__aenter__.return_value = mock_db_factory
+
+    # 2400x2000 * (x2^2) = 19.2MP > legacy 17MP Imagen-4 cap.
+    buf = _io.BytesIO()
+    _PILImage.new("RGB", (2400, 2000), color="navy").save(buf, format="PNG")
+    large_png = buf.getvalue()
+
+    with (
+        patch("src.images.imagen_service.MediaRepository") as mock_mr_cls,
+        patch("src.images.imagen_service.SourceAssetRepository"),
+        patch(
+            "src.source_assets.source_asset_service.SourceAssetService"
+        ) as mock_sa_cls,
+        patch("src.images.imagen_service.GcsService") as mock_gcs_cls,
+        patch("src.images.imagen_service.IamSignerCredentials"),
+        patch("src.images.imagen_service.GeminiService"),
+        patch(
+            "src.images.imagen_service.upscale_bytes_via_nb3",
+            new=AsyncMock(
+                return_value=(b"up", "image/png", "gs://bucket/nb3-4k.png")
+            ),
+        ) as mock_nb3_up,
+    ):
+        mock_media_repo = AsyncMock()
+        mock_media_repo.db = AsyncMock()
+        mock_mr_cls.return_value = mock_media_repo
+        mock_sa = AsyncMock()
+        mock_sa_cls.return_value = mock_sa
+        mock_sa.upload_asset.return_value = MagicMock(
+            id=701,
+            gcs_uri="gs://bucket/orig-large.png",
+            original_gcs_uri="gs://bucket/orig-large.png",
+            titles=["Large"],
+            descriptions=["Desc"],
+        )
+        mock_gcs_cls.return_value = MagicMock()
+
+        _process_upload_upscale_in_background(
+            media_item_id=777,
+            workspace_id=1,
+            user=sample_user,
+            gcs_uri="",
+            file_bytes=large_png,
+            filename="large.png",
+            upscale_factor="x2",
+            aspect_ratio=None,
+            source_asset_id=None,
+        )
+        assert mock_sa.upload_asset.call_args.kwargs["upscale_factor"] is None
+        mock_nb3_up.assert_awaited_once()
+        upd = mock_media_repo.update.call_args.args[1]
+        assert upd["status"] == JobStatusEnum.COMPLETED
+        assert upd["gcs_uris"] == ["gs://bucket/nb3-4k.png"]
+
+        # Upstream NB3 failure must mark FAILED rather than falling back to original bytes.
+        mock_media_repo.update.reset_mock()
+        mock_nb3_up.side_effect = NanoBanana3ApiError(503, "Backend overloaded")
+        _process_upload_upscale_in_background(
+            media_item_id=778,
+            workspace_id=1,
+            user=sample_user,
+            gcs_uri="",
+            file_bytes=large_png,
+            filename="large.png",
+            upscale_factor="x2",
+            aspect_ratio=None,
+            source_asset_id=None,
+        )
+        fail_upd = mock_media_repo.update.call_args.args[1]
+        assert fail_upd["status"] == JobStatusEnum.FAILED
+        assert "Backend overloaded" in (fail_upd["error_message"] or "")
 
 
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
@@ -3653,6 +3784,10 @@ class TestImagenServiceRevisionLineage:
 
         with (
             patch(
+                "src.images.imagen_service.config_service.NANO_BANANA_3_MODEL_ID",
+                "",
+            ),
+            patch(
                 "src.images.imagen_service.ensure_can_reference_inputs",
                 new=AsyncMock(return_value=None),
             ),
@@ -5112,6 +5247,257 @@ class TestUpscaleSecurity:
         assert update_payload["status"] == JobStatusEnum.COMPLETED
         assert update_payload["gcs_uris"] == ["gs://bucket/upscaled_shared.png"]
         assert update_payload["source_media_items"][0]["media_item_id"] == 403
+
+    @pytest.mark.anyio
+    async def test_start_upload_upscale_job_resolves_jpeg_and_webp_mime_safely(
+        self,
+        imagen_service,
+        mock_media_repo,
+        mock_source_asset_repo,
+        mock_gcs_service,
+        sample_user,
+    ):
+        mock_media_repo.create.side_effect = _assign_placeholder_id
+        mock_gcs_service.download_bytes_from_gcs.return_value = None
+        mock_executor = MagicMock()
+
+        # 1. JPEG source asset passes image/jpeg
+        mock_source_asset_repo.get_by_id.return_value = MagicMock(
+            id=101,
+            workspace_id=10,
+            deleted_at=None,
+            mime_type=MimeTypeEnum.IMAGE_JPEG,
+            gcs_uri="gs://test-bucket/photo.jpg",
+        )
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value={10}),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(None, None, 1, None)
+                ),
+            ),
+        ):
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=mock_executor,
+                workspace_id=10,
+                mime_type="image/png",
+                source_asset_id=101,
+            )
+        assert (
+            mock_executor.submit.call_args.kwargs["mime_type"] == "image/jpeg"
+        )
+
+        # 2. Legacy WebP source asset falls back safely to image/png
+        mock_executor.submit.reset_mock()
+        mock_source_asset_repo.get_by_id.return_value = MagicMock(
+            id=102,
+            workspace_id=10,
+            deleted_at=None,
+            mime_type=MimeTypeEnum.IMAGE_WEBP,
+            gcs_uri="gs://test-bucket/legacy.webp",
+        )
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value={10}),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(None, None, 1, None)
+                ),
+            ),
+        ):
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=mock_executor,
+                workspace_id=10,
+                mime_type="image/webp",
+                source_asset_id=102,
+            )
+        assert mock_executor.submit.call_args.kwargs["mime_type"] == "image/png"
+
+    def test_upload_upscale_worker_resolves_jpeg_and_webp_mime_safely(
+        self, sample_user
+    ):
+        # Background worker forwards JPEG/PNG safely to UpscaleImagenDto
+        with patch("src.database.WorkerDatabase") as mock_worker_db_class:
+            mock_db_context = AsyncMock()
+            mock_worker_db_class.return_value.__aenter__.return_value = (
+                MagicMock(return_value=mock_db_context)
+            )
+            with (
+                patch("src.images.imagen_service.MediaRepository") as mr_cls,
+                patch(
+                    "src.images.imagen_service.SourceAssetRepository"
+                ) as sar_cls,
+                patch("src.images.imagen_service.ImagenService") as is_cls,
+                patch("src.images.imagen_service.GcsService"),
+                patch("src.images.imagen_service.IamSignerCredentials"),
+                patch("src.images.imagen_service.GeminiService"),
+                patch(
+                    "src.images.imagen_service.generate_image_thumbnail_from_gcs",
+                    return_value="gs://bucket/thumb.webp",
+                ),
+            ):
+                mr_cls.return_value = AsyncMock()
+                sar = AsyncMock()
+                sar_cls.return_value = sar
+                is_inst = AsyncMock()
+                is_inst.upscale_image.return_value = MagicMock(
+                    image=MagicMock(gcs_uri="gs://bucket/up.png")
+                )
+                is_cls.return_value = is_inst
+
+                sar.get_by_id.return_value = MagicMock(
+                    id=101,
+                    workspace_id=10,
+                    deleted_at=None,
+                    scope="private",
+                    mime_type=MimeTypeEnum.IMAGE_JPEG,
+                    gcs_uri="gs://test-bucket/photo.jpg",
+                    titles=["T"],
+                    descriptions=["D"],
+                    original_filename="photo.jpg",
+                )
+                _process_upload_upscale_in_background(
+                    media_item_id=801,
+                    workspace_id=10,
+                    user=sample_user,
+                    gcs_uri=None,
+                    file_bytes=None,
+                    filename=None,
+                    upscale_factor="x2",
+                    aspect_ratio=None,
+                    source_asset_id=101,
+                    mime_type="image/png",
+                )
+                assert (
+                    is_inst.upscale_image.await_args.args[0].mime_type
+                    == MimeTypeEnum.IMAGE_JPEG
+                )
+
+                is_inst.upscale_image.reset_mock()
+                sar.get_by_id.return_value = MagicMock(
+                    id=102,
+                    workspace_id=10,
+                    deleted_at=None,
+                    scope="private",
+                    mime_type=MimeTypeEnum.IMAGE_WEBP,
+                    gcs_uri="gs://test-bucket/legacy.webp",
+                    titles=["W"],
+                    descriptions=["D"],
+                    original_filename="legacy.webp",
+                )
+                _process_upload_upscale_in_background(
+                    media_item_id=802,
+                    workspace_id=10,
+                    user=sample_user,
+                    gcs_uri=None,
+                    file_bytes=None,
+                    filename=None,
+                    upscale_factor="x2",
+                    aspect_ratio=None,
+                    source_asset_id=102,
+                    mime_type="image/webp",
+                )
+                assert (
+                    is_inst.upscale_image.await_args.args[0].mime_type
+                    == MimeTypeEnum.IMAGE_PNG
+                )
+
+                # Legacy JPEG row stored as .png in GCS must resolve to IMAGE_PNG
+                is_inst.upscale_image.reset_mock()
+                sar.get_by_id.return_value = MagicMock(
+                    id=103,
+                    workspace_id=10,
+                    deleted_at=None,
+                    scope="private",
+                    mime_type=MimeTypeEnum.IMAGE_JPEG,
+                    gcs_uri="gs://bucket/source_assets/1/originals/abc.png",
+                    titles=["Legacy"],
+                    descriptions=["D"],
+                    original_filename="abc.jpg",
+                )
+                _process_upload_upscale_in_background(
+                    media_item_id=803,
+                    workspace_id=10,
+                    user=sample_user,
+                    gcs_uri=None,
+                    file_bytes=None,
+                    filename=None,
+                    upscale_factor="x2",
+                    aspect_ratio=None,
+                    source_asset_id=103,
+                    mime_type="image/jpeg",
+                )
+                assert (
+                    is_inst.upscale_image.await_args.args[0].mime_type
+                    == MimeTypeEnum.IMAGE_PNG
+                )
+
+    @pytest.mark.anyio
+    async def test_upscale_image_applies_exif6_upright_dimensions(
+        self, imagen_service
+    ):
+        exif6_img = PILImage.new("RGB", (400, 300), color="red")
+        exif = exif6_img.getexif()
+        exif[0x0112] = 6
+        in_buf = io.BytesIO()
+        exif6_img.save(in_buf, format="JPEG", exif=exif.tobytes())
+        input_bytes = in_buf.getvalue()
+
+        gen_img = PILImage.new("RGB", (300, 300), color="green")
+        gen_buf = io.BytesIO()
+        gen_img.save(gen_buf, format="PNG")
+        gen_bytes = gen_buf.getvalue()
+
+        imagen_service.gcs_service.download_bytes_from_gcs = MagicMock(
+            side_effect=[input_bytes, gen_bytes]
+        )
+        imagen_service.gcs_service.store_to_gcs = MagicMock(
+            return_value="gs://test-bucket/upscaled_images/exif6_up.png"
+        )
+
+        request_dto = UpscaleImagenDto(
+            user_image="gs://test-bucket/exif6.jpg",
+            upscale_factor="x2",
+            mime_type=MimeTypeEnum.IMAGE_JPEG,
+            generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        )
+
+        with (
+            patch(
+                "src.images.imagen_service.gemini_generate_image"
+            ) as mock_gemini_gen,
+            patch(
+                "src.images.imagen_service.GenAIModelSetup.get_global_client"
+            ),
+        ):
+            mock_gen = MagicMock()
+            mock_gen.image.gcs_uri = "gs://test-bucket/gemini_images/raw.png"
+            mock_gemini_gen.return_value = (mock_gen, None)
+            result = await imagen_service.upscale_image(request_dto)
+
+        assert result is not None
+        stored_contents = (
+            imagen_service.gcs_service.store_to_gcs.call_args.kwargs["contents"]
+        )
+        with PILImage.open(io.BytesIO(stored_contents)) as out:
+            assert out.size == (600, 800)
 
 
 class TestNanoBanana3DispatchAndErrors:
