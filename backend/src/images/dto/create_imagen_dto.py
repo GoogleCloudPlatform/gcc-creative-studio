@@ -68,7 +68,7 @@ class CreateImagenDto(BaseDto):
     )
 
     generation_model: GenerationModelEnum = Field(
-        default=GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE,
+        default=GenerationModelEnum.GEMINI_NANO_BANANA_3,
         description="Model used for image generation.",
     )
     aspect_ratio: AspectRatioEnum = Field(

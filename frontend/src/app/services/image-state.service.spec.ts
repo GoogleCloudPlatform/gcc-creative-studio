@@ -31,6 +31,7 @@ describe('ImageStateService', () => {
   beforeEach(() => {
     try {
       localStorage.removeItem('image_state');
+      localStorage.removeItem('image_state_nb3_default_migrated_v1');
     } catch (e) {
       /* ignore */
     }
@@ -40,6 +41,7 @@ describe('ImageStateService', () => {
   afterEach(() => {
     try {
       localStorage.removeItem('image_state');
+      localStorage.removeItem('image_state_nb3_default_migrated_v1');
     } catch (e) {
       /* ignore */
     }
@@ -55,7 +57,7 @@ describe('ImageStateService', () => {
     const state = service.getState();
     expect(state.prompt).toBe('');
     expect(state.aspectRatio).toBe('1:1');
-    expect(state.model).toBe('gemini-3.1-flash-lite-image');
+    expect(state.model).toBe('gemini-nano-banana-3');
     expect(state.numberOfMedia).toBe(1);
   });
 
@@ -115,9 +117,12 @@ describe('ImageStateService', () => {
 
   it('should not crash if localStorage.getItem throws an error during initialization', () => {
     spyOn(localStorage, 'getItem').and.throwError('SecurityError');
+    const setItemSpy = spyOn(localStorage, 'setItem');
     const consoleSpy = spyOn(console, 'error');
     service = TestBed.inject(ImageStateService);
     expect(service.getState().prompt).toBe('');
+    expect(service.getState().model).toBe('gemini-nano-banana-3');
+    expect(setItemSpy).not.toHaveBeenCalled();
     expect(consoleSpy).toHaveBeenCalledWith(
       'Failed to load saved image state from localStorage',
       jasmine.any(Error),
@@ -156,6 +161,7 @@ describe('ImageStateService', () => {
   });
 
   it('should clamp unsupported saved 2K/4K resolution to 1K for 1K-only models', () => {
+    localStorage.setItem('image_state_nb3_default_migrated_v1', '1');
     localStorage.setItem(
       'image_state',
       JSON.stringify({
@@ -174,7 +180,7 @@ describe('ImageStateService', () => {
     expect(service.getState().resolution).toBe('1K');
   });
 
-  it('should initialize NB3 toggle defaults while preserving #380 default model and 1K resolution', () => {
+  it('should initialize NB3 toggle defaults while preserving default image model and 1K resolution', () => {
     service = TestBed.inject(ImageStateService);
     const state = service.getState();
     expect(state.model).toBe(DEFAULT_IMAGE_MODEL_ID);
@@ -343,5 +349,112 @@ describe('ImageStateService', () => {
     expect(updated.composition).toBeNull();
     expect(updated.negativePrompt).toBe('');
     expect(updated.watermark).toBeFalse();
+  });
+
+  it('should migrate saved gemini-3.1-flash-lite-image once to gemini-nano-banana-3 and set migration flag', () => {
+    localStorage.setItem(
+      'image_state',
+      JSON.stringify({
+        prompt: 'existing prompt',
+        model: 'gemini-3.1-flash-lite-image',
+        resolution: '1K',
+      }),
+    );
+
+    service = TestBed.inject(ImageStateService);
+    expect(service.getState().model).toBe('gemini-nano-banana-3');
+    expect(service.getState().resolution).toBe('1K');
+    expect(service.getState().prompt).toBe('existing prompt');
+
+    const persisted = JSON.parse(localStorage.getItem('image_state') || '{}');
+    expect(persisted.model).toBe('gemini-nano-banana-3');
+    expect(persisted.resolution).toBe('1K');
+    expect(localStorage.getItem('image_state_nb3_default_migrated_v1')).toBe(
+      '1',
+    );
+  });
+
+  it('should preserve saved non-default model on first load and set migration flag', () => {
+    localStorage.setItem(
+      'image_state',
+      JSON.stringify({
+        model: 'gemini-3-pro-image',
+        resolution: '2K',
+      }),
+    );
+
+    service = TestBed.inject(ImageStateService);
+    expect(service.getState().model).toBe('gemini-3-pro-image');
+    expect(localStorage.getItem('image_state_nb3_default_migrated_v1')).toBe(
+      '1',
+    );
+  });
+
+  it('should preserve gemini-3.1-flash-lite-image when migration flag is already set', () => {
+    localStorage.setItem('image_state_nb3_default_migrated_v1', '1');
+    localStorage.setItem(
+      'image_state',
+      JSON.stringify({
+        model: 'gemini-3.1-flash-lite-image',
+        resolution: '1K',
+      }),
+    );
+
+    service = TestBed.inject(ImageStateService);
+    expect(service.getState().model).toBe('gemini-3.1-flash-lite-image');
+  });
+
+  it('should start brand-new users on gemini-nano-banana-3, set migration flag, and keep explicit switch to Flash Lite across reloads', () => {
+    service = TestBed.inject(ImageStateService);
+    expect(service.getState().model).toBe('gemini-nano-banana-3');
+    expect(localStorage.getItem('image_state_nb3_default_migrated_v1')).toBe(
+      '1',
+    );
+
+    service.updateState({model: 'gemini-3.1-flash-lite-image'});
+    const reloaded = new ImageStateService();
+    expect(reloaded.getState().model).toBe('gemini-3.1-flash-lite-image');
+  });
+
+  it('should handle partial-write failure during migration without throwing or setting migration flag', () => {
+    localStorage.setItem(
+      'image_state',
+      JSON.stringify({
+        model: 'gemini-3.1-flash-lite-image',
+        resolution: '1K',
+      }),
+    );
+    const setItemSpy = spyOn(localStorage, 'setItem').and.callFake(
+      (key: string) => {
+        if (key === 'image_state') {
+          throw new Error('QuotaExceededError');
+        }
+      },
+    );
+
+    expect(() => {
+      service = new ImageStateService();
+    }).not.toThrow();
+    expect(service.getState().model).toBe('gemini-nano-banana-3');
+    expect(
+      localStorage.getItem('image_state_nb3_default_migrated_v1'),
+    ).toBeNull();
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    expect(setItemSpy).toHaveBeenCalledWith('image_state', jasmine.any(String));
+  });
+
+  it('should fall back to gemini-nano-banana-3 on corrupt JSON, set migration flag, and keep later Flash Lite selection across reloads', () => {
+    localStorage.setItem('image_state', 'invalid { json');
+    spyOn(console, 'error');
+
+    service = TestBed.inject(ImageStateService);
+    expect(service.getState().model).toBe('gemini-nano-banana-3');
+    expect(localStorage.getItem('image_state_nb3_default_migrated_v1')).toBe(
+      '1',
+    );
+
+    service.updateState({model: 'gemini-3.1-flash-lite-image'});
+    const reloaded = new ImageStateService();
+    expect(reloaded.getState().model).toBe('gemini-3.1-flash-lite-image');
   });
 });

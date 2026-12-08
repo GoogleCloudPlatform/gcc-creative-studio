@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import {DEFAULT_IMAGE_MODEL_ID} from '../../common/config/model-config';
 import {NodeTypes, WorkflowStep} from '../workflow.models';
 import {PREDEFINED_WORKFLOW_TEMPLATES} from './predefined-templates.constant';
 
@@ -78,6 +79,22 @@ describe('PREDEFINED_WORKFLOW_TEMPLATES', () => {
       expect(step.inputs)
         .withContext(step.stepId)
         .toEqual(jasmine.objectContaining({output_folder: null}));
+    });
+  });
+
+  it('uses DEFAULT_IMAGE_MODEL_ID on every Image step', () => {
+    const imageSteps = PREDEFINED_WORKFLOW_TEMPLATES.flatMap(
+      template => template.steps,
+    ).filter(step => step.type === NodeTypes.IMAGE);
+
+    expect(imageSteps.length).toBeGreaterThan(0);
+    imageSteps.forEach(step => {
+      expect(step.settings['model'])
+        .withContext(step.stepId)
+        .toBe(DEFAULT_IMAGE_MODEL_ID);
+      expect(step.settings['model'])
+        .withContext(step.stepId)
+        .toBe('gemini-nano-banana-3');
     });
   });
 });

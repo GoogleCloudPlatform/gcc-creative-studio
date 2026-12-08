@@ -30,6 +30,8 @@ import {
 } from '../common/models/search.model';
 
 const STORAGE_KEY = 'image_state';
+const NB3_DEFAULT_MIGRATION_KEY = 'image_state_nb3_default_migrated_v1';
+const PREVIOUS_DEFAULT_IMAGE_MODEL_ID = 'gemini-3.1-flash-lite-image';
 
 export type ImageResolution = ResolutionTier;
 
@@ -172,14 +174,32 @@ export class ImageStateService {
 
     let savedState: ImageState | null = null;
     if (typeof localStorage !== 'undefined') {
+      let storageReadable = true;
+      let hasMigrated = false;
+      let saved: string | null = null;
+      let didMigrate = false;
+      let migrationPersisted = true;
+
       try {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) {
+        hasMigrated = localStorage.getItem(NB3_DEFAULT_MIGRATION_KEY) === '1';
+        saved = localStorage.getItem(STORAGE_KEY);
+      } catch (e) {
+        storageReadable = false;
+        console.error('Failed to load saved image state from localStorage', e);
+      }
+
+      if (saved) {
+        try {
           const parsed = JSON.parse(saved);
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            didMigrate =
+              !hasMigrated &&
+              normalizeImageModelId(parsed.model) ===
+                PREVIOUS_DEFAULT_IMAGE_MODEL_ID;
             savedState = this.normalizeState({
               ...this.initialState,
               ...parsed,
+              model: didMigrate ? DEFAULT_IMAGE_MODEL_ID : parsed.model,
               referenceVideo: null,
               externalUrl: null,
             });
@@ -205,12 +225,30 @@ export class ImageStateService {
                 localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
               } catch {
                 // Ignore storage write-back failures on restricted browsers.
+                if (didMigrate) {
+                  migrationPersisted = false;
+                }
               }
             }
           }
+        } catch (e) {
+          console.error(
+            'Failed to load saved image state from localStorage',
+            e,
+          );
         }
-      } catch (e) {
-        console.error('Failed to load saved image state from localStorage', e);
+      }
+
+      if (
+        !hasMigrated &&
+        storageReadable &&
+        (!didMigrate || migrationPersisted)
+      ) {
+        try {
+          localStorage.setItem(NB3_DEFAULT_MIGRATION_KEY, '1');
+        } catch {
+          // Ignore storage write failures on restricted browsers.
+        }
       }
     }
     if (savedState) {
