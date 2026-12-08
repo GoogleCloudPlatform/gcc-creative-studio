@@ -92,6 +92,26 @@ GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE = (
 )
 
 
+def build_gemini_image_prompt(
+    prompt: str,
+    *,
+    has_reference_images: bool,
+    preserve_reference_text: bool = True,
+) -> str:
+    """Appends verbatim label/typography fidelity guidance for Gemini i2i.
+
+    Leaves text-to-image prompts, opted-out callers (e.g. upscaling), and
+    prompts that already contain the fidelity directive untouched.
+    """
+    if not has_reference_images or not preserve_reference_text:
+        return prompt
+    if GEMINI_I2I_TEXT_PRESERVATION_HEADER in prompt:
+        return prompt
+    if not prompt.strip():
+        return GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE
+    return f"{prompt}\n\n{GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE}"
+
+
 class ResponseMimeTypeEnum(str, Enum):
     JSON = "application/json"
     TEXT = "text/plain"
