@@ -913,4 +913,382 @@ describe('MediaLightboxComponent', () => {
       expect(cancelSpy).toHaveBeenCalledWith(1);
     });
   });
+
+  describe('alpha checkerboard background', () => {
+    it('applies alpha-checkerboard class for hasAlpha and TRANSPARENT backgroundMode only (not opaque PNGs)', () => {
+      const mountItem = (item: Record<string, unknown>) => {
+        component.mediaItem = {
+          id: 90,
+          workspaceId: 1,
+          createdAt: '2026-12-07T00:00:00Z',
+          presignedUrls: ['https://example.com/90.png'],
+          metadata: {},
+          ...item,
+        } as any;
+        component.ngOnChanges({
+          mediaItem: new SimpleChange(undefined, component.mediaItem, false),
+        });
+        fixture.detectChanges();
+        return fixture.nativeElement.querySelector(
+          '.main-media-container',
+        ) as HTMLElement;
+      };
+
+      const opaquePngStage = mountItem({
+        mimeType: 'image/png',
+        hasAlpha: false,
+      });
+      expect(component.hasAlphaCheckerboard).toBeFalse();
+      expect(
+        opaquePngStage.classList.contains('alpha-checkerboard'),
+      ).toBeFalse();
+
+      const transparentModeStage = mountItem({
+        mimeType: 'image/png',
+        hasAlpha: false,
+        backgroundMode: 'TRANSPARENT',
+      });
+      expect(component.hasAlphaCheckerboard).toBeTrue();
+      expect(
+        transparentModeStage.classList.contains('alpha-checkerboard'),
+      ).toBeTrue();
+
+      const jpgAlphaStage = mountItem({mimeType: 'image/jpeg', hasAlpha: true});
+      expect(component.hasAlphaCheckerboard).toBeTrue();
+      expect(jpgAlphaStage.classList.contains('alpha-checkerboard')).toBeTrue();
+
+      const jpgOpaqueStage = mountItem({
+        mimeType: 'image/jpeg',
+        hasAlpha: false,
+      });
+      expect(component.hasAlphaCheckerboard).toBeFalse();
+      expect(
+        jpgOpaqueStage.classList.contains('alpha-checkerboard'),
+      ).toBeFalse();
+
+      const videoStage = mountItem({
+        mimeType: 'video/mp4',
+        hasAlpha: true,
+      });
+      expect(component.hasAlphaCheckerboard).toBeFalse();
+      expect(videoStage.classList.contains('alpha-checkerboard')).toBeFalse();
+    });
+  });
+
+  describe('NB3 multi-output batchItems slide target resolution', () => {
+    it('routes seeMoreInfo, copyLink, tags, move, and promote to the selected batch child (with partial-failure offset)', () => {
+      const clipboard = TestBed.inject(Clipboard);
+      const tagsService = TestBed.inject(TagsService);
+      const folderService = TestBed.inject(FolderService);
+      const promoteLauncher = TestBed.inject(PromoteLauncherService);
+      const copySpy = spyOn(clipboard, 'copy');
+      const openSpy = spyOn(window, 'open');
+      const bulkAssignSpy = spyOn(tagsService, 'bulkAssign').and.returnValue(
+        of(null as any),
+      );
+      const moveItemsSpy = spyOn(folderService, 'moveItems').and.returnValue(
+        of({total_moved: 1} as any),
+      );
+      const promoteSpy = spyOn(
+        promoteLauncher,
+        'openPromoteDialog',
+      ).and.returnValue(of({} as any));
+
+      component.mediaItem = {
+        id: 202,
+        workspaceId: 1,
+        folderId: 5,
+        mimeType: 'image/png',
+        status: 'completed',
+        gcsUris: ['gs://bucket/202.png', 'gs://bucket/203.png'],
+        presignedUrls: [
+          'https://example.com/202.png',
+          'https://example.com/203.png',
+        ],
+        batchItems: [
+          {
+            id: 201,
+            workspaceId: 1,
+            status: 'failed',
+            gcsUris: [],
+            presignedUrls: [],
+          },
+          {
+            id: 202,
+            workspaceId: 1,
+            folderId: 5,
+            status: 'completed',
+            gcsUris: ['gs://bucket/202.png'],
+            presignedUrls: ['https://example.com/202.png'],
+            titles: ['Slide 0'],
+          },
+          {
+            id: 203,
+            workspaceId: 1,
+            folderId: 5,
+            status: 'completed',
+            gcsUris: ['gs://bucket/203.png'],
+            presignedUrls: ['https://example.com/203.png'],
+            titles: ['Slide 1'],
+          },
+        ],
+      } as any;
+      component.ngOnChanges({
+        mediaItem: new SimpleChange(undefined, component.mediaItem, false),
+      });
+      component.selectMedia(1);
+
+      const target = component.resolveSelectedBatchTarget();
+      expect(target?.id).toBe(203);
+      expect(target?.mediaIndex).toBe(0);
+
+      component.seeMoreInfo();
+      expect(openSpy).toHaveBeenCalledWith('/gallery/203', '_blank');
+
+      component.copyLink();
+      expect(copySpy).toHaveBeenCalledWith(
+        `${window.location.origin}/gallery/203`,
+      );
+
+      spyOn(component.dialog, 'open').and.returnValues(
+        {afterClosed: () => of(['tag-a'])} as MatDialogRef<any>,
+        {
+          afterClosed: () =>
+            of({destinationFolderId: 9, destinationName: 'Campaign'}),
+        } as MatDialogRef<any>,
+      );
+
+      component.openAssignTagsDialog();
+      expect(bulkAssignSpy).toHaveBeenCalledWith(1, [203], 'media_item', [
+        'tag-a',
+      ]);
+
+      component.openBatchMoveDialog();
+      expect(moveItemsSpy).toHaveBeenCalledWith(
+        jasmine.objectContaining({
+          workspaceId: 1,
+          mediaItemIds: [203],
+          destinationFolderId: 9,
+        }),
+      );
+
+      component.openPromoteDialog();
+      expect(promoteSpy).toHaveBeenCalledWith(
+        jasmine.objectContaining({
+          sourceWorkspaceId: 1,
+          items: [{id: 203, type: 'media_item'}],
+          itemLabel: 'Slide 1',
+        }),
+      );
+    });
+
+    it('preserves explicit null folderId when moving a batch child to root and back to parent folder', () => {
+      const folderService = TestBed.inject(FolderService);
+      const moveItemsSpy = spyOn(folderService, 'moveItems').and.returnValue(
+        of({total_moved: 1} as any),
+      );
+      component.mediaItem = {
+        id: 301,
+        workspaceId: 1,
+        folderId: 5,
+        status: 'completed',
+        presignedUrls: [
+          'https://example.com/301.png',
+          'https://example.com/302.png',
+        ],
+        batchItems: [
+          {
+            id: 301,
+            workspaceId: 1,
+            folderId: 5,
+            status: 'completed',
+            presignedUrls: ['https://example.com/301.png'],
+          },
+          {
+            id: 302,
+            workspaceId: 1,
+            folderId: 5,
+            status: 'completed',
+            presignedUrls: ['https://example.com/302.png'],
+          },
+        ],
+      } as any;
+      component.selectMedia(1);
+
+      const dialogSpy = spyOn(component.dialog, 'open').and.returnValues(
+        {
+          afterClosed: () =>
+            of({destinationFolderId: null, destinationName: 'All Media'}),
+        } as MatDialogRef<any>,
+        {
+          afterClosed: () =>
+            of({destinationFolderId: 5, destinationName: 'Original'}),
+        } as MatDialogRef<any>,
+      );
+
+      // Move child 302 to root (null).
+      component.openBatchMoveDialog();
+      expect((component.mediaItem as any).batchItems[1].folderId).toBeNull();
+      expect(moveItemsSpy).toHaveBeenCalledWith(
+        jasmine.objectContaining({
+          mediaItemIds: [302],
+          destinationFolderId: null,
+        }),
+      );
+
+      // Re-open dialog: must pass currentFolderId: null and allow moving back to folder 5.
+      moveItemsSpy.calls.reset();
+      component.openBatchMoveDialog();
+      expect(dialogSpy.calls.mostRecent().args[1]?.data).toEqual(
+        jasmine.objectContaining({currentFolderId: null}),
+      );
+      expect(moveItemsSpy).toHaveBeenCalledWith(
+        jasmine.objectContaining({
+          mediaItemIds: [302],
+          destinationFolderId: 5,
+        }),
+      );
+      expect((component.mediaItem as any).batchItems[1].folderId).toBe(5);
+    });
+
+    it('updates workspaceScope, folderId, isInPersonalWorkspace, and canEditItemWorkspace per selected batch child', () => {
+      component.mediaItem = {
+        id: 401,
+        workspaceId: 1,
+        workspaceScope: WorkspaceScope.PERSONAL,
+        folderId: 5,
+        status: 'completed',
+        presignedUrls: [
+          'https://example.com/401.png',
+          'https://example.com/402.png',
+        ],
+        batchItems: [
+          {
+            id: 401,
+            workspaceId: 1,
+            workspaceScope: WorkspaceScope.PERSONAL,
+            folderId: 5,
+            status: 'completed',
+            presignedUrls: ['https://example.com/401.png'],
+          },
+          {
+            id: 402,
+            workspaceId: 1,
+            workspaceScope: WorkspaceScope.PERSONAL,
+            folderId: 5,
+            status: 'completed',
+            presignedUrls: ['https://example.com/402.png'],
+          },
+        ],
+      } as any;
+      component.selectMedia(1);
+      expect(component.isInPersonalWorkspace).toBeTrue();
+      expect(component.canEditItemWorkspace).toBeTrue();
+
+      const dialogSpy = spyOn(component.dialog, 'open').and.returnValue({
+        afterClosed: () =>
+          of({destinationWorkspaceId: 20, destinationName: 'Team Viewer'}),
+      } as MatDialogRef<any>);
+      component.openBatchMoveDialog();
+
+      const movedChild = (component.mediaItem as any).batchItems[1];
+      expect(movedChild.workspaceId).toBe(20);
+      expect(movedChild.folderId).toBeNull();
+      expect(movedChild.workspaceScope).toBe(WorkspaceScope.PRIVATE);
+      expect(component.isInPersonalWorkspace).toBeFalse();
+      expect(component.canEditItemWorkspace).toBeFalse();
+
+      // Re-opening move dialog on moved child does not inherit parent folderId 5.
+      dialogSpy.and.returnValue({
+        afterClosed: () => of(null),
+      } as MatDialogRef<any>);
+      component.openBatchMoveDialog();
+      expect(dialogSpy.calls.mostRecent().args[1]?.data).toEqual(
+        jasmine.objectContaining({workspaceId: 20, currentFolderId: null}),
+      );
+
+      // Switching back to slide 0 still reflects primary personal item permissions.
+      component.selectMedia(0);
+      expect(component.isInPersonalWorkspace).toBeTrue();
+      expect(component.canEditItemWorkspace).toBeTrue();
+    });
+
+    it('preserves TagModel shape on save, isolates distinct batch child tags, and pre-selects saved tags on re-open', () => {
+      const tagsService = TestBed.inject(TagsService);
+      spyOn(tagsService, 'bulkAssign').and.returnValue(of(null as any));
+      const parentTag = {id: 1, name: 'parent-only', color: '#ff0000'};
+      const existingChildTag = {id: 2, name: 'hero', color: '#00ff00'};
+      component.mediaItem = {
+        id: 501,
+        workspaceId: 1,
+        tags: [parentTag],
+        status: 'completed',
+        presignedUrls: [
+          'https://example.com/501.png',
+          'https://example.com/502.png',
+        ],
+        batchItems: [
+          {
+            id: 501,
+            workspaceId: 1,
+            tags: [parentTag],
+            status: 'completed',
+            presignedUrls: ['https://example.com/501.png'],
+          },
+          {
+            id: 502,
+            workspaceId: 1,
+            tags: [existingChildTag],
+            status: 'completed',
+            presignedUrls: ['https://example.com/502.png'],
+          },
+        ],
+      } as any;
+      component.selectMedia(1);
+
+      const dialogSpy = spyOn(component.dialog, 'open').and.returnValues(
+        {
+          afterClosed: () => of(['hero', 'child-tag']),
+        } as MatDialogRef<any>,
+        {
+          afterClosed: () => of(null),
+        } as MatDialogRef<any>,
+        {
+          afterClosed: () => of(['parent-only', 'approved']),
+        } as MatDialogRef<any>,
+      );
+
+      // Distinct batch child preserves existing TagModel object, maps new name to {name}, and never inherits parent tags.
+      component.openAssignTagsDialog();
+      expect(dialogSpy.calls.mostRecent().args[1]?.data).toEqual(
+        jasmine.objectContaining({assetId: 502, existingTags: ['hero']}),
+      );
+      expect((component.mediaItem as any).batchItems[1].tags).toEqual([
+        existingChildTag,
+        {name: 'child-tag'},
+      ]);
+      expect((component.mediaItem as any).tags).toEqual([parentTag]);
+
+      // Re-opening dialog on child pre-selects saved tag names cleanly.
+      component.openAssignTagsDialog();
+      expect(dialogSpy.calls.mostRecent().args[1]?.data).toEqual(
+        jasmine.objectContaining({
+          assetId: 502,
+          existingTags: ['hero', 'child-tag'],
+        }),
+      );
+
+      // Primary item preserves TagModel objects on both mediaItem and batchItems[0].
+      component.selectMedia(0);
+      component.openAssignTagsDialog();
+      expect((component.mediaItem as any).tags).toEqual([
+        parentTag,
+        {name: 'approved'},
+      ]);
+      expect((component.mediaItem as any).batchItems[0].tags).toEqual([
+        parentTag,
+        {name: 'approved'},
+      ]);
+    });
+  });
 });

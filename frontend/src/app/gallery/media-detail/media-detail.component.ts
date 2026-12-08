@@ -55,7 +55,11 @@ import {PromoteLauncherService} from '../../common/services/promote-launcher.ser
 import {WorkspaceStateService} from '../../services/workspace/workspace-state.service';
 import {FolderService} from '../../common/services/folder.service';
 import {FolderBreadcrumb} from '../../common/models/folder.model';
-import {MODEL_CONFIGS} from '../../common/config/model-config';
+import {
+  MODEL_CONFIGS,
+  isNanoBanana3Model,
+  normalizeImageModelId,
+} from '../../common/config/model-config';
 import {DEFAULT_OMNI_MODEL} from '../../services/video-state.service';
 
 /**
@@ -563,6 +567,22 @@ export class MediaDetailComponent implements OnDestroy {
     return (this.mediaItem as any)?.metadata?.assetType === 'youtube_video';
   }
 
+  get displayModelName(): string {
+    const rawModel = this.mediaItem?.model;
+    if (!rawModel) {
+      return 'N/A';
+    }
+    if (!isNanoBanana3Model(rawModel)) {
+      return rawModel;
+    }
+    const normalized = normalizeImageModelId(rawModel);
+    return (
+      MODEL_CONFIGS.find(m => m.value === normalized)
+        ?.viewValue.replace(/\s+/g, ' ')
+        .trim() || normalized
+    );
+  }
+
   constructor(
     private route: ActivatedRoute,
     private router: Router,
@@ -940,30 +960,70 @@ export class MediaDetailComponent implements OnDestroy {
   }
 
   generateWithThisImage(index: number): void {
-    if (!this.mediaItem) {
+    const item = this.mediaItem;
+    if (!item) {
       return;
     }
 
-    const sourceMediaItem: SourceMediaItemLink = {
-      mediaItemId: this.mediaItem.id,
+    const meta = item.metadata as Record<string, unknown> | undefined;
+    const raw = item.rawData as Record<string, unknown> | undefined;
+    const rec = item as unknown as Record<string, unknown>;
+    const rawModel = item.model ?? (meta?.['model'] as string | undefined);
+    const model = rawModel
+      ? normalizeImageModelId(rawModel) || undefined
+      : undefined;
+    const fmt = String(item.outputFormat ?? raw?.['outputFormat'] ?? '')
+      .toUpperCase()
+      .replace('IMAGE/', '');
+    const srcLink: SourceMediaItemLink = {
+      mediaItemId: item.id,
       mediaIndex: index,
       role: 'input',
     };
 
-    const navigationExtras: NavigationExtras = {
-      state: {
-        remixState: {
-          sourceMediaItems: [sourceMediaItem],
-          parentMediaItemId:
-            this.mediaItem.itemType === 'media_item'
-              ? this.mediaItem.id
-              : undefined,
-          prompt: this.mediaItem.prompt,
-          previewUrl: this.mediaItem.presignedUrls?.[index],
-        },
-      },
+    const remixState: Record<string, unknown> = {
+      ...(item.itemType === 'source_asset'
+        ? {sourceAssetIds: [item.id]}
+        : {sourceMediaItems: [srcLink], parentMediaItemId: item.id}),
+      prompt: item.originalPrompt || item.prompt,
+      previewUrl: item.presignedUrls?.[index] ?? item.presignedUrls?.[0],
+      ...(model ? {model, generationModel: model} : {}),
+      outputFormat:
+        fmt === 'PNG' || fmt === 'JPEG' || fmt === 'AUTO' ? fmt : undefined,
+      background:
+        item.backgroundMode ?? raw?.['background'] ?? raw?.['backgroundMode'],
+      colorAndTone:
+        item.colorAndTone ?? meta?.['colorAndTone'] ?? meta?.['color_and_tone'],
+      useBrandGuidelines:
+        item.useBrandGuidelines ??
+        raw?.['useBrandGuidelines'] ??
+        raw?.['use_brand_guidelines'],
+      enhancePrompt:
+        item.enhancePrompt ?? raw?.['enhancePrompt'] ?? raw?.['enhance_prompt'],
     };
-    void this.router.navigate(['/'], navigationExtras);
+
+    for (const k of [
+      'aspectRatio',
+      'resolution',
+      'thinkingLevel',
+      'negativePrompt',
+      'style',
+      'lighting',
+      'composition',
+    ]) {
+      remixState[k] = rec[k] ?? meta?.[k] ?? raw?.[k];
+    }
+
+    for (const k of [
+      'ultraHighReferenceDetail',
+      'googleSearch',
+      'imageSearch',
+      'urlContext',
+    ]) {
+      remixState[k] = Boolean(rec[k] ?? meta?.[k] ?? raw?.[k]);
+    }
+
+    void this.router.navigate(['/'], {state: {remixState}});
   }
 
   generateVideoWithImage(event: {role: 'start' | 'end'; index: number}): void {
