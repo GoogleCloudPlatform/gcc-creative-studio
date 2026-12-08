@@ -52,7 +52,10 @@ import {
   ASPECT_RATIO_LABELS,
   ASPECT_RATIO_SQUARE,
   MODEL_CONFIGS,
+  NANO_BANANA_3_MODEL_ID,
   getSupportedModelDurations,
+  isNanoBanana3Model,
+  normalizeImageModelId,
   normalizeTextModelId,
 } from '../../../../common/config/model-config';
 import {
@@ -307,6 +310,8 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   private settingsSubscription?: Subscription;
   private inputModeSubscription?: Subscription;
   private modeSubscription?: Subscription;
+  private upscaleResolutionSubscription?: Subscription;
+  private imageNb3Subscription?: Subscription;
   private inputsSubscription?: Subscription;
   private collapsedSubscription?: Subscription;
   private loopItemTypeSubscription?: Subscription;
@@ -607,6 +612,8 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
     if (this.modeSubscription) {
       this.modeSubscription.unsubscribe();
     }
+    this.upscaleResolutionSubscription?.unsubscribe();
+    this.imageNb3Subscription?.unsubscribe();
     if (this.inputsSubscription) {
       this.inputsSubscription.unsubscribe();
     }
@@ -768,6 +775,11 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
           if (normalizedModel && normalizedModel !== modelControl?.value) {
             modelControl?.setValue(normalizedModel, {emitEvent: false});
           }
+        } else if (this.localConfig.type === NodeTypes.IMAGE) {
+          const normalizedModel = normalizeImageModelId(modelControl?.value);
+          if (normalizedModel && normalizedModel !== modelControl?.value) {
+            modelControl?.setValue(normalizedModel, {emitEvent: false});
+          }
         }
         if (this.settingsSubscription) {
           this.settingsSubscription.unsubscribe();
@@ -807,6 +819,28 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
 
         // Initial update
         this.updateImageModeConfig(modeControl?.value);
+      }
+
+      this.upscaleResolutionSubscription?.unsubscribe();
+      if (
+        this.localConfig.type === NodeTypes.IMAGE &&
+        settings.contains('upscale_resolution')
+      ) {
+        this.upscaleResolutionSubscription = settings
+          .get('upscale_resolution')
+          ?.valueChanges.subscribe(() => {
+            this.updateImageModeConfig(
+              settings.get('mode')?.value ?? 'generate_image',
+            );
+          });
+      }
+
+      this.imageNb3Subscription?.unsubscribe();
+      if (this.localConfig.type === NodeTypes.IMAGE) {
+        this.imageNb3Subscription = settings.valueChanges.subscribe(() => {
+          this.syncNb3ImageConstraints();
+        });
+        this.syncNb3ImageConstraints();
       }
 
       this.folderPickerMimeType.set(this.getFolderPickerMimeType());
@@ -869,8 +903,11 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   ): void {
     if (!modelValue) return;
 
-    // Find config in MODEL_CONFIGS
-    const modelConfig = MODEL_CONFIGS.find(c => c.value === modelValue);
+    // Find config in MODEL_CONFIGS (normalizing NB3 aliases for capability lookup)
+    const lookupValue = isNanoBanana3Model(modelValue)
+      ? NANO_BANANA_3_MODEL_ID
+      : modelValue;
+    const modelConfig = MODEL_CONFIGS.find(c => c.value === lookupValue);
 
     if (!modelConfig) return;
 
@@ -1072,6 +1109,11 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
     }
 
     this.updateInputVisibility();
+    if (this.localConfig.type === NodeTypes.IMAGE) {
+      this.updateImageModeConfig(
+        this.stepForm.get('settings.mode')?.value ?? 'generate_image',
+      );
+    }
   }
 
   private notifyTrimmedReferences(
@@ -1287,57 +1329,73 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
     });
   }
 
+  get isLegacyUpscaleStep(): boolean {
+    if (this.localConfig?.type !== NodeTypes.IMAGE) {
+      return false;
+    }
+    const mode = this.stepForm?.get('settings.mode')?.value;
+    if (mode !== 'upscale_image') {
+      return false;
+    }
+    const upscaleFactor = this.stepForm?.get('settings.upscale_factor')?.value;
+    const upscaleResolution = this.stepForm?.get(
+      'settings.upscale_resolution',
+    )?.value;
+    return Boolean(upscaleFactor) && !upscaleResolution;
+  }
+
   private updateImageModeConfig(mode: string | null): void {
     if (!mode || this.localConfig.type !== 'image') return;
-
-    // Define visibility and requirement maps per mode
+    const modelValue = this.stepForm.get('settings.model')?.value as
+      | string
+      | null
+      | undefined;
+    const isNb3 = isNanoBanana3Model(modelValue);
+    const cfg = MODEL_CONFIGS.find(
+      c => c.value === (isNb3 ? NANO_BANANA_3_MODEL_ID : modelValue),
+    );
+    const [isGenOrEdit, isUpscale, isEdit, isVto] = [
+      mode === 'generate_image' || mode === 'edit_image',
+      mode === 'upscale_image',
+      mode === 'edit_image',
+      mode === 'virtual_try_on',
+    ];
+    const nb3Gen = isGenOrEdit && isNb3;
+    const hasUpscaleRes = Boolean(
+      this.stepForm.get('settings.upscale_resolution')?.value,
+    );
     const inputVisibility: Record<
       string,
       {visible: boolean; required: boolean}
     > = {
-      prompt: {
-        visible: mode === 'generate_image' || mode === 'edit_image',
-        required: mode === 'generate_image' || mode === 'edit_image',
-      },
-      input_images: {
-        visible: mode === 'edit_image',
-        required: mode === 'edit_image',
-      },
-      input_image: {
-        visible: mode === 'upscale_image',
-        required: mode === 'upscale_image',
-      },
-      model_image: {
-        visible: mode === 'virtual_try_on',
-        required: mode === 'virtual_try_on',
-      },
-      top_image: {
-        visible: mode === 'virtual_try_on',
-        required: false,
-      },
-      bottom_image: {
-        visible: mode === 'virtual_try_on',
-        required: false,
-      },
-      dress_image: {
-        visible: mode === 'virtual_try_on',
-        required: false,
-      },
-      shoes_image: {
-        visible: mode === 'virtual_try_on',
-        required: false,
-      },
+      prompt: {visible: isGenOrEdit, required: isGenOrEdit},
+      input_images: {visible: isEdit, required: isEdit},
+      input_image: {visible: isUpscale, required: isUpscale},
+      model_image: {visible: isVto, required: isVto},
+      top_image: {visible: isVto, required: false},
+      bottom_image: {visible: isVto, required: false},
+      dress_image: {visible: isVto, required: false},
+      shoes_image: {visible: isVto, required: false},
     };
-
     const settingVisibility: Record<string, boolean> = {
       mode: true,
-      model: mode === 'generate_image' || mode === 'edit_image',
-      aspect_ratio: mode === 'generate_image' || mode === 'edit_image',
-      resolution: mode === 'generate_image' || mode === 'edit_image',
-      brand_guidelines: mode === 'generate_image' || mode === 'edit_image',
-      upscale_factor: mode === 'upscale_image',
-      enhance_input_image: mode === 'upscale_image',
-      image_preservation_factor: mode === 'upscale_image',
+      model: isGenOrEdit,
+      aspect_ratio: isGenOrEdit,
+      resolution: isGenOrEdit,
+      brand_guidelines: isGenOrEdit,
+      background: nb3Gen,
+      output_format: nb3Gen,
+      thinking_level: nb3Gen,
+      ultra_high_reference_detail: nb3Gen,
+      google_search:
+        isGenOrEdit &&
+        (isNb3 || Boolean(cfg?.capabilities.supportsGoogleSearch)),
+      image_search: nb3Gen,
+      url_context: Boolean(nb3Gen && cfg?.capabilities?.supportsUrlContext),
+      upscale_resolution: isUpscale,
+      upscale_factor: isUpscale && !hasUpscaleRes,
+      enhance_input_image: isUpscale,
+      image_preservation_factor: isUpscale,
     };
 
     // Update inputs
@@ -1402,7 +1460,33 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
       }
     }
 
+    this.syncNb3ImageConstraints();
     this.updateCompatibleOutputs();
+  }
+
+  private syncNb3ImageConstraints(): void {
+    if (this.localConfig?.type !== NodeTypes.IMAGE || !this.stepForm) return;
+    const settings = this.stepForm.get('settings') as FormGroup | null;
+    if (!settings) return;
+    const mode = settings.get('mode')?.value ?? 'generate_image';
+    const isNb3 = isNanoBanana3Model(settings.get('model')?.value);
+    const nb3Gen =
+      (mode === 'generate_image' || mode === 'edit_image') && isNb3;
+
+    const bg = settings.get('background')?.value;
+    const fmtCtrl = settings.get('output_format');
+    const fmtSet = this.localConfig.settings.find(
+      s => s.name === 'output_format',
+    );
+    const requirePng = nb3Gen && bg === 'TRANSPARENT';
+    if (fmtSet?.options) {
+      fmtSet.options.forEach(o => {
+        if (o.value === 'JPEG') o.disabled = requirePng;
+      });
+    }
+    if (requirePng && fmtCtrl?.value === 'JPEG') {
+      fmtCtrl.setValue('PNG', {emitEvent: false});
+    }
   }
 
   private initializeLoopStep(settings: FormGroup): void {

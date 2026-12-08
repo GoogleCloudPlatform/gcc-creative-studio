@@ -48,6 +48,12 @@ import {
   handleErrorSnackbar,
   handleSuccessSnackbar,
 } from '../../utils/handleMessageSnackbar';
+import {
+  isNanoBanana3Model,
+  MODEL_CONFIGS,
+  NANO_BANANA_3_MODEL_ID,
+  normalizeImageModelId,
+} from '../../common/config/model-config';
 import {isSameDefinition} from '../utils/workflow-definition.util';
 import {MediaResolutionService} from '../shared/media-resolution.service';
 import {
@@ -1908,7 +1914,7 @@ export class WorkflowEditorComponent
     const stepControl = this.stepsArray.at(index);
     if (!stepControl) return;
 
-    const stepData = JSON.parse(JSON.stringify(stepControl.value));
+    const stepData = JSON.parse(JSON.stringify(stepControl.getRawValue()));
 
     // Generate new ID and reset status
     stepData.stepId = `node_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -2635,6 +2641,75 @@ export class WorkflowEditorComponent
         }
 
         newStep.inputs = newInputs;
+      }
+      if (newStep.type === NodeTypes.IMAGE && newStep.settings) {
+        const s = {...newStep.settings};
+        for (const k of [
+          'upscale_resolution',
+          'background',
+          'output_format',
+          'thinking_level',
+          'image_preservation_factor',
+        ]) {
+          if (
+            s[k] === '' ||
+            (k !== 'image_preservation_factor' && s[k] === undefined)
+          )
+            s[k] = null;
+        }
+        const mode = (s['mode'] as string | undefined) ?? 'generate_image';
+        const isGenOrEdit = mode === 'generate_image' || mode === 'edit_image';
+        if (typeof s['model'] === 'string' && s['model'].trim()) {
+          s['model'] = normalizeImageModelId(s['model']);
+        }
+        const model = s['model'] as string | null | undefined;
+        const isNb3 = isNanoBanana3Model(model);
+        const nb3Gen = isGenOrEdit && isNb3;
+        const cfg = MODEL_CONFIGS.find(
+          c => c.value === (isNb3 ? NANO_BANANA_3_MODEL_ID : model),
+        );
+        if (!isGenOrEdit || !cfg?.capabilities.supportsGoogleSearch) {
+          s['google_search'] = false;
+        }
+        if (!nb3Gen) {
+          Object.assign(s, {
+            background: null,
+            output_format: null,
+            thinking_level: null,
+            ultra_high_reference_detail: false,
+            image_search: false,
+            url_context: false,
+          });
+        } else {
+          if (!cfg?.capabilities?.supportsUrlContext) {
+            s['url_context'] = false;
+          }
+          for (const upperKey of ['background', 'thinking_level']) {
+            if (typeof s[upperKey] === 'string') {
+              const cleaned = s[upperKey].trim().toUpperCase();
+              s[upperKey] = cleaned || null;
+            }
+          }
+          if (typeof s['output_format'] === 'string') {
+            const cleanedFmt = s['output_format'].trim().toUpperCase();
+            if (!cleanedFmt) {
+              s['output_format'] = null;
+            } else if (cleanedFmt === 'IMAGE/PNG') {
+              s['output_format'] = 'PNG';
+            } else if (cleanedFmt === 'IMAGE/JPEG' || cleanedFmt === 'JPG') {
+              s['output_format'] = 'JPEG';
+            } else {
+              s['output_format'] = cleanedFmt;
+            }
+          }
+          if (
+            s['background'] === 'TRANSPARENT' &&
+            s['output_format'] === 'JPEG'
+          ) {
+            s['output_format'] = 'PNG';
+          }
+        }
+        newStep.settings = s;
       }
       return newStep;
     });

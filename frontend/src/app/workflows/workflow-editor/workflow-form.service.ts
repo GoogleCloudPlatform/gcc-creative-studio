@@ -25,7 +25,11 @@ import {
 } from '@angular/forms';
 import {BehaviorSubject, Observable, Subject} from 'rxjs';
 import {distinctUntilChanged, map, pairwise, startWith} from 'rxjs/operators';
-import {normalizeTextModelId} from '../../common/config/model-config';
+import {
+  DEFAULT_IMAGE_MODEL_ID,
+  normalizeImageModelId,
+  normalizeTextModelId,
+} from '../../common/config/model-config';
 import {STEP_CONFIGS_MAP} from '../shared/step-configs.map';
 import {isPortTypeCompatible} from '../utils/workflow-magnetic.util';
 import {
@@ -187,11 +191,17 @@ export class WorkflowFormService {
       delete rawInputs['input_audio'];
     }
     const rawSettings = {...(stepData.settings || {})};
+    const resolvedStepType = stepData.type || type;
     if (
-      (stepData.type || type) === NodeTypes.GENERATE_TEXT &&
+      resolvedStepType === NodeTypes.GENERATE_TEXT &&
       typeof rawSettings['model'] === 'string'
     ) {
       rawSettings['model'] = normalizeTextModelId(rawSettings['model']);
+    } else if (
+      resolvedStepType === NodeTypes.IMAGE &&
+      typeof rawSettings['model'] === 'string'
+    ) {
+      rawSettings['model'] = normalizeImageModelId(rawSettings['model']);
     }
     const safeStepData = {
       ...stepData,
@@ -1111,9 +1121,10 @@ export class WorkflowFormService {
       base.inputs = {[OUTPUT_FOLDER_INPUT_NAME]: null};
       base.settings = {
         mode: 'generate_image',
-        model: 'gemini-3.1-flash-image',
+        model: DEFAULT_IMAGE_MODEL_ID,
         aspect_ratio: '1:1',
         resolution: '1K',
+        upscale_resolution: '2K',
         brand_guidelines: false,
       };
     } else if (type === NodeTypes.LOOP) {

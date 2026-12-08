@@ -3033,4 +3033,187 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       expect(getComputedStyle(queryHeader()).cursor).not.toBe('move');
     });
   });
+
+  describe('NB3 workflow parity and legacy upscale migration', () => {
+    it('gates 8K and NB3 settings properly', () => {
+      component.stepForm = fb.group({
+        stepId: ['nb3_step'],
+        type: ['image'],
+        status: ['idle'],
+        collapsed: [false],
+        inputs: fb.group({prompt: ['Hero scene']}),
+        settings: fb.group({
+          mode: ['generate_image'],
+          model: ['gemini-nano-banana-3'],
+          aspect_ratio: ['1:1'],
+          resolution: ['8K'],
+        }),
+        outputs: fb.group({}),
+      });
+      component.config = IMAGE_STEP_CONFIG;
+      component.ngOnChanges({
+        stepForm: {
+          currentValue: component.stepForm,
+          previousValue: null,
+          firstChange: false,
+          isFirstChange: () => false,
+        },
+      });
+      fixture.detectChanges();
+
+      const resSetting = component.localConfig.settings.find(
+        s => s.name === 'resolution',
+      );
+      expect(resSetting?.options?.map(o => o.value)).toEqual([
+        '1K',
+        '2K',
+        '4K',
+        '8K',
+      ]);
+      expect(component.stepForm.get('settings.resolution')?.value).toBe('8K');
+      expect(
+        component.localConfig.settings.find(s => s.name === 'thinking_level')
+          ?.hidden,
+      ).toBeFalse();
+      expect(
+        component.localConfig.settings
+          .find(s => s.name === 'thinking_level')
+          ?.options?.map(o => o.value),
+      ).toEqual([null, 'MINIMAL', 'LOW', 'MEDIUM', 'HIGH']);
+      expect(
+        component.localConfig.settings.find(s => s.name === 'background')
+          ?.hidden,
+      ).toBeFalse();
+      expect(
+        component.localConfig.settings.find(s => s.name === 'output_format')
+          ?.hidden,
+      ).toBeFalse();
+      expect(
+        component.localConfig.settings.find(
+          s => s.name === 'ultra_high_reference_detail',
+        )?.hidden,
+      ).toBeFalse();
+      expect(
+        component.localConfig.settings.find(s => s.name === 'image_search')
+          ?.hidden,
+      ).toBeFalse();
+      expect(
+        component.localConfig.settings.find(s => s.name === 'url_context')
+          ?.hidden,
+      ).toBeTrue();
+
+      // Switching to a non-NB3 model hides NB3-only settings
+      component.stepForm
+        .get('settings.model')
+        ?.setValue('gemini-3.1-flash-image');
+      expect(
+        component.localConfig.settings.find(s => s.name === 'thinking_level')
+          ?.hidden,
+      ).toBeTrue();
+      expect(
+        component.localConfig.settings.find(s => s.name === 'background')
+          ?.hidden,
+      ).toBeTrue();
+    });
+
+    it('shows non-blocking migration badge for legacy upscale_factor until upscale_resolution is chosen', () => {
+      component.stepForm = fb.group({
+        stepId: ['legacy_up'],
+        type: ['image'],
+        status: ['idle'],
+        collapsed: [false],
+        inputs: fb.group({input_image: [null]}),
+        settings: fb.group({
+          mode: ['upscale_image'],
+          upscale_factor: ['x2'],
+        }),
+        outputs: fb.group({}),
+      });
+      component.config = IMAGE_STEP_CONFIG;
+      component.ngOnChanges({
+        stepForm: {
+          currentValue: component.stepForm,
+          previousValue: null,
+          firstChange: false,
+          isFirstChange: () => false,
+        },
+      });
+      fixture.detectChanges();
+
+      expect(component.isLegacyUpscaleStep).toBeTrue();
+      expect(
+        component.stepForm.get('settings.upscale_resolution')?.value,
+      ).toBeNull();
+      expect(component.stepForm.get('settings.upscale_factor')?.value).toBe(
+        'x2',
+      );
+      expect(
+        fixture.nativeElement.querySelector(
+          '[data-testid="legacy-upscale-migration-badge"]',
+        ),
+      ).toBeTruthy();
+
+      component.stepForm.get('settings.upscale_resolution')?.setValue('4K');
+      fixture.detectChanges();
+      expect(component.isLegacyUpscaleStep).toBeFalse();
+      expect(
+        fixture.nativeElement.querySelector(
+          '[data-testid="legacy-upscale-migration-badge"]',
+        ),
+      ).toBeNull();
+      expect(
+        component.localConfig.settings.find(s => s.name === 'upscale_factor')
+          ?.hidden,
+      ).toBeTrue();
+    });
+
+    it('normalizes mixed-case/padded gemini-nano-banana-3 and enforces TRANSPARENT background PNG constraint on NB3 image steps', () => {
+      component.stepForm = fb.group({
+        stepId: ['nb3_constraints'],
+        type: ['image'],
+        status: ['idle'],
+        collapsed: [false],
+        inputs: fb.group({
+          prompt: ['Product cutout'],
+        }),
+        settings: fb.group({
+          mode: ['generate_image'],
+          model: ['  GEMINI-NANO-BANANA-3  '],
+          aspect_ratio: ['16:9'],
+          resolution: ['2K'],
+        }),
+        outputs: fb.group({}),
+      });
+      component.config = IMAGE_STEP_CONFIG;
+      component.ngOnChanges({
+        stepForm: {
+          currentValue: component.stepForm,
+          previousValue: null,
+          firstChange: false,
+          isFirstChange: () => false,
+        },
+      });
+      fixture.detectChanges();
+
+      // Mixed-case/padded NB3 ID normalizes to canonical NB3 model ID on init.
+      expect(component.stepForm.get('settings.model')?.value).toBe(
+        'gemini-nano-banana-3',
+      );
+
+      // TRANSPARENT background disables JPEG and normalizes JPEG -> PNG.
+      component.stepForm.get('settings.output_format')?.setValue('JPEG');
+      component.stepForm.get('settings.background')?.setValue('TRANSPARENT');
+      expect(component.stepForm.get('settings.output_format')?.value).toBe(
+        'PNG',
+      );
+      const fmtOpts = component.localConfig.settings.find(
+        s => s.name === 'output_format',
+      )?.options;
+      expect(fmtOpts?.find(o => o.value === 'JPEG')?.disabled).toBeTrue();
+
+      // Switching back to OPAQUE re-enables JPEG.
+      component.stepForm.get('settings.background')?.setValue('OPAQUE');
+      expect(fmtOpts?.find(o => o.value === 'JPEG')?.disabled).toBeFalse();
+    });
+  });
 });
