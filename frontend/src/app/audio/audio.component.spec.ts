@@ -34,7 +34,7 @@ import {MatIconTestingModule} from '@angular/material/icon/testing';
 import {By} from '@angular/platform-browser';
 import {CUSTOM_ELEMENTS_SCHEMA} from '@angular/core';
 import {Router} from '@angular/router';
-import {BehaviorSubject, Subject, of, throwError} from 'rxjs';
+import {BehaviorSubject, Subject, of} from 'rxjs';
 
 import {AudioComponent} from './audio.component';
 import {LanguageEnum, VoiceEnum} from './audio.constants';
@@ -80,13 +80,10 @@ describe('AudioComponent', () => {
     };
     searchServiceSpy = jasmine.createSpyObj(
       'SearchService',
-      ['startAudioGeneration', 'clearActiveAudioJob', 'rewritePrompt'],
+      ['startAudioGeneration', 'clearActiveAudioJob'],
       {activeAudioJob$: activeAudioJobSubject.asObservable()},
     );
     searchServiceSpy.startAudioGeneration.and.returnValue(of({} as any));
-    searchServiceSpy.rewritePrompt.and.returnValue(
-      of({prompt: 'Rewritten music prompt'}),
-    );
 
     galleryServiceSpy = jasmine.createSpyObj('GalleryService', ['bulkDelete']);
     galleryServiceSpy.bulkDelete.and.returnValue(of({} as any));
@@ -214,16 +211,28 @@ describe('AudioComponent', () => {
     expect(component.lyriaMaxReferenceImages).toBe(10);
   });
 
-  it('should render FlowPromptBoxComponent with Rewrite enabled for Music and hidden for Text to Speech', () => {
+  it('should render FlowPromptBoxComponent without Rewrite in both Music and Text to Speech modes', () => {
     const flowBox = getFlowBox();
     expect(flowBox).toBeTruthy();
     expect(flowBox.mode).toBe('Music');
     expect(flowBox.hasAspectRatioOptions()).toBeFalse();
-    expect(flowBox.showRewrite).toBeTrue();
+    const getPromptBoxButtons = () =>
+      fixture.debugElement.queryAll(By.css('app-flow-prompt-box button'));
+    const hasButtonWithText = (
+      buttons: ReturnType<typeof getPromptBoxButtons>,
+      label: string,
+    ) => buttons.some(b => b.nativeElement.textContent.includes(label));
+
+    const musicButtons = getPromptBoxButtons();
+    expect(hasButtonWithText(musicButtons, 'Generate')).toBeTrue();
+    expect(hasButtonWithText(musicButtons, 'Rewrite')).toBeFalse();
 
     component.onModeChanged('Text to Speech');
     fixture.detectChanges();
-    expect(flowBox.showRewrite).toBeFalse();
+    expect(flowBox.mode).toBe('Text to Speech');
+    const ttsButtons = getPromptBoxButtons();
+    expect(hasButtonWithText(ttsButtons, 'Generate')).toBeTrue();
+    expect(hasButtonWithText(ttsButtons, 'Rewrite')).toBeFalse();
   });
 
   it('should clear reference images when switching from Lyria 3 to Lyria 2', () => {
@@ -461,34 +470,6 @@ describe('AudioComponent', () => {
     );
   });
 
-  it('should rewrite music prompts via SearchService and restore original prompt on error', () => {
-    component.selectedModel = 'lyria';
-    component.prompt = 'upbeat jazz';
-    component.rewritePrompt();
-
-    expect(searchServiceSpy.rewritePrompt).toHaveBeenCalledWith({
-      targetType: 'audio',
-      userPrompt: 'upbeat jazz',
-    });
-    expect(component.prompt).toBe('Rewritten music prompt');
-    expect(component.isLoading).toBeFalse();
-
-    searchServiceSpy.rewritePrompt.and.returnValue(
-      throwError(() => new Error('Gemini unavailable')),
-    );
-    component.prompt = 'synthwave arpeggio';
-    component.rewritePrompt();
-
-    expect(component.prompt).toBe('synthwave arpeggio');
-    expect(component.isLoading).toBeFalse();
-
-    searchServiceSpy.rewritePrompt.calls.reset();
-    component.onModeChanged('Text to Speech');
-    component.prompt = 'Literal spoken voiceover';
-    component.rewritePrompt();
-    expect(searchServiceSpy.rewritePrompt).not.toHaveBeenCalled();
-  });
-
   it('should confirm and delete the active generated audio job via GalleryService', () => {
     activeAudioJobSubject.next(makeAudioJob());
     dialogSpy.open.and.returnValue({afterClosed: () => of(true)} as any);
@@ -506,45 +487,6 @@ describe('AudioComponent', () => {
       1,
     );
     expect(searchServiceSpy.clearActiveAudioJob).toHaveBeenCalled();
-  });
-
-  it('should keep completed audio lightbox mounted during rewritePrompt and ignore late response if switched to TTS', () => {
-    activeAudioJobSubject.next(
-      makeAudioJob({
-        id: 91,
-        prompt: 'Completed track',
-        presignedUrls: ['https://signed/91.mp3'],
-      }),
-    );
-    fixture.detectChanges();
-    expect(
-      fixture.debugElement.query(By.css('app-media-lightbox')),
-    ).toBeTruthy();
-
-    const rewriteSubject = new Subject<{prompt: string}>();
-    searchServiceSpy.rewritePrompt.and.returnValue(
-      rewriteSubject.asObservable(),
-    );
-
-    component.selectedModel = 'lyria';
-    component.prompt = 'ambient synth';
-    component.rewritePrompt();
-    fixture.detectChanges();
-
-    expect(component.isLoading).toBeFalse();
-    expect(component.isRewritingPrompt).toBeTrue();
-    expect(component.prompt).toBe('ambient synth');
-    expect(
-      fixture.debugElement.query(By.css('app-media-lightbox')),
-    ).toBeTruthy();
-
-    component.onModeChanged('Text to Speech');
-    component.prompt = 'Exact TTS script';
-    rewriteSubject.next({prompt: 'Lush ambient synth pad at 80 BPM'});
-    rewriteSubject.complete();
-
-    expect(component.isRewritingPrompt).toBeFalse();
-    expect(component.prompt).toBe('Exact TTS script');
   });
 
   it('should reset showErrorOverlay to true on subsequent generate() after dismissing an error', () => {

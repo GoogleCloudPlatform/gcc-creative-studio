@@ -259,7 +259,6 @@
           [selectedGenerationModel]="selectedGenerationModelName()"
           [isLoading]="
             isLoading ||
-            isRewritingPrompt ||
             uploadingReferenceCount > 0 ||
             vm.job?.status === JobStatus.PROCESSING
           "
@@ -271,7 +270,6 @@
               : 'Enter text to speak...'
           "
           [showAspectRatio]="false"
-          [showRewrite]="selectedModel === 'lyria'"
           [allowReferenceImages]="selectedModel === 'lyria'"
           [allowReferenceAudio]="selectedModel === 'lyria'"
           [canEditReferenceImages]="false"
@@ -291,7 +289,6 @@
           (openAudioSelectorForReference)="openAudioSelectorForReference()"
           (onReferenceAudioDrop)="onReferenceAudioDrop($event)"
           (clearReferenceAudio)="clearReferenceAudio($event)"
-          (rewriteClicked)="rewritePrompt()"
           (generateClicked)="generate()"
         >
           <ng-container flowExtraChips>

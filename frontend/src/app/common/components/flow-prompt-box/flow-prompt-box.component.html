@@ -549,18 +549,6 @@
 
       <!-- Right: Generate Button -->
       <div class="flex items-center gap-2">
-        @if (showRewrite) {
-          <button
-            mat-raised-button
-            color="primary"
-            (click)="rewriteClicked.emit()"
-            [disabled]="isLoading"
-            class="!rounded-full"
-          >
-            <mat-icon>drive_file_rename_outline</mat-icon>
-            Rewrite
-          </button>
-        }
         <button
           mat-raised-button
           class="!bg-white !rounded-full"

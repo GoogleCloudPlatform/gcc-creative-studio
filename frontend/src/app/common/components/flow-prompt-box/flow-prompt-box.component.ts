@@ -79,7 +79,6 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     icon?: string;
   }[] = [];
   @Input() modes: {value: string; icon: string; label: string}[] = [];
-  @Input() showRewrite = true;
   @Input() canEditReferenceImages = true;
 
   private placeholderSignal = signal<string>('');
@@ -163,7 +162,6 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
 
   // --- outputs ---
   @Output() generateClicked = new EventEmitter<void>();
-  @Output() rewriteClicked = new EventEmitter<void>();
   @Output() modelSelected = new EventEmitter<any>();
   @Output() promptChanged = new EventEmitter<string>();
   @Output() resolutionChanged = new EventEmitter<'1K' | '2K' | '4K'>();
