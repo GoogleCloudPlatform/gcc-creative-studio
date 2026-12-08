@@ -36,6 +36,8 @@ import {
   GenerationModelConfig,
   getSupportedModelDurations,
   isGeminiOmniModel,
+  isNanoBanana3Model,
+  ResolutionTier,
 } from '../../config/model-config';
 import {MatIconModule} from '@angular/material/icon';
 import {CommonModule} from '@angular/common';
@@ -71,7 +73,16 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   @Input() isLoading = false;
   @Input() prompt = '';
   @Input() aspectRatio = '16:9';
-  @Input() outputs = 1;
+  private _outputs = 1;
+  private outputsSignal = signal<number>(1);
+  @Input() set outputs(val: number) {
+    const normalized = val && val > 0 ? val : 1;
+    this._outputs = normalized;
+    this.outputsSignal.set(normalized);
+  }
+  get outputs(): number {
+    return this._outputs;
+  }
   @Input() aspectRatioOptions: {
     value: string;
     viewValue: string;
@@ -140,6 +151,7 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     this._selectedGenerationModel = val;
     this.selectedGenerationModelSignal.set(val);
     this.updateSupportedResolutions();
+    this.clearExternalUrlIfUnsupported();
   }
   get selectedGenerationModel(): string {
     return this._selectedGenerationModel;
@@ -159,9 +171,10 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     return this.selectedMode();
   }
 
-  @Input() set resolution(val: '1K' | '2K' | '4K' | undefined) {
+  @Input() set resolution(val: ResolutionTier | undefined) {
     if (val) {
       this.selectedResolution.set(val);
+      this.syncOutputsForResolution();
     }
   }
   @Input() set duration(val: number | undefined) {
@@ -174,7 +187,7 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   @Output() generateClicked = new EventEmitter<void>();
   @Output() modelSelected = new EventEmitter<any>();
   @Output() promptChanged = new EventEmitter<string>();
-  @Output() resolutionChanged = new EventEmitter<'1K' | '2K' | '4K'>();
+  @Output() resolutionChanged = new EventEmitter<ResolutionTier>();
   @Output() durationChanged = new EventEmitter<number>();
   @Output() aspectRatioChanged = new EventEmitter<string>();
   @Output() outputsChanged = new EventEmitter<number>();
@@ -224,6 +237,12 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   private _externalUrl: string | null = null;
   private externalUrlSignal = signal<string | null>(null);
   @Input() set externalUrl(val: string | null) {
+    if (val && this.isNanoBanana3Selected()) {
+      this._externalUrl = null;
+      this.externalUrlSignal.set(null);
+      this.scheduleClearExternalUrl();
+      return;
+    }
     this._externalUrl = val;
     this.externalUrlSignal.set(val);
   }
@@ -244,6 +263,8 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
 
   private resolutionTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private durationTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private outputsTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private externalUrlTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private caretTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private isDestroyed = false;
   private hasInitialized = false;
@@ -299,7 +320,7 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   // All possible resolutions
-  readonly ALL_RESOLUTIONS: ('1K' | '2K' | '4K')[] = ['1K', '2K', '4K'];
+  readonly ALL_RESOLUTIONS: ResolutionTier[] = ['1K', '2K', '4K', '8K'];
 
   // --- Logic moved from VideoComponent ---
 
@@ -316,10 +337,10 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   >(null);
   selectedMode = signal<string>('Text to Video');
   selectedPreset = signal<string>('');
-  selectedResolution = signal<'1K' | '2K' | '4K'>('1K');
+  selectedResolution = signal<ResolutionTier>('1K');
   selectedDuration = signal<number>(4);
 
-  supportedResolutions = signal<('1K' | '2K' | '4K')[]>([]);
+  supportedResolutions = signal<ResolutionTier[]>([]);
 
   // --- Computed Values ---
   isExtendVideo = computed(() => this.selectedMode() === 'Extend Video');
@@ -372,6 +393,23 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
       ),
   );
   hasResolutionOptions = computed(() => this.supportedResolutions().length > 0);
+  visibleResolutions = computed<ResolutionTier[]>(() => {
+    const supported = this.supportedResolutions();
+    return this.ALL_RESOLUTIONS.filter(
+      r => r !== '8K' || supported.includes('8K'),
+    );
+  });
+  is8kResolution = computed(() => this.selectedResolution() === '8K');
+  effectiveOutputs = computed(() =>
+    this.is8kResolution() ? 1 : this.outputsSignal(),
+  );
+  isNanoBanana3Selected = computed(() => {
+    const activeModel = this.getSelectedModelObject();
+    return isNanoBanana3Model(
+      activeModel?.value ?? this.selectedGenerationModelSignal(),
+    );
+  });
+  canUseExternalVideoUrl = computed(() => !this.isNanoBanana3Selected());
   hasDurationOptions = computed(
     () =>
       (this.getSelectedModelObject()?.capabilities?.supportedDurations ?? [])
@@ -422,6 +460,7 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
       'mode',
       'selectedGenerationModel',
       'resolution',
+      'outputs',
       'duration',
       'image1Preview',
       'image2Preview',
@@ -433,6 +472,10 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
 
     if ('selectedGenerationModel' in changes || 'mode' in changes) {
       this.updateSupportedResolutions();
+    }
+
+    if ('resolution' in changes || 'outputs' in changes) {
+      this.syncOutputsForResolution();
     }
 
     const isInitialChange =
@@ -448,6 +491,12 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     }
     if (this.durationTimeoutId) {
       clearTimeout(this.durationTimeoutId);
+    }
+    if (this.outputsTimeoutId) {
+      clearTimeout(this.outputsTimeoutId);
+    }
+    if (this.externalUrlTimeoutId) {
+      clearTimeout(this.externalUrlTimeoutId);
     }
     if (this.caretTimeoutId) {
       clearTimeout(this.caretTimeoutId);
@@ -671,12 +720,17 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     this.syncSelectedDuration(oldMode === mode);
   }
 
-  selectResolution(resolution: '1K' | '2K' | '4K', model?: any) {
+  selectResolution(resolution: ResolutionTier, model?: any) {
     if (!this.supportedResolutions().includes(resolution)) return;
 
     this.selectedResolution.set(resolution);
     this.resolutionChanged.emit(resolution);
     this.isSettingsDropdownOpen.set(null);
+
+    if (resolution === '8K' && this.outputs > 1) {
+      this.outputs = 1;
+      this.outputsChanged.emit(1);
+    }
 
     if (resolution !== '1K') {
       const longest = this.getSelectedModelDurations(model).at(-1);
@@ -714,8 +768,18 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   selectOutputs(count: number) {
-    this.outputsChanged.emit(count);
+    const effectiveCount =
+      this.is8kResolution() || this.isOmniModel() ? 1 : count;
+    this.outputs = effectiveCount;
+    this.outputsChanged.emit(effectiveCount);
     this.isSettingsDropdownOpen.set(null);
+  }
+
+  onOpenVideoUrlInputForReference(): void {
+    if (!this.canUseExternalVideoUrl() || this.externalUrl) {
+      return;
+    }
+    this.openVideoUrlInputForReference.emit();
   }
 
   // Triggered from internal dropdown
@@ -724,6 +788,14 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
       return;
     }
     this.isSettingsDropdownOpen.set(null);
+    if (
+      isNanoBanana3Model(model?.value ?? model?.viewValue) &&
+      this._externalUrl
+    ) {
+      this._externalUrl = null;
+      this.externalUrlSignal.set(null);
+      this.clearExternalUrl.emit();
+    }
     this.modelSelected.emit(model);
 
     this.updateSupportedResolutions(model);
@@ -735,8 +807,11 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   getSelectedModelObject(): GenerationModelConfig | undefined {
-    return this.generationModelsSignal().find(
-      m => m.viewValue === this.selectedGenerationModelSignal(),
+    const selected = this.selectedGenerationModelSignal();
+    const models = this.generationModelsSignal();
+    return (
+      models.find(m => m.viewValue === selected) ??
+      models.find(m => m.value === selected)
     );
   }
 
@@ -745,7 +820,7 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     return isGeminiOmniModel(activeModel?.value || activeModel?.viewValue);
   }
 
-  getSelectedModelResolutions(model?: any): ('1K' | '2K' | '4K')[] {
+  getSelectedModelResolutions(model?: any): ResolutionTier[] {
     const activeModel = model || this.getSelectedModelObject();
     if (this.isExtendVideo()) {
       const smallest = activeModel?.capabilities?.supportedResolutions?.[0];
@@ -852,7 +927,9 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
       supported.length > 0 &&
       !supported.includes(this.selectedResolution())
     ) {
-      const fallbackResolution = supported[0];
+      const preferred = activeModel?.capabilities?.defaultResolution;
+      const fallbackResolution =
+        preferred && supported.includes(preferred) ? preferred : supported[0];
       this.selectedResolution.set(fallbackResolution);
       // Defer event emission to avoid ExpressionChangedAfterItHasBeenCheckedError in parent during change detection
       if (this.resolutionTimeoutId) clearTimeout(this.resolutionTimeoutId);
@@ -860,5 +937,34 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
         this.resolutionChanged.emit(fallbackResolution),
       );
     }
+  }
+
+  private syncOutputsForResolution(): void {
+    if (this.selectedResolution() === '8K' && this._outputs > 1) {
+      this.outputs = 1;
+      if (this.outputsTimeoutId) {
+        clearTimeout(this.outputsTimeoutId);
+      }
+      this.outputsTimeoutId = setTimeout(() => {
+        this.outputsChanged.emit(1);
+      });
+    }
+  }
+
+  private clearExternalUrlIfUnsupported(): void {
+    if (this.isNanoBanana3Selected() && this._externalUrl) {
+      this._externalUrl = null;
+      this.externalUrlSignal.set(null);
+      this.scheduleClearExternalUrl();
+    }
+  }
+
+  private scheduleClearExternalUrl(): void {
+    if (this.externalUrlTimeoutId) {
+      clearTimeout(this.externalUrlTimeoutId);
+    }
+    this.externalUrlTimeoutId = setTimeout(() => {
+      this.clearExternalUrl.emit();
+    });
   }
 }
