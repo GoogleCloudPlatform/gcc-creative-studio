@@ -1723,43 +1723,63 @@ class WorkflowsExecutorService:
             raise invalid_input_error(
                 "Input image is required for Image Upscaling"
             )
+        if media_item_id is not None and (
+            not isinstance(media_index, int)
+            or isinstance(media_index, bool)
+            or media_index < 0
+        ):
+            raise invalid_input_error(
+                f"Media index {media_index} out of range for gallery item "
+                f"{media_item_id}."
+            )
 
         url = self.backend_url + "/api/images/clean-upscale"
 
         async def _prepare_body() -> dict[str, Any]:
             require_inline = media_item_id is not None and media_index > 0
-            width, height, inline_b64 = await self._resolve_upscale_source(
-                media_item_id=media_item_id,
-                media_index=media_index,
-                source_asset_id=source_asset_id,
-                authorization=authorization,
-                require_inline_b64=require_inline,
+            explicit_res = (
+                upscale_resolution
+                if isinstance(upscale_resolution, str) and upscale_resolution
+                else None
             )
-            if isinstance(upscale_resolution, str) and upscale_resolution:
-                target_resolution = upscale_resolution
+            inline_b64: str | None = None
+            if explicit_res is not None and not require_inline:
+                target_resolution = explicit_res
             else:
-                factor = (
-                    upscale_factor
-                    if isinstance(upscale_factor, str) and upscale_factor
-                    else "x2"
+                width, height, inline_b64 = await self._resolve_upscale_source(
+                    media_item_id=media_item_id,
+                    media_index=media_index,
+                    source_asset_id=source_asset_id,
+                    authorization=authorization,
+                    require_inline_b64=require_inline,
                 )
-                try:
-                    target_resolution = map_legacy_upscale_factor_to_tier(
-                        width, height, factor
+                if explicit_res is not None:
+                    target_resolution = explicit_res
+                else:
+                    factor = (
+                        upscale_factor
+                        if isinstance(upscale_factor, str) and upscale_factor
+                        else "x2"
                     )
+                    try:
+                        target_resolution = map_legacy_upscale_factor_to_tier(
+                            width, height, factor
+                        )
+                    except ValueError as exc:
+                        raise invalid_input_error(str(exc)) from exc
+                    if migration_meta is not None:
+                        migration_meta["legacy_upscale_migrated"] = True
+                        migration_meta["resolved_upscale_tier"] = (
+                            target_resolution
+                        )
+                try:
+                    if is_downscale_or_noop(width, height, target_resolution):
+                        raise invalid_input_error(
+                            f"Image ({width}x{height}) is already at or above "
+                            f"{target_resolution} resolution."
+                        )
                 except ValueError as exc:
                     raise invalid_input_error(str(exc)) from exc
-                if migration_meta is not None:
-                    migration_meta["legacy_upscale_migrated"] = True
-                    migration_meta["resolved_upscale_tier"] = target_resolution
-            try:
-                if is_downscale_or_noop(width, height, target_resolution):
-                    raise invalid_input_error(
-                        f"Image ({width}x{height}) is already at or above "
-                        f"{target_resolution} resolution."
-                    )
-            except ValueError as exc:
-                raise invalid_input_error(str(exc)) from exc
 
             body: dict[str, Any] = {
                 "workspace_id": workspace_id,

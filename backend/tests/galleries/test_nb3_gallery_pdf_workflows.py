@@ -11,7 +11,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Behavioral tests for NB3 gallery alias filtering, folder moves, and workflows."""
+"""Behavioral tests for NB3 gallery filtering, folder moves, and workflows."""
+
+# pylint: disable=protected-access
 
 import io
 from types import SimpleNamespace
@@ -322,19 +324,12 @@ async def test_workflow_nb3_parity_and_relative_legacy_upscale():
     assert up_out_8k["resolved_upscale_tier"] == "8K"
     CleanUpscaleDto.model_validate(mock_rc.post.call_args.kwargs["json"])
 
-    # Case 6: Explicit upscale_resolution routes directly without migration metadata.
+    # Case 6: Explicit upscale_resolution routes directly without migration
+    # metadata or redundant HTTP byte downloads (GCS fetch + bounds checks
+    # are owned by /api/images/clean-upscale).
     mock_rc.post.reset_mock()
-    mock_rc.get.side_effect = [
-        Response(
-            200,
-            json={
-                "id": 55,
-                "mimeType": "image/png",
-                "presignedUrls": ["https://signed.example/in.png"],
-            },
-        ),
-        Response(200, content=_png_bytes(1024, 1024)),
-    ]
+    mock_rc.get.reset_mock()
+    mock_rc.get.side_effect = None
     explicit_up_req = ImageStepRequest(
         workspace_id=1,
         inputs=ImageInputs(input_image=55),
@@ -345,9 +340,33 @@ async def test_workflow_nb3_parity_and_relative_legacy_upscale():
     ):
         explicit_out = await exec_svc.execute_image(explicit_up_req)
     assert explicit_out == {"generated_image": 902}
+    mock_rc.get.assert_not_called()
     sent_exp = mock_rc.post.call_args.kwargs["json"]
     CleanUpscaleDto.model_validate(sent_exp)
     assert sent_exp["target_resolution"] == "4K"
+    assert sent_exp["media_item_ids"] == [55]
+
+    # Case 6b: Explicit upscale_resolution with source_asset_id also skips
+    # HTTP byte downloads and forwards source_asset_ids directly.
+    mock_rc.post.reset_mock()
+    mock_rc.get.reset_mock()
+    explicit_asset_req = ImageStepRequest(
+        workspace_id=1,
+        inputs=ImageInputs(
+            input_image=ReferenceMediaOrAsset(previewUrl="", sourceAssetId=77)
+        ),
+        config=ImageSettings(mode="upscale_image", upscale_resolution="8K"),
+    )
+    with patch.object(
+        exec_svc, "_poll_job_status", AsyncMock(return_value=True)
+    ):
+        explicit_asset_out = await exec_svc.execute_image(explicit_asset_req)
+    assert explicit_asset_out == {"generated_image": 902}
+    mock_rc.get.assert_not_called()
+    sent_exp_asset = mock_rc.post.call_args.kwargs["json"]
+    CleanUpscaleDto.model_validate(sent_exp_asset)
+    assert sent_exp_asset["target_resolution"] == "8K"
+    assert sent_exp_asset["source_asset_ids"] == [77]
 
 
 # ---------------------------------------------------------------------------
@@ -494,7 +513,8 @@ async def test_workflow_executor_safety_guards_and_edge_cases(caplog):
     assert resumed_id == 910
     mock_rc.get.assert_not_called()
 
-    # Already-8K rejected upfront; out-of-range media_index rejected.
+    # Already-8K rejected upfront when the executor inspects bytes (legacy
+    # factor mapping or inline media_index > 0); out-of-range index rejected.
     mock_rc.get.side_effect = [
         Response(
             200,
@@ -508,9 +528,36 @@ async def test_workflow_executor_safety_guards_and_edge_cases(caplog):
     ]
     with pytest.raises(StepError) as already_8k:
         await exec_svc._upscale_image(
-            workspace_id=1, input_image=55, upscale_resolution="8K"
+            workspace_id=1, input_image=55, upscale_factor="x2"
         )
     assert "already" in already_8k.value.detail
+    mock_rc.post.assert_not_called()
+
+    mock_rc.get.side_effect = [
+        Response(
+            200,
+            json={
+                "id": 55,
+                "mimeType": "image/png",
+                "presignedUrls": [
+                    "https://signed.example/0.png",
+                    "https://signed.example/8k.png",
+                ],
+            },
+        ),
+        Response(200, content=_png_bytes(8192, 8192)),
+    ]
+    inline_8k_ref = ReferenceMediaOrAsset(
+        previewUrl="",
+        sourceMediaItem=SourceMediaItemLink(
+            mediaItemId=55, mediaIndex=1, role="input"
+        ),
+    )
+    with pytest.raises(StepError) as already_8k_inline:
+        await exec_svc._upscale_image(
+            workspace_id=1, input_image=inline_8k_ref, upscale_resolution="8K"
+        )
+    assert "already" in already_8k_inline.value.detail
     mock_rc.post.assert_not_called()
 
     mock_rc.get.side_effect = None
@@ -533,6 +580,23 @@ async def test_workflow_executor_safety_guards_and_edge_cases(caplog):
             workspace_id=1, input_image=bad_idx_ref, upscale_resolution="4K"
         )
     assert "out of range" in oob_err.value.detail
+
+    # Negative media_index fails closed even on explicit-resolution fast path.
+    mock_rc.post.reset_mock()
+    mock_rc.get.reset_mock()
+    neg_idx_ref = ReferenceMediaOrAsset(
+        previewUrl="",
+        sourceMediaItem=SourceMediaItemLink(
+            mediaItemId=55, mediaIndex=-1, role="input"
+        ),
+    )
+    with pytest.raises(StepError) as neg_err:
+        await exec_svc._upscale_image(
+            workspace_id=1, input_image=neg_idx_ref, upscale_resolution="4K"
+        )
+    assert "out of range" in neg_err.value.detail
+    mock_rc.get.assert_not_called()
+    mock_rc.post.assert_not_called()
 
     # media_index > 0 uses inline_images_base64 + parent_media_item_id; mixed
     # [media, asset] ignores asset_id and sends a single media_item_id.
@@ -572,17 +636,8 @@ async def test_workflow_executor_safety_guards_and_edge_cases(caplog):
     assert len(sent_idx_body["inline_images_base64"]) == 1
     assert "media_item_ids" not in sent_idx_body
 
-    mock_rc.get.side_effect = [
-        Response(
-            200,
-            json={
-                "id": 55,
-                "mimeType": "image/png",
-                "presignedUrls": ["https://signed.example/0.png"],
-            },
-        ),
-        Response(200, content=_png_bytes(1024, 1024)),
-    ]
+    mock_rc.get.reset_mock()
+    mock_rc.get.side_effect = None
     with patch.object(
         exec_svc, "_poll_job_status", AsyncMock(return_value=True)
     ):
@@ -599,6 +654,7 @@ async def test_workflow_executor_safety_guards_and_edge_cases(caplog):
             ],
             upscale_resolution="4K",
         )
+    mock_rc.get.assert_not_called()
     sent_mixed = mock_rc.post.call_args.kwargs["json"]
     CleanUpscaleDto.model_validate(sent_mixed)
     assert sent_mixed["media_item_ids"] == [55]
