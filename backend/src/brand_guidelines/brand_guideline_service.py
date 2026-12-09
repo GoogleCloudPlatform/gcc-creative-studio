@@ -20,6 +20,7 @@ import math
 import os
 import sys
 import uuid
+from collections.abc import Iterable
 from concurrent.futures import (
     ThreadPoolExecutor,
 )
@@ -30,14 +31,28 @@ from google.cloud.logging.handlers import CloudLoggingHandler
 from pypdf import PdfReader, PdfWriter
 
 from src.auth.iam_signer_credentials_service import IamSignerCredentials
+from src.brand_guidelines.dto.brand_guideline_asset_dto import (
+    MAX_ASSET_PDF_UPLOAD_BYTES,
+    MAX_BRAND_ASSETS_PER_KIT,
+    MAX_PINNED_BRAND_ASSETS,
+    BulkDeleteBrandAssetsDto,
+    BulkUpdateBrandAssetsDto,
+    ExtractBrandAssetsFromPdfDto,
+    ExtractPdfAssetsUploadUrlDto,
+    ImportBrandAssetDto,
+    UpdateBrandAssetDto,
+)
 from src.brand_guidelines.dto.brand_guideline_editor_dto import (
     CONTENT_FIELDS,
     CreateManualBrandGuidelineDto,
     UpdateBrandGuidelineDto,
 )
 from src.brand_guidelines.dto.brand_guideline_response_dto import (
+    BrandGuidelineAssetListResponseDto,
+    BrandGuidelineAssetResponseDto,
     BrandGuidelineResponseDto,
     EffectiveBrandGuidelineDto,
+    ExtractBrandAssetsFromPdfResponseDto,
 )
 from src.brand_guidelines.dto.brand_guideline_search_dto import (
     BrandGuidelineSearchDto,
@@ -51,18 +66,43 @@ from src.brand_guidelines.inheritance import (
     normalize_inheritance_modes,
     resolve_effective_brand_guideline,
     resolve_effective_fields,
+    resolve_effective_visual_assets,
+)
+from src.brand_guidelines.pdf_asset_extractor import (
+    MAX_BRAND_ASSET_UPLOAD_BYTES,
+    PDF_ASSET_ONLY_MAX_CANDIDATES,
+    PDF_ASSET_ONLY_VECTOR_MAX_PAGES,
+    PDF_ASSET_ONLY_VECTOR_SCAN_MAX_PAGES,
+    PDF_MAX_CANDIDATES,
+    PDF_MAX_CURATED_ASSETS,
+    PDF_VECTOR_MAX_PAGES,
+    PDF_VECTOR_SCAN_MAX_PAGES,
+    NormalizedImageAsset,
+    build_extracted_asset_filename,
+    curate_pdf_candidates_with_gemini,
+    extract_candidate_images_from_pdf,
+    extract_vector_assets_from_pdf_with_gemini,
+    normalize_and_thumbnail_image,
 )
 from src.brand_guidelines.repository.brand_guideline_repository import (
     BrandGuidelineRepository,
 )
 from src.brand_guidelines.schema.brand_guideline_model import (
+    BrandAssetOriginEnum,
+    BrandAssetRoleEnum,
+    BrandGuidelineAssetModel,
     BrandGuidelineModel,
 )
 from src.common.dto.pagination_response_dto import PaginationResponseDto
 from src.common.schema.media_item_model import JobStatusEnum
 from src.common.storage_service import GcsService
+from src.images.repository.media_item_repository import MediaRepository
 from src.multimodal.gemini_service import GeminiService
+from src.source_assets.repository.source_asset_repository import (
+    SourceAssetRepository,
+)
 from src.users.user_model import UserModel, UserRoleEnum
+from src.workspaces.generation_workspace import ensure_can_reference_inputs
 from src.workspaces.repository.workspace_repository import WorkspaceRepository
 from src.workspaces.schema.workspace_model import (
     WorkspaceModel,
@@ -121,6 +161,364 @@ async def _mark_guideline_failed(
     await repo.update(guideline_id, error_update_data)
 
 
+async def _cleanup_unreferenced_asset_blobs(
+    repo: BrandGuidelineRepository,
+    gcs_service: GcsService,
+    assets: list[BrandGuidelineAssetModel],
+    *,
+    exclude_guideline_id: int | None = None,
+) -> None:
+    """Deletes asset GCS blobs that are no longer referenced by any other row."""
+    uris: set[str] = set()
+    for asset in assets:
+        if asset.gcs_uri:
+            uris.add(asset.gcs_uri)
+        if asset.thumbnail_gcs_uri:
+            uris.add(asset.thumbnail_gcs_uri)
+    if not uris:
+        return
+
+    deletable: list[str] = []
+    for uri in uris:
+        ref_count = await repo.count_uri_references(
+            uri, exclude_guideline_id=exclude_guideline_id
+        )
+        if not isinstance(ref_count, int) or ref_count == 0:
+            deletable.append(uri)
+
+    if deletable:
+        await asyncio.gather(
+            *(
+                asyncio.to_thread(gcs_service.delete_blob_from_uri, uri)
+                for uri in deletable
+            ),
+            return_exceptions=True,
+        )
+
+
+async def _upload_normalized_brand_asset_to_gcs(
+    gcs_service: GcsService,
+    normalized: NormalizedImageAsset,
+    workspace_id: int | None,
+    filename: str,
+) -> tuple[str, str | None]:
+    """Uploads normalized full-size image and thumbnail into the brand-guidelines prefix."""
+    scope_segment = str(workspace_id) if workspace_id is not None else "global"
+    timestamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d%H%M%S")
+    asset_uuid = uuid.uuid4().hex[:12]
+    safe_base = BrandGuidelineService._sanitize_upload_filename(
+        filename, fallback=f"brand-asset.{normalized.extension}"
+    )
+    stem, _ = os.path.splitext(safe_base)
+    safe_stem = (stem or "brand-asset")[:80]
+
+    main_blob = (
+        f"brand-guidelines/{scope_segment}/assets/"
+        f"{timestamp}-{asset_uuid}-{safe_stem}.{normalized.extension}"
+    )
+    thumb_blob = (
+        f"brand-guidelines/{scope_segment}/assets/"
+        f"{timestamp}-{asset_uuid}-thumb-{safe_stem}.{normalized.thumbnail_extension}"
+    )
+
+    main_uri, thumb_uri = await asyncio.gather(
+        asyncio.to_thread(
+            gcs_service.upload_bytes_to_gcs,
+            normalized.image_bytes,
+            destination_blob_name=main_blob,
+            mime_type=normalized.mime_type,
+        ),
+        asyncio.to_thread(
+            gcs_service.upload_bytes_to_gcs,
+            normalized.thumbnail_bytes,
+            destination_blob_name=thumb_blob,
+            mime_type=normalized.thumbnail_mime_type,
+        ),
+    )
+    if not main_uri:
+        raise RuntimeError("Failed to upload brand visual asset to GCS.")
+    return main_uri, thumb_uri
+
+
+async def _extract_and_upload_pdf_visual_assets_with_stats(
+    pdf_bytes: bytes,
+    *,
+    guideline_id: int,
+    brand_name: str,
+    visual_style_summary: str | None,
+    workspace_id: int | None,
+    gcs_service: GcsService,
+    gemini_service: GeminiService,
+    worker_logger: logging.Logger,
+    max_assets: int = PDF_MAX_CURATED_ASSETS,
+    allow_primary_logo: bool = True,
+    asset_only_mode: bool = False,
+    starting_display_order: int = 0,
+    created_by: int | None = None,
+) -> tuple[list[BrandGuidelineAssetModel], int]:
+    """Hybrid extraction (embedded raster + vector page fallback) returning (assets, skipped_due_to_limit)."""
+    if not pdf_bytes or max_assets <= 0:
+        return [], 0
+    try:
+        genai_client = getattr(gemini_service, "client", None)
+        model_name = getattr(
+            getattr(gemini_service, "cfg", None),
+            "GEMINI_MODEL_ID",
+            "gemini-2.5-flash",
+        )
+
+        # Stage 1: Lossless embedded raster image extraction via pypdf
+        candidate_cap = (
+            PDF_ASSET_ONLY_MAX_CANDIDATES
+            if asset_only_mode
+            else PDF_MAX_CANDIDATES
+        )
+        candidates = await asyncio.to_thread(
+            extract_candidate_images_from_pdf,
+            pdf_bytes,
+            max_candidates=candidate_cap,
+        )
+        curated_raster = []
+        if candidates:
+            curated_raster = await asyncio.to_thread(
+                curate_pdf_candidates_with_gemini,
+                candidates,
+                brand_name=brand_name,
+                visual_style_summary=visual_style_summary,
+                genai_client=genai_client,
+                model_name=model_name,
+                max_selected=max_assets,
+                allow_primary_logo=allow_primary_logo,
+            )
+        worker_logger.info(
+            "PDF visual asset extraction (Stage 1 raster, asset_only=%s) for guideline %s: "
+            "%d candidate(s) -> %d curated.",
+            asset_only_mode,
+            guideline_id,
+            len(candidates),
+            len(curated_raster),
+        )
+
+        # Stage 2: Vector PDF extraction
+        # - During full brandbook import: runs when no raster logo was found (cap 6 pages / 6 crops).
+        # - During explicit asset-only extraction: also runs on mixed/sparse raster PDFs (up to 18 pages)
+        #   so vector logo sheets, packaging diagrams, and lookbooks are captured thoroughly.
+        has_raster_logo = any(sel.role == "logo" for _, sel in curated_raster)
+        has_primary_logo = (not allow_primary_logo) or any(
+            sel.is_primary_logo for _, sel in curated_raster
+        )
+        vector_assets = []
+        remaining_slots = max(0, max_assets - len(curated_raster))
+        should_run_vector = remaining_slots > 0 and (
+            (not has_raster_logo)
+            or (asset_only_mode and len(curated_raster) < 4)
+        )
+        if should_run_vector:
+            vector_cap = (
+                remaining_slots if asset_only_mode else min(6, remaining_slots)
+            )
+            vector_assets, rendered_pages = await asyncio.to_thread(
+                extract_vector_assets_from_pdf_with_gemini,
+                pdf_bytes,
+                brand_name=brand_name,
+                visual_style_summary=visual_style_summary,
+                genai_client=genai_client,
+                model_name=model_name,
+                max_selected=vector_cap,
+                allow_primary_logo=not has_primary_logo,
+                max_pages=(
+                    PDF_ASSET_ONLY_VECTOR_MAX_PAGES
+                    if asset_only_mode
+                    else PDF_VECTOR_MAX_PAGES
+                ),
+                max_scan_pages=(
+                    PDF_ASSET_ONLY_VECTOR_SCAN_MAX_PAGES
+                    if asset_only_mode
+                    else PDF_VECTOR_SCAN_MAX_PAGES
+                ),
+                include_all_non_misuse=asset_only_mode,
+            )
+            worker_logger.info(
+                "PDF visual asset extraction (Stage 2 vector, asset_only=%s) for guideline %s: "
+                "rendered %d page(s) -> %d cropped asset(s).",
+                asset_only_mode,
+                guideline_id,
+                rendered_pages,
+                len(vector_assets),
+            )
+
+        # Combine Stage 1 + Stage 2 with primary logo prioritized first
+        combined_specs: list[tuple[bytes, str, bool, str, str | None, bool]] = (
+            []
+        )
+        for candidate, selection in curated_raster:
+            combined_specs.append(
+                (
+                    candidate.raw_bytes,
+                    selection.role,
+                    selection.is_primary_logo,
+                    selection.label,
+                    selection.notes,
+                    selection.role == "logo" or candidate.has_alpha,
+                )
+            )
+        for v_asset in vector_assets:
+            combined_specs.append(
+                (
+                    v_asset.raw_bytes,
+                    v_asset.role,
+                    v_asset.is_primary_logo,
+                    v_asset.label,
+                    v_asset.notes,
+                    True,
+                )
+            )
+        if not combined_specs:
+            return [], 0
+
+        combined_specs.sort(key=lambda item: (0 if item[2] else 1))
+        skipped_due_to_limit = max(0, len(combined_specs) - max_assets)
+        combined_specs = combined_specs[:max_assets]
+
+        # Pre-resolve primary flag deterministically before concurrent GCS uploads
+        prepared_specs: list[
+            tuple[int, bytes, BrandAssetRoleEnum, bool, str, str | None, bool]
+        ] = []
+        primary_saved = not allow_primary_logo
+        for idx, (
+            raw_bytes,
+            role_str,
+            is_primary,
+            label,
+            notes,
+            prefer_png,
+        ) in enumerate(combined_specs):
+            effective_primary = bool(is_primary) and not primary_saved
+            if effective_primary:
+                primary_saved = True
+            effective_role = (
+                BrandAssetRoleEnum.LOGO
+                if effective_primary
+                else BrandAssetRoleEnum(role_str)
+            )
+            prepared_specs.append(
+                (
+                    idx,
+                    raw_bytes,
+                    effective_role,
+                    effective_primary,
+                    label,
+                    notes,
+                    prefer_png,
+                )
+            )
+
+        sem = asyncio.Semaphore(4)
+
+        async def _process_one(
+            spec: tuple[
+                int, bytes, BrandAssetRoleEnum, bool, str, str | None, bool
+            ],
+        ) -> tuple[int, BrandGuidelineAssetModel] | None:
+            (
+                idx,
+                raw_bytes,
+                effective_role,
+                effective_primary,
+                label,
+                notes,
+                prefer_png,
+            ) = spec
+            async with sem:
+                try:
+                    normalized = await asyncio.to_thread(
+                        normalize_and_thumbnail_image,
+                        raw_bytes,
+                        prefer_png=prefer_png,
+                    )
+                    asset_filename = build_extracted_asset_filename(
+                        label, normalized.extension
+                    )
+                    main_uri, thumb_uri = (
+                        await _upload_normalized_brand_asset_to_gcs(
+                            gcs_service,
+                            normalized,
+                            workspace_id,
+                            asset_filename,
+                        )
+                    )
+                    return idx, BrandGuidelineAssetModel(
+                        guideline_id=guideline_id,
+                        gcs_uri=main_uri,
+                        thumbnail_gcs_uri=thumb_uri,
+                        original_filename=asset_filename,
+                        mime_type=normalized.mime_type,
+                        role=effective_role,
+                        is_primary_logo=effective_primary,
+                        display_order=starting_display_order + idx,
+                        notes=notes,
+                        origin=BrandAssetOriginEnum.PDF_EXTRACTED,
+                        created_by=created_by,
+                    )
+                except Exception:  # pylint: disable=broad-exception-caught
+                    worker_logger.warning(
+                        "Skipping extracted PDF asset '%s' for guideline %s.",
+                        label,
+                        guideline_id,
+                        exc_info=True,
+                    )
+                    return None
+
+        processed = await asyncio.gather(
+            *(_process_one(spec) for spec in prepared_specs)
+        )
+        extracted_models = [
+            item[1]
+            for item in sorted(
+                (p for p in processed if p is not None),
+                key=lambda pair: pair[0],
+            )
+        ]
+        worker_logger.info(
+            "PDF visual asset extraction completed for guideline %s: saved %d asset(s).",
+            guideline_id,
+            len(extracted_models),
+        )
+        return extracted_models, skipped_due_to_limit
+    except Exception:  # pylint: disable=broad-exception-caught
+        worker_logger.warning(
+            "Best-effort PDF visual asset extraction failed for guideline %s.",
+            guideline_id,
+            exc_info=True,
+        )
+        return [], 0
+
+
+async def _extract_and_upload_pdf_visual_assets(
+    pdf_bytes: bytes,
+    *,
+    guideline_id: int,
+    brand_name: str,
+    visual_style_summary: str | None,
+    workspace_id: int | None,
+    gcs_service: GcsService,
+    gemini_service: GeminiService,
+    worker_logger: logging.Logger,
+) -> list[BrandGuidelineAssetModel]:
+    """Best-effort hybrid extraction (embedded raster + vector page fallback) from a brand PDF."""
+    assets, _ = await _extract_and_upload_pdf_visual_assets_with_stats(
+        pdf_bytes,
+        guideline_id=guideline_id,
+        brand_name=brand_name,
+        visual_style_summary=visual_style_summary,
+        workspace_id=workspace_id,
+        gcs_service=gcs_service,
+        gemini_service=gemini_service,
+        worker_logger=worker_logger,
+    )
+    return assets
+
+
 async def _finalize_processed_guideline(
     repo: BrandGuidelineRepository,
     gcs_service: GcsService,
@@ -132,6 +530,7 @@ async def _finalize_processed_guideline(
     replace_guideline_id: int | None = None,
     parent_guideline_id: int | None = None,
     initial_inheritance_modes: dict[str, str] | None = None,
+    extracted_assets: list[BrandGuidelineAssetModel] | None = None,
 ) -> None:
     """Persists completed extraction results, then applies default/replace transitions.
 
@@ -141,10 +540,16 @@ async def _finalize_processed_guideline(
     """
     final_update = dict(update_data)
     if parent_guideline_id is not None:
+        mode_probe = dict(final_update)
+        if extracted_assets:
+            mode_probe["visual_assets"] = extracted_assets
         final_update["inheritance_modes"] = infer_pdf_sub_guideline_modes(
-            final_update, initial_inheritance_modes
+            mode_probe, initial_inheritance_modes
         )
     await repo.update(guideline_id, _sanitize_pg_update_data(final_update))
+
+    if extracted_assets:
+        await repo.replace_assets_for_guideline(guideline_id, extracted_assets)
 
     if workspace_id is None:
         return
@@ -165,6 +570,12 @@ async def _finalize_processed_guideline(
         await repo.set_default_if_none(workspace_id, guideline_id)
 
     if replaced_kit is not None and replaced_kit.id is not None:
+        replaced_assets_raw = await repo.list_assets_for_guideline(
+            replaced_kit.id
+        )
+        replaced_assets = (
+            replaced_assets_raw if isinstance(replaced_assets_raw, list) else []
+        )
         await repo.repoint_children(replaced_kit.id, guideline_id, workspace_id)
         await repo.delete(replaced_kit.id)
         if replaced_kit.source_pdf_gcs_uris:
@@ -173,6 +584,10 @@ async def _finalize_processed_guideline(
                 for uri in replaced_kit.source_pdf_gcs_uris
             ]
             await asyncio.gather(*delete_tasks, return_exceptions=True)
+        if replaced_assets:
+            await _cleanup_unreferenced_asset_blobs(
+                repo, gcs_service, replaced_assets
+            )
 
 
 def _process_brand_guideline_in_background(
@@ -301,6 +716,18 @@ def _process_brand_guideline_in_background(
                                 "AI processing failed to extract data from the PDF.",
                             )
 
+                        # 3.5. Best-effort extraction & Gemini curation of embedded PDF visual assets
+                        extracted_assets = await _extract_and_upload_pdf_visual_assets(
+                            file_contents or b"",
+                            guideline_id=guideline_id,
+                            brand_name=name,
+                            visual_style_summary=extracted_data.visual_style_summary,
+                            workspace_id=workspace_id,
+                            gcs_service=gcs_service,
+                            gemini_service=gemini_service,
+                            worker_logger=worker_logger,
+                        )
+
                         # 4. Update the final record, then promote default / remove replaced kit
                         update_data = {
                             "status": JobStatusEnum.COMPLETED,
@@ -325,6 +752,7 @@ def _process_brand_guideline_in_background(
                             replace_guideline_id=replace_guideline_id,
                             parent_guideline_id=parent_guideline_id,
                             initial_inheritance_modes=initial_inheritance_modes,
+                            extracted_assets=extracted_assets,
                         )
                         worker_logger.info(
                             f"Successfully processed brand guideline: {guideline_id}",
@@ -460,16 +888,28 @@ class BrandGuidelineService:
         """Deletes a guideline document and all its associated GCS assets."""
         logger.info("Deleting old guideline '%s' and its assets.", guideline.id)
 
+        attached_assets: list[BrandGuidelineAssetModel] = []
+        if guideline.id is not None:
+            raw_assets = await self.repo.list_assets_for_guideline(guideline.id)
+            if isinstance(raw_assets, list):
+                attached_assets = raw_assets
+
         # Delete all associated PDF chunks from GCS concurrently
         delete_tasks = [
             asyncio.to_thread(self.gcs_service.delete_blob_from_uri, uri)
             for uri in guideline.source_pdf_gcs_uris
         ]
-        await asyncio.gather(*delete_tasks)
+        if delete_tasks:
+            await asyncio.gather(*delete_tasks, return_exceptions=True)
 
-        # Delete the Firestore document
+        # Delete the DB record (cascades brand_guideline_assets rows)
         if guideline.id:
             await self.repo.delete(guideline.id)
+
+        if attached_assets:
+            await _cleanup_unreferenced_asset_blobs(
+                self.repo, self.gcs_service, attached_assets
+            )
 
     async def _validate_parent_guideline(
         self,
@@ -520,6 +960,69 @@ class BrandGuidelineService:
             )
         return parent
 
+    async def _presign_uris(
+        self,
+        uris: set[str],
+        uri_cache: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        """Batch-signs unique GCS URIs, reusing any cached entries."""
+        cache = uri_cache if uri_cache is not None else {}
+        missing = [uri for uri in uris if uri and uri not in cache]
+        if missing:
+            signed_list = await asyncio.gather(
+                *(
+                    asyncio.to_thread(
+                        self.iam_signer_credentials.generate_presigned_url, uri
+                    )
+                    for uri in missing
+                ),
+                return_exceptions=True,
+            )
+            for uri, signed in zip(missing, signed_list):
+                if isinstance(signed, str):
+                    cache[uri] = signed
+                else:
+                    cache[uri] = ""
+        return cache
+
+    @staticmethod
+    def _collect_asset_uris(
+        assets: Iterable[BrandGuidelineAssetModel],
+    ) -> set[str]:
+        """Collects non-empty GCS and thumbnail URIs for batch presigning."""
+        return {
+            uri
+            for asset in assets
+            for uri in (asset.gcs_uri, asset.thumbnail_gcs_uri)
+            if uri
+        }
+
+    @staticmethod
+    def _to_asset_response_dto(
+        asset: BrandGuidelineAssetModel,
+        signed_urls: dict[str, str],
+        *,
+        inherited_from_parent: bool = False,
+    ) -> BrandGuidelineAssetResponseDto:
+        presigned_url = signed_urls.get(asset.gcs_uri, "")
+        thumb_uri = asset.thumbnail_gcs_uri or asset.gcs_uri
+        presigned_thumb = signed_urls.get(thumb_uri, "") or presigned_url
+        return BrandGuidelineAssetResponseDto(
+            id=int(asset.id or 0),
+            guideline_id=asset.guideline_id,
+            original_filename=asset.original_filename,
+            mime_type=asset.mime_type,
+            role=asset.role,
+            is_primary_logo=bool(asset.is_primary_logo),
+            is_pinned=bool(asset.is_pinned),
+            display_order=asset.display_order,
+            notes=asset.notes,
+            origin=asset.origin,
+            presigned_url=presigned_url,
+            presigned_thumbnail_url=presigned_thumb or None,
+            inherited_from_parent=inherited_from_parent,
+        )
+
     async def _create_brand_guideline_response(
         self,
         guideline: BrandGuidelineModel,
@@ -528,8 +1031,13 @@ class BrandGuidelineService:
         parent: BrandGuidelineModel | None = None,
         parent_resolved: bool = False,
         child_count: int | None = None,
+        assets_by_guideline: (
+            dict[int, list[BrandGuidelineAssetModel]] | None
+        ) = None,
+        signed_url_cache: dict[str, str] | None = None,
+        visual_assets_preview_limit: int | None = None,
     ) -> BrandGuidelineResponseDto:
-        """Enriches a BrandGuidelineModel with presigned URLs and live inheritance preview."""
+        """Enriches a BrandGuidelineModel with presigned URLs, visual assets, and inheritance preview."""
         presigned_urls: list[str] = []
         if include_presigned_urls and guideline.source_pdf_gcs_uris:
             presigned_url_tasks = [
@@ -550,6 +1058,93 @@ class BrandGuidelineService:
             if isinstance(fetched, BrandGuidelineModel):
                 resolved_parent = fetched
 
+        # Load visual assets (batch map when provided, single query otherwise)
+        own_assets: list[BrandGuidelineAssetModel] = []
+        parent_assets: list[BrandGuidelineAssetModel] = []
+        if assets_by_guideline is not None:
+            if guideline.id is not None:
+                own_assets = list(assets_by_guideline.get(guideline.id, []))
+            if resolved_parent is not None and resolved_parent.id is not None:
+                parent_assets = list(
+                    assets_by_guideline.get(resolved_parent.id, [])
+                )
+        else:
+            ids_to_load: list[int] = []
+            if guideline.id is not None:
+                ids_to_load.append(guideline.id)
+            if resolved_parent is not None and resolved_parent.id is not None:
+                ids_to_load.append(resolved_parent.id)
+            if ids_to_load:
+                raw_map = await self.repo.list_assets_for_guidelines(
+                    ids_to_load
+                )
+                if isinstance(raw_map, dict):
+                    if guideline.id is not None:
+                        own_assets = list(raw_map.get(guideline.id, []))
+                    if (
+                        resolved_parent is not None
+                        and resolved_parent.id is not None
+                    ):
+                        parent_assets = list(
+                            raw_map.get(resolved_parent.id, [])
+                        )
+
+        own_total_count = len(own_assets)
+        own_assets_slice = (
+            own_assets[:visual_assets_preview_limit]
+            if visual_assets_preview_limit is not None
+            else own_assets
+        )
+
+        effective_asset_pairs: list[tuple[BrandGuidelineAssetModel, bool]] = []
+        effective_total_count = 0
+        assets_source = None
+        if resolved_parent is not None:
+            effective_asset_pairs, assets_source = (
+                resolve_effective_visual_assets(
+                    own_assets,
+                    parent_assets,
+                    (guideline.inheritance_modes or {}).get("visual_assets"),
+                )
+            )
+            effective_total_count = len(effective_asset_pairs)
+
+        effective_pairs_slice = (
+            effective_asset_pairs[:visual_assets_preview_limit]
+            if visual_assets_preview_limit is not None
+            else effective_asset_pairs
+        )
+
+        own_primary_model = next(
+            (a for a in own_assets if a.is_primary_logo), None
+        )
+        effective_primary_model = next(
+            (a for a, _ in effective_asset_pairs if a.is_primary_logo), None
+        )
+        assets_to_sign: list[BrandGuidelineAssetModel] = [
+            *own_assets_slice,
+            *(a for a, _ in effective_pairs_slice),
+        ]
+        # Always include primary logos even if preview_limit == 0
+        if own_primary_model is not None:
+            assets_to_sign.append(own_primary_model)
+        if effective_primary_model is not None:
+            assets_to_sign.append(effective_primary_model)
+
+        signed_urls = await self._presign_uris(
+            self._collect_asset_uris(assets_to_sign), signed_url_cache
+        )
+
+        own_asset_dtos = [
+            self._to_asset_response_dto(a, signed_urls)
+            for a in own_assets_slice
+        ]
+        own_primary_logo = (
+            self._to_asset_response_dto(own_primary_model, signed_urls)
+            if own_primary_model is not None
+            else None
+        )
+
         effective_dto: EffectiveBrandGuidelineDto | None = None
         parent_name: str | None = None
         if resolved_parent is not None:
@@ -557,9 +1152,42 @@ class BrandGuidelineService:
             resolved_fields, field_sources = resolve_effective_fields(
                 guideline, resolved_parent
             )
+            effective_asset_dtos = [
+                self._to_asset_response_dto(
+                    asset,
+                    signed_urls,
+                    inherited_from_parent=from_parent,
+                )
+                for asset, from_parent in effective_pairs_slice
+            ]
+            eff_primary_pair = next(
+                (
+                    pair
+                    for pair in effective_asset_pairs
+                    if pair[0].is_primary_logo
+                ),
+                None,
+            )
+            effective_primary_logo = (
+                self._to_asset_response_dto(
+                    eff_primary_pair[0],
+                    signed_urls,
+                    inherited_from_parent=eff_primary_pair[1],
+                )
+                if eff_primary_pair is not None
+                else None
+            )
+            if assets_source is not None:
+                field_sources = {
+                    **field_sources,
+                    "visual_assets": assets_source,
+                }
             if resolved_fields:
                 effective_dto = EffectiveBrandGuidelineDto(
                     **resolved_fields,
+                    visual_assets=effective_asset_dtos,
+                    visual_asset_count=effective_total_count,
+                    primary_logo=effective_primary_logo,
                     field_sources=field_sources,
                 )
 
@@ -579,6 +1207,9 @@ class BrandGuidelineService:
         return BrandGuidelineResponseDto(
             **guideline.model_dump(),
             presigned_source_pdf_urls=presigned_urls,
+            visual_assets=own_asset_dtos,
+            visual_asset_count=own_total_count,
+            primary_logo=own_primary_logo,
             parent_guideline_name=parent_name,
             child_count=resolved_child_count,
             effective=effective_dto,
@@ -652,6 +1283,8 @@ class BrandGuidelineService:
         self,
         gcs_uri: str,
         workspace_id: int | None,
+        *,
+        subprefix: str = "uploads",
     ) -> None:
         """Validates that gcs_uri belongs to the configured bucket and upload prefix."""
         bucket_name = self._configured_bucket_name()
@@ -659,7 +1292,7 @@ class BrandGuidelineService:
             str(workspace_id) if workspace_id is not None else "global"
         )
         expected_prefix = (
-            f"gs://{bucket_name}/brand-guidelines/{scope_segment}/uploads/"
+            f"gs://{bucket_name}/brand-guidelines/{scope_segment}/{subprefix}/"
         )
         if not gcs_uri.startswith(expected_prefix):
             raise HTTPException(
@@ -1066,8 +1699,97 @@ class BrandGuidelineService:
 
         parent = await self.repo.get_by_id(guideline.parent_guideline_id)
         resolved_fields: dict[str, object] = {}
+        materialized_assets: list[BrandGuidelineAssetModel] | None = None
+        previous_child_assets: list[BrandGuidelineAssetModel] = []
         if isinstance(parent, BrandGuidelineModel):
             resolved_fields, _ = resolve_effective_fields(guideline, parent)
+            raw_assets_map = await self.repo.list_assets_for_guidelines(
+                [gid for gid in (guideline_id, parent.id) if gid is not None]
+            )
+            if isinstance(raw_assets_map, dict):
+                child_assets = list(raw_assets_map.get(guideline_id, []))
+                previous_child_assets = child_assets
+                parent_assets = (
+                    list(raw_assets_map.get(parent.id, []))
+                    if parent.id is not None
+                    else []
+                )
+                effective_pairs, _ = resolve_effective_visual_assets(
+                    child_assets,
+                    parent_assets,
+                    (guideline.inheritance_modes or {}).get("visual_assets"),
+                )
+                if effective_pairs or child_assets:
+                    # Preserve up to MAX_PINNED_BRAND_ASSETS non-primary pins,
+                    # prioritizing the sub-kit's own pins over inherited parent pins.
+                    pinned_indices: set[int] = set()
+                    for prefer_from_parent in (False, True):
+                        for idx, (asset, from_parent) in enumerate(
+                            effective_pairs
+                        ):
+                            if len(pinned_indices) >= MAX_PINNED_BRAND_ASSETS:
+                                break
+                            if (
+                                from_parent == prefer_from_parent
+                                and asset.is_pinned
+                                and not asset.is_primary_logo
+                            ):
+                                pinned_indices.add(idx)
+
+                    cloned_assets: list[BrandGuidelineAssetModel] = []
+                    for idx, (asset, from_parent) in enumerate(effective_pairs):
+                        gcs_uri = asset.gcs_uri
+                        thumb_uri = asset.thumbnail_gcs_uri
+                        if from_parent:
+                            # Copy inherited blob into an independent GCS object so
+                            # deleting either kit later never affects the other.
+                            raw_bytes = await asyncio.to_thread(
+                                self.gcs_service.download_bytes_from_gcs,
+                                asset.gcs_uri,
+                            )
+                            if raw_bytes:
+                                try:
+                                    normalized = await asyncio.to_thread(
+                                        normalize_and_thumbnail_image,
+                                        raw_bytes,
+                                        prefer_png=(
+                                            asset.mime_type == "image/png"
+                                        ),
+                                    )
+                                    (
+                                        gcs_uri,
+                                        thumb_uri,
+                                    ) = await _upload_normalized_brand_asset_to_gcs(
+                                        self.gcs_service,
+                                        normalized,
+                                        guideline.workspace_id,
+                                        asset.original_filename,
+                                    )
+                                except (
+                                    Exception
+                                ):  # pylint: disable=broad-exception-caught
+                                    logger.warning(
+                                        "Falling back to shared GCS URI when detaching brand asset %s.",
+                                        asset.id,
+                                        exc_info=True,
+                                    )
+                        cloned_assets.append(
+                            BrandGuidelineAssetModel(
+                                guideline_id=guideline_id,
+                                gcs_uri=gcs_uri,
+                                thumbnail_gcs_uri=thumb_uri,
+                                original_filename=asset.original_filename,
+                                mime_type=asset.mime_type,
+                                role=asset.role,
+                                is_primary_logo=asset.is_primary_logo,
+                                is_pinned=idx in pinned_indices,
+                                display_order=idx,
+                                notes=asset.notes,
+                                origin=asset.origin,
+                                created_by=asset.created_by,
+                            )
+                        )
+                    materialized_assets = cloned_assets
 
         detach_update: dict[str, object] = {
             **resolved_fields,
@@ -1080,8 +1802,691 @@ class BrandGuidelineService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Brand guideline not found.",
             )
+        if materialized_assets is not None:
+            await self.repo.replace_assets_for_guideline(
+                guideline_id, materialized_assets
+            )
+            if previous_child_assets:
+                retained_uris = {
+                    uri
+                    for asset in materialized_assets
+                    for uri in (asset.gcs_uri, asset.thumbnail_gcs_uri)
+                    if uri
+                }
+                dropped_assets = [
+                    asset
+                    for asset in previous_child_assets
+                    if (asset.gcs_uri and asset.gcs_uri not in retained_uris)
+                    or (
+                        asset.thumbnail_gcs_uri
+                        and asset.thumbnail_gcs_uri not in retained_uris
+                    )
+                ]
+                if dropped_assets:
+                    await _cleanup_unreferenced_asset_blobs(
+                        self.repo, self.gcs_service, dropped_assets
+                    )
         return await self._create_brand_guideline_response(
             updated, parent=None, parent_resolved=True, child_count=0
+        )
+
+    async def _authorize_manage_completed_guideline(
+        self,
+        guideline_id: int,
+        current_user: UserModel,
+    ) -> BrandGuidelineModel:
+        guideline = await self.repo.get_by_id(guideline_id)
+        if not guideline:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Brand guideline not found.",
+            )
+        is_system_admin = UserRoleEnum.ADMIN in (current_user.roles or [])
+        if guideline.workspace_id is None:
+            if not is_system_admin:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only a system admin can manage global brand guidelines.",
+                )
+        else:
+            await self._authorize_workspace_manage(
+                guideline.workspace_id, current_user
+            )
+        status_val = (
+            guideline.status.value
+            if isinstance(guideline.status, JobStatusEnum)
+            else str(guideline.status)
+        )
+        if status_val != JobStatusEnum.COMPLETED.value:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Visual assets can only be managed on completed brand guidelines.",
+            )
+        return guideline
+
+    async def upload_brand_asset(
+        self,
+        guideline_id: int,
+        *,
+        file_bytes: bytes,
+        filename: str,
+        role: BrandAssetRoleEnum,
+        is_primary_logo: bool,
+        notes: str | None,
+        current_user: UserModel,
+    ) -> BrandGuidelineAssetResponseDto:
+        """Uploads a dedicated image asset directly into a Brand Guideline."""
+        guideline = await self._authorize_manage_completed_guideline(
+            guideline_id, current_user
+        )
+        if len(file_bytes) > MAX_BRAND_ASSET_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail=(
+                    f"Image exceeds maximum size of "
+                    f"{MAX_BRAND_ASSET_UPLOAD_BYTES // (1024 * 1024)} MB."
+                ),
+            )
+        existing_count = await self.repo.count_assets_for_guideline(
+            guideline_id
+        )
+        if existing_count >= MAX_BRAND_ASSETS_PER_KIT:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"A brand guideline can have at most "
+                    f"{MAX_BRAND_ASSETS_PER_KIT} visual assets."
+                ),
+            )
+        try:
+            normalized = await asyncio.to_thread(
+                normalize_and_thumbnail_image,
+                file_bytes,
+                prefer_png=(role == BrandAssetRoleEnum.LOGO or is_primary_logo),
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+        safe_name = self._sanitize_upload_filename(
+            filename, fallback=f"brand-asset.{normalized.extension}"
+        )
+        main_uri, thumb_uri = await _upload_normalized_brand_asset_to_gcs(
+            self.gcs_service,
+            normalized,
+            guideline.workspace_id,
+            safe_name,
+        )
+        effective_role = BrandAssetRoleEnum.LOGO if is_primary_logo else role
+        clean_notes = (
+            (notes.replace("\x00", "").strip()[:250] or None)
+            if isinstance(notes, str)
+            else None
+        )
+        created = await self.repo.create_asset(
+            BrandGuidelineAssetModel(
+                guideline_id=guideline_id,
+                gcs_uri=main_uri,
+                thumbnail_gcs_uri=thumb_uri,
+                original_filename=safe_name[:255],
+                mime_type=normalized.mime_type,
+                role=effective_role,
+                is_primary_logo=is_primary_logo,
+                display_order=existing_count,
+                notes=clean_notes,
+                origin=BrandAssetOriginEnum.UPLOAD,
+                created_by=current_user.id,
+            )
+        )
+        signed = await self._presign_uris(self._collect_asset_uris([created]))
+        return self._to_asset_response_dto(created, signed)
+
+    async def import_brand_asset_from_gallery(
+        self,
+        guideline_id: int,
+        dto: ImportBrandAssetDto,
+        current_user: UserModel,
+    ) -> BrandGuidelineAssetResponseDto:
+        """Copies an authorized Gallery SourceAsset or MediaItem image into a Brand Kit."""
+        guideline = await self._authorize_manage_completed_guideline(
+            guideline_id, current_user
+        )
+        existing_count = await self.repo.count_assets_for_guideline(
+            guideline_id
+        )
+        if existing_count >= MAX_BRAND_ASSETS_PER_KIT:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"A brand guideline can have at most "
+                    f"{MAX_BRAND_ASSETS_PER_KIT} visual assets."
+                ),
+            )
+        effective_is_pinned = bool(dto.is_pinned and not dto.is_primary_logo)
+        if effective_is_pinned:
+            existing_assets = await self.repo.list_assets_for_guideline(
+                guideline_id
+            )
+            pinned_count = sum(
+                1
+                for a in existing_assets
+                if a.is_pinned and not a.is_primary_logo
+            )
+            if pinned_count >= MAX_PINNED_BRAND_ASSETS:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"You can pin at most {MAX_PINNED_BRAND_ASSETS} "
+                        "priority assets for Auto selection."
+                    ),
+                )
+
+        source_gcs_uri: str | None = None
+        source_filename = "gallery-asset.png"
+        source_mime: str | None = None
+
+        if dto.source_type == "source_asset":
+            await ensure_can_reference_inputs(
+                self.repo.db,
+                current_user,
+                source_asset_ids=[dto.source_id],
+            )
+            source_asset = await SourceAssetRepository(self.repo.db).get_by_id(
+                dto.source_id
+            )
+            if (
+                source_asset is None
+                or getattr(source_asset, "deleted_at", None) is not None
+                or not source_asset.gcs_uri
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Source asset not found.",
+                )
+            source_mime = (
+                source_asset.mime_type.value
+                if hasattr(source_asset.mime_type, "value")
+                else str(source_asset.mime_type or "")
+            )
+            if not source_mime.startswith("image/"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Only image assets can be attached to a brand guideline.",
+                )
+            source_gcs_uri = source_asset.gcs_uri
+            source_filename = (
+                source_asset.original_filename or f"asset-{dto.source_id}.png"
+            )
+        else:
+            await ensure_can_reference_inputs(
+                self.repo.db,
+                current_user,
+                media_item_ids=[dto.source_id],
+            )
+            media_item = await MediaRepository(self.repo.db).get_by_id(
+                dto.source_id
+            )
+            if (
+                media_item is None
+                or getattr(media_item, "deleted_at", None) is not None
+                or not media_item.gcs_uris
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Media item not found.",
+                )
+            if not (0 <= dto.media_index < len(media_item.gcs_uris)):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Selected media index is out of range.",
+                )
+            source_mime = (
+                media_item.mime_type.value
+                if hasattr(media_item.mime_type, "value")
+                else str(media_item.mime_type or "")
+            )
+            if not source_mime.startswith("image/"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Only image media items can be attached to a brand guideline.",
+                )
+            source_gcs_uri = media_item.gcs_uris[dto.media_index]
+            source_filename = (
+                media_item.file_name
+                or f"media-{dto.source_id}-{dto.media_index}.png"
+            )
+
+        raw_bytes = await asyncio.to_thread(
+            self.gcs_service.download_bytes_from_gcs, source_gcs_uri
+        )
+        if not raw_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Failed to load image bytes from storage.",
+            )
+        try:
+            normalized = await asyncio.to_thread(
+                normalize_and_thumbnail_image,
+                raw_bytes,
+                prefer_png=(
+                    dto.role == BrandAssetRoleEnum.LOGO
+                    or dto.is_primary_logo
+                    or source_mime == "image/png"
+                ),
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+        safe_name = self._sanitize_upload_filename(
+            source_filename, fallback=f"gallery-asset.{normalized.extension}"
+        )
+        main_uri, thumb_uri = await _upload_normalized_brand_asset_to_gcs(
+            self.gcs_service,
+            normalized,
+            guideline.workspace_id,
+            safe_name,
+        )
+        created = await self.repo.create_asset(
+            BrandGuidelineAssetModel(
+                guideline_id=guideline_id,
+                gcs_uri=main_uri,
+                thumbnail_gcs_uri=thumb_uri,
+                original_filename=safe_name[:255],
+                mime_type=normalized.mime_type,
+                role=dto.role,
+                is_primary_logo=dto.is_primary_logo,
+                is_pinned=effective_is_pinned,
+                display_order=existing_count,
+                notes=dto.notes,
+                origin=BrandAssetOriginEnum.GALLERY_IMPORT,
+                created_by=current_user.id,
+            )
+        )
+        signed = await self._presign_uris(self._collect_asset_uris([created]))
+        return self._to_asset_response_dto(created, signed)
+
+    async def list_brand_assets(
+        self,
+        guideline_id: int,
+        current_user: UserModel,
+        *,
+        role: BrandAssetRoleEnum | None = None,
+        q: str | None = None,
+        effective: bool = False,
+        limit: int = 40,
+        offset: int = 0,
+    ) -> BrandGuidelineAssetListResponseDto:
+        """Lists, searches, and paginates visual assets for a brand guideline."""
+        guideline = await self.repo.get_by_id(guideline_id)
+        if not guideline:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Brand guideline not found.",
+            )
+        if guideline.workspace_id is not None:
+            await self._authorize_workspace_read(
+                guideline.workspace_id, current_user
+            )
+
+        pairs: list[tuple[BrandGuidelineAssetModel, bool]] = []
+        if effective and guideline.parent_guideline_id is not None:
+            assets_map = await self.repo.list_assets_for_guidelines(
+                [guideline_id, guideline.parent_guideline_id]
+            )
+            own_assets = assets_map.get(guideline_id, [])
+            parent_assets = assets_map.get(guideline.parent_guideline_id, [])
+            pairs, _ = resolve_effective_visual_assets(
+                own_assets,
+                parent_assets,
+                (guideline.inheritance_modes or {}).get("visual_assets"),
+            )
+        else:
+            own_assets = await self.repo.list_assets_for_guideline(guideline_id)
+            pairs = [(a, False) for a in own_assets]
+
+        counts_by_role: dict[str, int] = {
+            "all": len(pairs),
+            BrandAssetRoleEnum.LOGO.value: 0,
+            BrandAssetRoleEnum.PRODUCT.value: 0,
+            BrandAssetRoleEnum.STYLE_REFERENCE.value: 0,
+        }
+        for asset, _ in pairs:
+            r_val = (
+                asset.role.value
+                if isinstance(asset.role, BrandAssetRoleEnum)
+                else str(asset.role)
+            )
+            counts_by_role[r_val] = counts_by_role.get(r_val, 0) + 1
+
+        needle = (q or "").strip().lower()
+        filtered: list[tuple[BrandGuidelineAssetModel, bool]] = []
+        for asset, from_parent in pairs:
+            r_val = (
+                asset.role.value
+                if isinstance(asset.role, BrandAssetRoleEnum)
+                else str(asset.role)
+            )
+            if role is not None and r_val != role.value:
+                continue
+            if needle:
+                haystack = (
+                    f"{asset.original_filename} {asset.notes or ''} {r_val}"
+                ).lower()
+                if needle not in haystack:
+                    continue
+            filtered.append((asset, from_parent))
+
+        total = len(filtered)
+        page_slice = filtered[offset : offset + limit]
+        signed = await self._presign_uris(
+            self._collect_asset_uris(asset for asset, _ in page_slice)
+        )
+
+        dtos = [
+            self._to_asset_response_dto(
+                asset, signed, inherited_from_parent=from_parent
+            )
+            for asset, from_parent in page_slice
+        ]
+        return BrandGuidelineAssetListResponseDto(
+            data=dtos,
+            total=total,
+            counts_by_role=counts_by_role,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def update_brand_asset(
+        self,
+        guideline_id: int,
+        asset_id: int,
+        dto: UpdateBrandAssetDto,
+        current_user: UserModel,
+    ) -> BrandGuidelineAssetResponseDto:
+        """Updates metadata, role, primary logo flag, pin state, or sort order."""
+        await self._authorize_manage_completed_guideline(
+            guideline_id, current_user
+        )
+        if dto.is_pinned is True:
+            existing_assets = await self.repo.list_assets_for_guideline(
+                guideline_id
+            )
+            pinned_others = [
+                a
+                for a in existing_assets
+                if a.is_pinned and not a.is_primary_logo and a.id != asset_id
+            ]
+            if len(pinned_others) >= MAX_PINNED_BRAND_ASSETS:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"You can pin at most {MAX_PINNED_BRAND_ASSETS} "
+                        "priority assets for Auto selection."
+                    ),
+                )
+        update_data = {
+            field: getattr(dto, field) for field in dto.model_fields_set
+        }
+        updated = await self.repo.update_asset(
+            guideline_id, asset_id, update_data
+        )
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Brand visual asset not found.",
+            )
+        signed = await self._presign_uris(self._collect_asset_uris([updated]))
+        return self._to_asset_response_dto(updated, signed)
+
+    async def bulk_update_brand_assets(
+        self,
+        guideline_id: int,
+        dto: BulkUpdateBrandAssetsDto,
+        current_user: UserModel,
+    ) -> list[BrandGuidelineAssetResponseDto]:
+        """Bulk-updates role and/or Auto-priority pin across selected assets."""
+        await self._authorize_manage_completed_guideline(
+            guideline_id, current_user
+        )
+        if dto.is_pinned is True:
+            existing_assets = await self.repo.list_assets_for_guideline(
+                guideline_id
+            )
+            target_set = set(dto.asset_ids)
+            demotes_primary = dto.role not in (None, BrandAssetRoleEnum.LOGO)
+            resulting_pinned_count = 0
+            for asset in existing_assets:
+                will_be_primary = asset.is_primary_logo and not (
+                    demotes_primary and asset.id in target_set
+                )
+                if not will_be_primary and (
+                    asset.is_pinned or asset.id in target_set
+                ):
+                    resulting_pinned_count += 1
+            if resulting_pinned_count > MAX_PINNED_BRAND_ASSETS:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"You can pin at most {MAX_PINNED_BRAND_ASSETS} "
+                        "priority assets for Auto selection."
+                    ),
+                )
+        updated = await self.repo.bulk_update_assets(
+            guideline_id,
+            dto.asset_ids,
+            role=dto.role,
+            is_pinned=dto.is_pinned,
+        )
+        signed = await self._presign_uris(self._collect_asset_uris(updated))
+        return [self._to_asset_response_dto(a, signed) for a in updated]
+
+    async def bulk_delete_brand_assets(
+        self,
+        guideline_id: int,
+        dto: BulkDeleteBrandAssetsDto,
+        current_user: UserModel,
+    ) -> int:
+        """Bulk-deletes selected brand assets and cleans up unreferenced GCS blobs."""
+        await self._authorize_manage_completed_guideline(
+            guideline_id, current_user
+        )
+        deleted = await self.repo.bulk_delete_assets(
+            guideline_id, dto.asset_ids
+        )
+        if deleted:
+            await _cleanup_unreferenced_asset_blobs(
+                self.repo, self.gcs_service, deleted
+            )
+        return len(deleted)
+
+    async def generate_asset_pdf_upload_url(
+        self,
+        guideline_id: int,
+        request_dto: ExtractPdfAssetsUploadUrlDto,
+        current_user: UserModel,
+    ) -> GenerateUploadUrlResponseDto:
+        """Generates a signed GCS PUT URL for a temporary PDF used for visual-asset-only extraction."""
+        guideline = await self._authorize_manage_completed_guideline(
+            guideline_id, current_user
+        )
+        existing_count = await self.repo.count_assets_for_guideline(
+            guideline_id
+        )
+        if existing_count >= MAX_BRAND_ASSETS_PER_KIT:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"A brand guideline can have at most "
+                    f"{MAX_BRAND_ASSETS_PER_KIT} visual assets."
+                ),
+            )
+
+        bucket_name = self._configured_bucket_name()
+        safe_filename = self._sanitize_upload_filename(
+            request_dto.filename, fallback="brand-assets.pdf"
+        )
+        scope_segment = (
+            str(guideline.workspace_id)
+            if guideline.workspace_id is not None
+            else "global"
+        )
+        file_uuid = uuid.uuid4()
+        destination_blob_name = (
+            f"brand-guidelines/{scope_segment}/tmp-extract/"
+            f"{file_uuid}/{safe_filename}"
+        )
+        signed_url, gcs_uri = await asyncio.to_thread(
+            self.iam_signer_credentials.generate_v4_upload_signed_url,
+            destination_blob_name,
+            request_dto.content_type,
+            bucket_name,
+        )
+        if not signed_url or not gcs_uri:
+            raise HTTPException(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                "Could not generate upload URL.",
+            )
+        return GenerateUploadUrlResponseDto(
+            upload_url=signed_url, gcs_uri=gcs_uri
+        )
+
+    async def extract_brand_assets_from_pdf(
+        self,
+        guideline_id: int,
+        dto: ExtractBrandAssetsFromPdfDto,
+        current_user: UserModel,
+    ) -> ExtractBrandAssetsFromPdfResponseDto:
+        """Extracts visual assets only from a temporary PDF and appends them to an existing kit."""
+        guideline = await self._authorize_manage_completed_guideline(
+            guideline_id, current_user
+        )
+        self._validate_upload_gcs_uri(
+            dto.gcs_uri, guideline.workspace_id, subprefix="tmp-extract"
+        )
+
+        try:
+            existing_assets = await self.repo.list_assets_for_guideline(
+                guideline_id
+            )
+            remaining_slots = max(
+                0, MAX_BRAND_ASSETS_PER_KIT - len(existing_assets)
+            )
+            if remaining_slots <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"A brand guideline can have at most "
+                        f"{MAX_BRAND_ASSETS_PER_KIT} visual assets."
+                    ),
+                )
+
+            blob_size = await asyncio.to_thread(
+                self.gcs_service.get_blob_size, dto.gcs_uri
+            )
+            if (
+                isinstance(blob_size, int)
+                and blob_size > MAX_ASSET_PDF_UPLOAD_BYTES
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail=(
+                        f"PDF exceeds maximum size of "
+                        f"{MAX_ASSET_PDF_UPLOAD_BYTES // (1024 * 1024)} MB "
+                        "for visual asset extraction."
+                    ),
+                )
+
+            pdf_bytes = await asyncio.to_thread(
+                self.gcs_service.download_bytes_from_gcs, dto.gcs_uri
+            )
+            if not pdf_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Uploaded PDF file could not be read from storage.",
+                )
+            if len(pdf_bytes) > MAX_ASSET_PDF_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail=(
+                        f"PDF exceeds maximum size of "
+                        f"{MAX_ASSET_PDF_UPLOAD_BYTES // (1024 * 1024)} MB "
+                        "for visual asset extraction."
+                    ),
+                )
+
+            has_existing_primary = any(
+                a.is_primary_logo for a in existing_assets
+            )
+            (
+                extracted_models,
+                skipped_due_to_limit,
+            ) = await _extract_and_upload_pdf_visual_assets_with_stats(
+                pdf_bytes,
+                guideline_id=guideline_id,
+                brand_name=guideline.name,
+                visual_style_summary=guideline.visual_style_summary,
+                workspace_id=guideline.workspace_id,
+                gcs_service=self.gcs_service,
+                gemini_service=self.gemini_service,
+                worker_logger=logger,
+                max_assets=remaining_slots,
+                allow_primary_logo=not has_existing_primary,
+                asset_only_mode=True,
+                starting_display_order=len(existing_assets),
+                created_by=current_user.id,
+            )
+
+            created_rows: list[BrandGuidelineAssetModel] = []
+            for model in extracted_models:
+                created = await self.repo.create_asset(model)
+                created_rows.append(created)
+
+            signed = await self._presign_uris(
+                self._collect_asset_uris(created_rows)
+            )
+            added_dtos = [
+                self._to_asset_response_dto(a, signed) for a in created_rows
+            ]
+            return ExtractBrandAssetsFromPdfResponseDto(
+                added_assets=added_dtos,
+                extracted_count=len(added_dtos),
+                skipped_due_to_limit=skipped_due_to_limit,
+            )
+        finally:
+            try:
+                await asyncio.to_thread(
+                    self.gcs_service.delete_blob_from_uri, dto.gcs_uri
+                )
+            except Exception:  # pylint: disable=broad-exception-caught
+                logger.warning(
+                    "Failed to delete temporary asset-extraction PDF %s.",
+                    dto.gcs_uri,
+                    exc_info=True,
+                )
+
+    async def delete_brand_asset(
+        self,
+        guideline_id: int,
+        asset_id: int,
+        current_user: UserModel,
+    ) -> None:
+        """Deletes a brand visual asset and removes its GCS blobs if unreferenced."""
+        await self._authorize_manage_completed_guideline(
+            guideline_id, current_user
+        )
+        deleted = await self.repo.delete_asset(guideline_id, asset_id)
+        if not deleted:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Brand visual asset not found.",
+            )
+        await _cleanup_unreferenced_asset_blobs(
+            self.repo, self.gcs_service, [deleted]
         )
 
     async def get_guideline_by_id(
@@ -1168,6 +2573,24 @@ class BrandGuidelineService:
             if isinstance(raw_counts, dict):
                 child_counts = raw_counts
 
+        all_guideline_ids = list(by_id.keys())
+        raw_assets_map = await self.repo.list_assets_for_guidelines(
+            all_guideline_ids
+        )
+        assets_by_guideline: dict[int, list[BrandGuidelineAssetModel]] = (
+            raw_assets_map if isinstance(raw_assets_map, dict) else {}
+        )
+        catalogue_preview_limit = 6
+        preview_assets = (
+            asset
+            for asset_list in assets_by_guideline.values()
+            for idx, asset in enumerate(asset_list)
+            if idx < catalogue_preview_limit or asset.is_primary_logo
+        )
+        signed_url_cache = await self._presign_uris(
+            self._collect_asset_uris(preview_assets)
+        )
+
         items = [
             await self._create_brand_guideline_response(
                 g,
@@ -1181,6 +2604,9 @@ class BrandGuidelineService:
                 child_count=(
                     child_counts.get(g.id, 0) if g.id is not None else 0
                 ),
+                assets_by_guideline=assets_by_guideline,
+                signed_url_cache=signed_url_cache,
+                visual_assets_preview_limit=catalogue_preview_limit,
             )
             for g in rows
         ]

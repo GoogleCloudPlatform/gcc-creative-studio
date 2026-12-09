@@ -16,26 +16,44 @@
 from fastapi import (
     APIRouter,
     Depends,
+    File,
+    Form,
     HTTPException,
     Query,
     Request,
+    UploadFile,
     status,
 )
 
 from src.auth.auth_guard import RoleChecker, get_current_user
 from src.brand_guidelines.brand_guideline_service import BrandGuidelineService
+from src.brand_guidelines.dto.brand_guideline_asset_dto import (
+    BulkDeleteBrandAssetsDto,
+    BulkUpdateBrandAssetsDto,
+    ExtractBrandAssetsFromPdfDto,
+    ExtractPdfAssetsUploadUrlDto,
+    ImportBrandAssetDto,
+    UpdateBrandAssetDto,
+)
 from src.brand_guidelines.dto.brand_guideline_editor_dto import (
     CreateManualBrandGuidelineDto,
     UpdateBrandGuidelineDto,
 )
 from src.brand_guidelines.dto.brand_guideline_response_dto import (
+    BrandGuidelineAssetListResponseDto,
+    BrandGuidelineAssetResponseDto,
     BrandGuidelineResponseDto,
+    ExtractBrandAssetsFromPdfResponseDto,
 )
 from src.brand_guidelines.dto.finalize_upload_dto import FinalizeUploadDto
 from src.brand_guidelines.dto.generate_upload_url_dto import (
     GenerateUploadUrlDto,
     GenerateUploadUrlResponseDto,
 )
+from src.brand_guidelines.pdf_asset_extractor import (
+    MAX_BRAND_ASSET_UPLOAD_BYTES,
+)
+from src.brand_guidelines.schema.brand_guideline_model import BrandAssetRoleEnum
 from src.common.dto.pagination_response_dto import PaginationResponseDto
 from src.common.schema.media_item_model import JobStatusEnum
 from src.users.user_model import UserModel, UserRoleEnum
@@ -222,6 +240,206 @@ async def detach_brand_guideline(
     """Materializes effective inherited rules onto a sub-guideline and removes its parent link."""
     return await service.detach_guideline(
         guideline_id=guideline_id,
+        current_user=current_user,
+    )
+
+
+@router.post(
+    "/{guideline_id}/assets/upload",
+    response_model=BrandGuidelineAssetResponseDto,
+    status_code=status.HTTP_201_CREATED,
+    summary="Upload a Dedicated Visual Asset to a Brand Guideline",
+)
+async def upload_brand_guideline_asset(
+    guideline_id: int,
+    file: UploadFile = File(...),
+    role: BrandAssetRoleEnum = Form(default=BrandAssetRoleEnum.STYLE_REFERENCE),
+    is_primary_logo: bool = Form(default=False),
+    notes: str | None = Form(default=None),
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Uploads an image directly into a completed brand guideline's dedicated storage."""
+    # Read bounded bytes (+1) so oversized files fail fast with 413.
+    raw_bytes = await file.read(MAX_BRAND_ASSET_UPLOAD_BYTES + 1)
+    if len(raw_bytes) > MAX_BRAND_ASSET_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=(
+                f"Image exceeds maximum size of "
+                f"{MAX_BRAND_ASSET_UPLOAD_BYTES // (1024 * 1024)} MB."
+            ),
+        )
+    return await service.upload_brand_asset(
+        guideline_id=guideline_id,
+        file_bytes=raw_bytes,
+        filename=file.filename or "brand-asset.png",
+        role=role,
+        is_primary_logo=is_primary_logo,
+        notes=notes,
+        current_user=current_user,
+    )
+
+
+@router.post(
+    "/{guideline_id}/assets/import",
+    response_model=BrandGuidelineAssetResponseDto,
+    status_code=status.HTTP_201_CREATED,
+    summary="Import a Gallery Image into a Brand Guideline",
+)
+async def import_brand_guideline_asset(
+    guideline_id: int,
+    request_dto: ImportBrandAssetDto,
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Copies an authorized Gallery SourceAsset or MediaItem into a brand kit."""
+    return await service.import_brand_asset_from_gallery(
+        guideline_id=guideline_id,
+        dto=request_dto,
+        current_user=current_user,
+    )
+
+
+@router.get(
+    "/{guideline_id}/assets",
+    response_model=BrandGuidelineAssetListResponseDto,
+    summary="List, Search & Paginate Brand Guideline Visual Assets",
+)
+async def list_brand_guideline_assets(
+    guideline_id: int,
+    role: BrandAssetRoleEnum | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=120),
+    effective: bool = Query(default=False),
+    limit: int = Query(default=40, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Returns searchable, role-filterable, paginated visual assets for a kit."""
+    return await service.list_brand_assets(
+        guideline_id=guideline_id,
+        current_user=current_user,
+        role=role,
+        q=q,
+        effective=effective,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post(
+    "/{guideline_id}/assets/bulk-update",
+    response_model=list[BrandGuidelineAssetResponseDto],
+    summary="Bulk Update Brand Guideline Visual Assets",
+)
+async def bulk_update_brand_guideline_assets(
+    guideline_id: int,
+    request_dto: BulkUpdateBrandAssetsDto,
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Bulk updates role and/or Auto-selection pin across multiple visual assets."""
+    return await service.bulk_update_brand_assets(
+        guideline_id=guideline_id,
+        dto=request_dto,
+        current_user=current_user,
+    )
+
+
+@router.post(
+    "/{guideline_id}/assets/extract-pdf/upload-url",
+    response_model=GenerateUploadUrlResponseDto,
+    summary="Generate Signed Upload URL for Visual-Asset-Only PDF Extraction",
+)
+async def generate_asset_pdf_upload_url(
+    guideline_id: int,
+    request_dto: ExtractPdfAssetsUploadUrlDto,
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Mints a temporary GCS v4 PUT URL for uploading a PDF to extract visual assets only."""
+    return await service.generate_asset_pdf_upload_url(
+        guideline_id=guideline_id,
+        request_dto=request_dto,
+        current_user=current_user,
+    )
+
+
+@router.post(
+    "/{guideline_id}/assets/extract-pdf",
+    response_model=ExtractBrandAssetsFromPdfResponseDto,
+    summary="Extract Visual Assets Only from a PDF into an Existing Brand Kit",
+)
+async def extract_brand_assets_from_pdf(
+    guideline_id: int,
+    request_dto: ExtractBrandAssetsFromPdfDto,
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Extracts logos, products, and style references from a temporary PDF without altering brand text rules."""
+    return await service.extract_brand_assets_from_pdf(
+        guideline_id=guideline_id,
+        dto=request_dto,
+        current_user=current_user,
+    )
+
+
+@router.post(
+    "/{guideline_id}/assets/bulk-delete",
+    summary="Bulk Delete Brand Guideline Visual Assets",
+)
+async def bulk_delete_brand_guideline_assets(
+    guideline_id: int,
+    request_dto: BulkDeleteBrandAssetsDto,
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Bulk deletes visual assets from a brand kit and removes unreferenced blobs."""
+    deleted_count = await service.bulk_delete_brand_assets(
+        guideline_id=guideline_id,
+        dto=request_dto,
+        current_user=current_user,
+    )
+    return {"deletedCount": deleted_count}
+
+
+@router.patch(
+    "/{guideline_id}/assets/{asset_id}",
+    response_model=BrandGuidelineAssetResponseDto,
+    summary="Update a Brand Guideline Visual Asset",
+)
+async def update_brand_guideline_asset(
+    guideline_id: int,
+    asset_id: int,
+    request_dto: UpdateBrandAssetDto,
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Updates role, primary logo flag, sort order, or notes on a brand visual asset."""
+    return await service.update_brand_asset(
+        guideline_id=guideline_id,
+        asset_id=asset_id,
+        dto=request_dto,
+        current_user=current_user,
+    )
+
+
+@router.delete(
+    "/{guideline_id}/assets/{asset_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a Brand Guideline Visual Asset",
+)
+async def delete_brand_guideline_asset(
+    guideline_id: int,
+    asset_id: int,
+    current_user: UserModel = Depends(get_current_user),
+    service: BrandGuidelineService = Depends(),
+):
+    """Deletes a brand visual asset and cleans up its GCS blob if unreferenced."""
+    await service.delete_brand_asset(
+        guideline_id=guideline_id,
+        asset_id=asset_id,
         current_user=current_user,
     )
 

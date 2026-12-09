@@ -102,6 +102,24 @@ class GcsService:
             )
             return None
 
+    def get_blob_size(self, gcs_uri: str) -> int | None:
+        """Returns the size in bytes of a GCS blob without downloading its payload."""
+        blob_name = parse_gcs_uri_for_bucket(gcs_uri, self.bucket_name)
+        if blob_name is None:
+            return None
+
+        try:
+            bucket = self.client.bucket(self.bucket_name)
+            blob = bucket.get_blob(blob_name)
+            if blob is None or blob.size is None:
+                return None
+            return int(blob.size)
+        except exceptions.NotFound:
+            return None
+        except (ValueError, exceptions.GoogleAPIError) as e:
+            logger.error("Failed to fetch metadata for '%s': %s", gcs_uri, e)
+            return None
+
     def download_bytes_from_gcs(self, gcs_uri: str) -> bytes | None:
         """Downloads a blob from GCS and returns its content as bytes.
 

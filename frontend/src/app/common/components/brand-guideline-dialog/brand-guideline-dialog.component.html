@@ -30,7 +30,18 @@
 
 @if (dialogMode() === 'view' && data.guideline) {
   <div mat-dialog-content class="view-mode">
-    <div class="flex flex-wrap items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2.5">
+      @if (displayPrimaryLogo(); as primaryLogo) {
+        <div
+          class="dialog-primary-logo"
+          [matTooltip]="'Primary Logo: ' + primaryLogo.originalFilename"
+        >
+          <img
+            [src]="primaryLogo.presignedThumbnailUrl || primaryLogo.presignedUrl"
+            [alt]="primaryLogo.originalFilename"
+          />
+        </div>
+      }
       <h2 class="text-xl font-semibold m-0">{{ data.guideline.name }}</h2>
       @if (parentGuidelineName()) {
         <span
@@ -136,6 +147,33 @@
       </div>
     }
 
+    <div class="dialog-top-tabs" role="tablist" aria-label="Brand kit sections">
+      <button
+        type="button"
+        role="tab"
+        class="dialog-top-tab"
+        [class.active]="activeDialogTab() === 'overview'"
+        [attr.aria-selected]="activeDialogTab() === 'overview'"
+        (click)="setActiveDialogTab('overview')"
+      >
+        <mat-icon>description</mat-icon>
+        <span>Overview &amp; Prompt Rules</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="dialog-top-tab"
+        [class.active]="activeDialogTab() === 'assets'"
+        [attr.aria-selected]="activeDialogTab() === 'assets'"
+        (click)="setActiveDialogTab('assets')"
+      >
+        <mat-icon>photo_library</mat-icon>
+        <span>Visual Brand Assets</span>
+        <span class="dialog-tab-count">{{ displayVisualAssetCount() }}</span>
+      </button>
+    </div>
+
+    @if (activeDialogTab() === 'overview') {
     @if (displayColorPalette().length) {
       <div class="detail-section">
         <div class="flex items-center gap-2">
@@ -158,6 +196,101 @@
               (click)="copyColor(color)"
             ></button>
           }
+        </div>
+      </div>
+    }
+
+    @if (displayVisualAssetCount() > 0) {
+      <div class="detail-section">
+        <div class="assets-overview-card">
+          <div class="assets-overview-header">
+            <div class="flex flex-wrap items-center gap-2">
+              <strong>Visual Brand Assets</strong>
+              <span class="text-xs text-neutral-400">
+                ({{ displayVisualAssetCount() }})
+              </span>
+              @if (getFieldSourceLabel('visual_assets'); as badge) {
+                <span
+                  class="provenance-badge"
+                  [attr.data-source]="getFieldSource('visual_assets')"
+                  >{{ badge }}</span
+                >
+              }
+            </div>
+            <button
+              type="button"
+              class="assets-jump-btn"
+              (click)="setActiveDialogTab('assets')"
+            >
+              <span>View all {{ displayVisualAssetCount() }}</span>
+              <mat-icon>arrow_forward</mat-icon>
+            </button>
+          </div>
+          <div class="assets-overview-strip">
+            @for (asset of displayVisualAssets().slice(0, 4); track asset.id) {
+              <div
+                class="overview-thumb-tile"
+                [class.is-primary]="asset.isPrimaryLogo"
+                [matTooltip]="
+                  asset.originalFilename +
+                  ' (' +
+                  getAssetRoleLabel(asset.role) +
+                  ')'
+                "
+              >
+                @if (asset.presignedThumbnailUrl || asset.presignedUrl) {
+                  <img
+                    [src]="asset.presignedThumbnailUrl || asset.presignedUrl"
+                    [alt]="asset.originalFilename"
+                    loading="lazy"
+                  />
+                } @else {
+                  <mat-icon>image</mat-icon>
+                }
+                @if (asset.isPrimaryLogo) {
+                  <span class="overview-thumb-star" aria-label="Primary Logo">
+                    <mat-icon>star</mat-icon>
+                  </span>
+                }
+              </div>
+            }
+            @if (displayVisualAssetCount() > 4) {
+              <button
+                type="button"
+                class="overview-thumb-more"
+                (click)="setActiveDialogTab('assets')"
+              >
+                +{{ displayVisualAssetCount() - 4 }}
+              </button>
+            }
+            <div class="assets-role-breakdown">
+              <span>{{ assetCountsByRole().logo }} Logos</span>
+              <span>·</span>
+              <span>{{ assetCountsByRole().product }} Products</span>
+              <span>·</span>
+              <span>{{ assetCountsByRole().style_reference }} Style Refs</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    } @else if (data.guideline.status === JobStatus.COMPLETED && data.canEdit) {
+      <div class="detail-section">
+        <div class="assets-overview-card">
+          <div class="assets-overview-header">
+            <strong>Visual Brand Assets</strong>
+            <button
+              type="button"
+              class="assets-jump-btn"
+              (click)="openAssetsManagerInEditMode()"
+            >
+              <span>Add Visual Assets</span>
+              <mat-icon>arrow_forward</mat-icon>
+            </button>
+          </div>
+          <p class="text-xs text-neutral-400 mt-1 mb-0">
+            No logos, product packs, or visual references attached yet. Upload
+            files or import images from the Gallery.
+          </p>
         </div>
       </div>
     }
@@ -332,6 +465,249 @@
         </ul>
       </div>
     }
+    } @else {
+      <!-- View Mode: Visual Brand Assets Tab -->
+      <div class="assets-library-pane">
+        <div class="assets-library-toolbar">
+          <div class="asset-search-box">
+            <mat-icon>search</mat-icon>
+            <input
+              type="text"
+              placeholder="Search filename or notes..."
+              [value]="assetSearchQuery()"
+              (input)="onAssetSearchInput($any($event.target).value)"
+            />
+            @if (assetSearchQuery()) {
+              <button
+                type="button"
+                class="asset-search-clear"
+                aria-label="Clear search"
+                (click)="clearAssetSearch()"
+              >
+                <mat-icon>close</mat-icon>
+              </button>
+            }
+          </div>
+
+          <div class="assets-toolbar-right">
+            <div class="view-mode-toggle" role="group" aria-label="View layout">
+              <button
+                type="button"
+                class="view-mode-btn"
+                [class.active]="assetViewMode() === 'grid'"
+                matTooltip="Grid view"
+                (click)="setAssetViewMode('grid')"
+              >
+                <mat-icon>grid_view</mat-icon>
+              </button>
+              <button
+                type="button"
+                class="view-mode-btn"
+                [class.active]="assetViewMode() === 'table'"
+                matTooltip="Table view"
+                (click)="setAssetViewMode('table')"
+              >
+                <mat-icon>view_list</mat-icon>
+              </button>
+            </div>
+            @if (data.canEdit && data.guideline.status === JobStatus.COMPLETED) {
+              <button
+                type="button"
+                mat-stroked-button
+                (click)="openAssetsManagerInEditMode()"
+              >
+                <mat-icon>edit</mat-icon>
+                Manage Assets
+              </button>
+            }
+          </div>
+        </div>
+
+        <div class="assets-role-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            class="asset-role-tab"
+            [class.active]="assetRoleFilter() === 'all'"
+            (click)="setAssetRoleFilter('all')"
+          >
+            All ({{ activeAssetLibrary().length }})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="asset-role-tab"
+            [class.active]="assetRoleFilter() === 'logo'"
+            (click)="setAssetRoleFilter('logo')"
+          >
+            Logos ({{ assetCountsByRole().logo }})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="asset-role-tab"
+            [class.active]="assetRoleFilter() === 'product'"
+            (click)="setAssetRoleFilter('product')"
+          >
+            Products ({{ assetCountsByRole().product }})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="asset-role-tab"
+            [class.active]="assetRoleFilter() === 'style_reference'"
+            (click)="setAssetRoleFilter('style_reference')"
+          >
+            Style Refs ({{ assetCountsByRole().style_reference }})
+          </button>
+        </div>
+
+        @if (filteredDialogAssets().length === 0) {
+          <div class="assets-empty-state">
+            <mat-icon>photo_library</mat-icon>
+            <p>
+              @if (assetSearchQuery().trim()) {
+                No visual assets match "{{ assetSearchQuery().trim() }}".
+              } @else {
+                No visual brand assets in this category yet.
+              }
+            </p>
+          </div>
+        } @else if (assetViewMode() === 'grid') {
+          <div class="visual-assets-view-grid">
+            @for (asset of filteredDialogAssets(); track asset.id) {
+              <div
+                class="visual-asset-view-card"
+                [class.is-primary]="asset.isPrimaryLogo"
+              >
+                <div class="visual-asset-thumb-box">
+                  @if (asset.presignedThumbnailUrl || asset.presignedUrl) {
+                    <img
+                      [src]="asset.presignedThumbnailUrl || asset.presignedUrl"
+                      [alt]="asset.originalFilename"
+                      loading="lazy"
+                    />
+                  } @else {
+                    <mat-icon class="text-neutral-500">image</mat-icon>
+                  }
+                  @if (asset.isPrimaryLogo) {
+                    <span
+                      class="asset-badge asset-badge-primary"
+                      matTooltip="Primary Brand Logo"
+                    >
+                      <mat-icon>star</mat-icon>
+                    </span>
+                  } @else if (asset.isPinned) {
+                    <span
+                      class="asset-badge asset-badge-pinned"
+                      matTooltip="Pinned for Auto priority"
+                    >
+                      <mat-icon>push_pin</mat-icon>
+                    </span>
+                  }
+                  @if (asset.origin === 'pdf_extracted') {
+                    <span
+                      class="asset-badge asset-badge-pdf"
+                      matTooltip="Automatically extracted from uploaded PDF"
+                      >PDF</span
+                    >
+                  }
+                </div>
+                <div class="visual-asset-view-meta">
+                  <div
+                    class="visual-asset-filename"
+                    [matTooltip]="asset.originalFilename"
+                  >
+                    {{ asset.originalFilename }}
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1 mt-1">
+                    <span
+                      class="asset-role-pill"
+                      [attr.data-role]="asset.role"
+                      >{{ getAssetRoleLabel(asset.role) }}</span
+                    >
+                    @if (asset.inheritedFromParent) {
+                      <span class="asset-origin-pill">Inherited</span>
+                    }
+                  </div>
+                  @if (asset.notes) {
+                    <p class="visual-asset-notes" [matTooltip]="asset.notes">
+                      {{ asset.notes }}
+                    </p>
+                  }
+                </div>
+              </div>
+            }
+          </div>
+        } @else {
+          <div class="assets-table-wrap">
+            <table class="assets-table">
+              <thead>
+                <tr>
+                  <th>Asset</th>
+                  <th>Role</th>
+                  <th>Priority</th>
+                  <th>Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (asset of filteredDialogAssets(); track asset.id) {
+                  <tr>
+                    <td>
+                      <div class="table-asset-cell">
+                        <div class="table-asset-thumb">
+                          @if (asset.presignedThumbnailUrl || asset.presignedUrl) {
+                            <img
+                              [src]="
+                                asset.presignedThumbnailUrl || asset.presignedUrl
+                              "
+                              [alt]="asset.originalFilename"
+                              loading="lazy"
+                            />
+                          } @else {
+                            <mat-icon>image</mat-icon>
+                          }
+                        </div>
+                        <span
+                          class="table-asset-name"
+                          [matTooltip]="asset.originalFilename"
+                        >
+                          {{ asset.originalFilename }}
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      <span
+                        class="asset-role-pill"
+                        [attr.data-role]="asset.role"
+                        >{{ getAssetRoleLabel(asset.role) }}</span
+                      >
+                    </td>
+                    <td>
+                      <div class="flex flex-wrap items-center gap-1">
+                        @if (asset.isPrimaryLogo) {
+                          <span class="asset-status-tag primary">Primary</span>
+                        } @else if (asset.isPinned) {
+                          <span class="asset-status-tag pinned">Pinned</span>
+                        } @else {
+                          <span class="text-xs text-neutral-500">—</span>
+                        }
+                        @if (asset.inheritedFromParent) {
+                          <span class="asset-origin-pill">Inherited</span>
+                        }
+                      </div>
+                    </td>
+                    <td class="table-notes-cell">
+                      {{ asset.notes || '—' }}
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </div>
+    }
   </div>
   <div
     mat-dialog-actions
@@ -446,6 +822,39 @@
       </div>
     }
 
+    @if (dialogMode() === 'edit' && data.guideline) {
+      <div
+        class="dialog-top-tabs mb-3"
+        role="tablist"
+        aria-label="Edit brand kit sections"
+      >
+        <button
+          type="button"
+          role="tab"
+          class="dialog-top-tab"
+          [class.active]="activeDialogTab() === 'overview'"
+          [attr.aria-selected]="activeDialogTab() === 'overview'"
+          (click)="setActiveDialogTab('overview')"
+        >
+          <mat-icon>description</mat-icon>
+          <span>Overview &amp; Prompt Rules</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="dialog-top-tab"
+          [class.active]="activeDialogTab() === 'assets'"
+          [attr.aria-selected]="activeDialogTab() === 'assets'"
+          (click)="setActiveDialogTab('assets')"
+        >
+          <mat-icon>photo_library</mat-icon>
+          <span>Visual Brand Assets</span>
+          <span class="dialog-tab-count">{{ ownVisualAssets().length }}</span>
+        </button>
+      </div>
+    }
+
+    @if (dialogMode() === 'manual' || activeDialogTab() === 'overview') {
     <p class="text-sm text-neutral-300 mb-2">
       @if (dialogMode() === 'edit') {
         Edit this brand kit's metadata, color palette, tone of voice, or visual
@@ -621,6 +1030,71 @@
           }
         }
       </div>
+
+      @if (dialogMode() === 'edit' && data.guideline) {
+        <!-- Compact Visual Brand Assets Summary (jumps to Assets Tab) -->
+        <div class="assets-overview-card">
+          <div class="assets-overview-header">
+            <div class="flex flex-wrap items-center gap-2">
+              <label class="text-xs font-medium text-neutral-200">
+                Visual Brand Assets
+              </label>
+              <span class="text-xs text-neutral-400">
+                {{ ownVisualAssets().length }} / {{ maxBrandAssets }} ·
+                {{ pinnedOwnAssetCount() }} / {{ maxPinnedAssets }} pinned
+              </span>
+            </div>
+            <button
+              type="button"
+              class="assets-jump-btn"
+              (click)="setActiveDialogTab('assets')"
+            >
+              <span>Manage Visual Assets</span>
+              <mat-icon>arrow_forward</mat-icon>
+            </button>
+          </div>
+          @if (ownVisualAssets().length) {
+            <div class="assets-overview-strip">
+              @for (asset of ownVisualAssets().slice(0, 4); track asset.id) {
+                <div
+                  class="overview-thumb-tile"
+                  [class.is-primary]="asset.isPrimaryLogo"
+                  [matTooltip]="asset.originalFilename"
+                >
+                  @if (asset.presignedThumbnailUrl || asset.presignedUrl) {
+                    <img
+                      [src]="asset.presignedThumbnailUrl || asset.presignedUrl"
+                      [alt]="asset.originalFilename"
+                      loading="lazy"
+                    />
+                  } @else {
+                    <mat-icon>image</mat-icon>
+                  }
+                  @if (asset.isPrimaryLogo) {
+                    <span class="overview-thumb-star" aria-label="Primary Logo">
+                      <mat-icon>star</mat-icon>
+                    </span>
+                  }
+                </div>
+              }
+              @if (ownVisualAssets().length > 4) {
+                <button
+                  type="button"
+                  class="overview-thumb-more"
+                  (click)="setActiveDialogTab('assets')"
+                >
+                  +{{ ownVisualAssets().length - 4 }}
+                </button>
+              }
+            </div>
+          } @else {
+            <p class="text-xs text-neutral-400 mt-1 mb-0">
+              No visual assets yet. Switch to the Visual Brand Assets tab to
+              upload logos, products, or style references.
+            </p>
+          }
+        </div>
+      }
 
       <!-- Brand Don'ts & Guardrails Chip Editor -->
       <div class="palette-editor">
@@ -884,6 +1358,695 @@
         </mat-checkbox>
       }
     </form>
+    } @else if (dialogMode() === 'edit' && data.guideline) {
+      <!-- Edit Mode: Dedicated Scalable Visual Brand Assets Tab -->
+      <div class="assets-library-pane">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-medium text-neutral-200">
+              {{ ownVisualAssets().length }} / {{ maxBrandAssets }} assets
+            </span>
+            <span class="text-xs text-neutral-400">
+              · {{ pinnedOwnAssetCount() }} / {{ maxPinnedAssets }} pinned for
+              Auto priority
+            </span>
+            @if (isAssetBusy()) {
+              <span class="badge-spinner" aria-label="Updating assets"></span>
+            }
+          </div>
+          @if (isSubGuideline()) {
+            <div class="inheritance-mode-group" role="group">
+              @for (opt of inheritanceModeOptions; track opt.value) {
+                <button
+                  type="button"
+                  class="inheritance-mode-btn"
+                  [class.active]="
+                    getInheritanceMode('visual_assets') === opt.value
+                  "
+                  (click)="setInheritanceMode('visual_assets', opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+              }
+            </div>
+          }
+        </div>
+
+        @if (
+          isSubGuideline() &&
+          parentVisualAssets().length &&
+          getInheritanceMode('visual_assets') !== 'override'
+        ) {
+          <div class="parent-field-hint">
+            <span class="text-[11px] text-neutral-400">
+              {{
+                getInheritanceMode('visual_assets') === 'inherit'
+                  ? 'Inherited from ' +
+                    parentGuidelineName() +
+                    ' (' +
+                    parentVisualAssets().length +
+                    '):'
+                  : 'Parent assets from ' +
+                    parentGuidelineName() +
+                    ' (' +
+                    parentVisualAssets().length +
+                    ' — sub-kit assets take priority):'
+              }}
+            </span>
+            <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+              @for (
+                parentAsset of parentVisualAssets().slice(0, 6);
+                track parentAsset.id
+              ) {
+                <div
+                  class="parent-asset-mini"
+                  [matTooltip]="
+                    parentAsset.originalFilename +
+                    ' (' +
+                    getAssetRoleLabel(parentAsset.role) +
+                    ')'
+                  "
+                >
+                  <img
+                    [src]="
+                      parentAsset.presignedThumbnailUrl ||
+                      parentAsset.presignedUrl
+                    "
+                    [alt]="parentAsset.originalFilename"
+                  />
+                </div>
+              }
+              @if (parentVisualAssets().length > 6) {
+                <span class="text-[11px] text-neutral-400">
+                  +{{ parentVisualAssets().length - 6 }} more
+                </span>
+              }
+            </div>
+          </div>
+        }
+
+        @if (
+          !isSubGuideline() ||
+          getInheritanceMode('visual_assets') !== 'inherit'
+        ) {
+          <div
+            class="asset-dropzone"
+            [class.dragging]="isAssetDragging()"
+            (dragover)="onBrandAssetDragOver($event)"
+            (dragleave)="onBrandAssetDragLeave($event)"
+            (drop)="onBrandAssetDrop($event)"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 text-xs text-neutral-300">
+                <mat-icon class="asset-dropzone-icon">collections</mat-icon>
+                <span>
+                  @if (pdfExtractStatus(); as pdfProg) {
+                    Scanning "{{ pdfProg.filename }}" for visual assets (this
+                    may take 10–25s)...
+                  } @else if (uploadProgress()) {
+                    Uploading {{ uploadProgress()?.current }} of
+                    {{ uploadProgress()?.total }}...
+                  } @else {
+                    Drop images (PNG, JPEG, WebP) or a PDF to extract visual
+                    assets only.
+                  }
+                </span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  mat-stroked-button
+                  [disabled]="
+                    isAssetBusy() || ownVisualAssets().length >= maxBrandAssets
+                  "
+                  (click)="assetFileInput.click()"
+                >
+                  <mat-icon>upload</mat-icon>
+                  Upload Images
+                </button>
+                <input
+                  hidden
+                  type="file"
+                  multiple
+                  #assetFileInput
+                  accept="image/png,image/jpeg,image/webp"
+                  (change)="onBrandAssetFileInput($event)"
+                />
+                <button
+                  type="button"
+                  mat-stroked-button
+                  [disabled]="
+                    isAssetBusy() || ownVisualAssets().length >= maxBrandAssets
+                  "
+                  matTooltip="Extract logos, products & style references from a PDF without changing text rules"
+                  (click)="assetPdfInput.click()"
+                >
+                  <mat-icon>picture_as_pdf</mat-icon>
+                  Extract from PDF
+                </button>
+                <input
+                  hidden
+                  type="file"
+                  #assetPdfInput
+                  accept=".pdf,application/pdf"
+                  (change)="onBrandAssetPdfInput($event)"
+                />
+                <button
+                  type="button"
+                  mat-stroked-button
+                  [disabled]="
+                    isAssetBusy() || ownVisualAssets().length >= maxBrandAssets
+                  "
+                  (click)="openImportFromGallery()"
+                >
+                  <mat-icon>photo_library</mat-icon>
+                  Import from Gallery
+                </button>
+              </div>
+            </div>
+          </div>
+
+          @if (recentPdfExtraction(); as recent) {
+            <div
+              class="pdf-extract-banner"
+              [class.empty]="recent.assetIds.length === 0"
+            >
+              <div class="pdf-extract-banner-text">
+                <mat-icon>{{
+                  recent.assetIds.length > 0 ? 'check_circle' : 'info'
+                }}</mat-icon>
+                @if (recent.assetIds.length > 0) {
+                  <span>
+                    Extracted
+                    <strong>{{ recent.assetIds.length }}</strong>
+                    {{ recent.assetIds.length === 1 ? 'asset' : 'assets' }}
+                    from <strong>{{ recent.filename }}</strong>
+                    @if (recent.skippedDueToLimit > 0) {
+                      ({{ recent.skippedDueToLimit }} skipped at the
+                      {{ maxBrandAssets }}-asset limit)
+                    }
+                  </span>
+                } @else {
+                  <span>
+                    No standalone logos, products, or visual references were
+                    found in <strong>{{ recent.filename }}</strong>. Try
+                    uploading individual PNG or JPEG files.
+                  </span>
+                }
+              </div>
+              <div class="pdf-extract-banner-actions">
+                @if (recent.assetIds.length > 0) {
+                  <button
+                    type="button"
+                    class="pdf-banner-select-btn"
+                    (click)="selectRecentlyExtractedAssets()"
+                  >
+                    Select these {{ recent.assetIds.length }}
+                  </button>
+                }
+                <button
+                  type="button"
+                  class="pdf-banner-dismiss-btn"
+                  (click)="dismissRecentPdfExtraction()"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          }
+
+          @if (assetError()) {
+            <p class="text-xs text-red-400 m-0">{{ assetError() }}</p>
+          }
+
+          @if (ownVisualAssets().length) {
+            <div class="assets-library-toolbar">
+              <div class="asset-search-box">
+                <mat-icon>search</mat-icon>
+                <input
+                  type="text"
+                  placeholder="Search filename or notes..."
+                  [value]="assetSearchQuery()"
+                  (input)="onAssetSearchInput($any($event.target).value)"
+                />
+                @if (assetSearchQuery()) {
+                  <button
+                    type="button"
+                    class="asset-search-clear"
+                    aria-label="Clear search"
+                    (click)="clearAssetSearch()"
+                  >
+                    <mat-icon>close</mat-icon>
+                  </button>
+                }
+              </div>
+
+              <div class="assets-toolbar-right">
+                <label class="select-all-toggle">
+                  <input
+                    type="checkbox"
+                    [checked]="allFilteredAssetsSelected()"
+                    (change)="toggleSelectAllFilteredAssets()"
+                  />
+                  <span>Select all</span>
+                </label>
+                <div
+                  class="view-mode-toggle"
+                  role="group"
+                  aria-label="View layout"
+                >
+                  <button
+                    type="button"
+                    class="view-mode-btn"
+                    [class.active]="assetViewMode() === 'grid'"
+                    matTooltip="Grid view"
+                    (click)="setAssetViewMode('grid')"
+                  >
+                    <mat-icon>grid_view</mat-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="view-mode-btn"
+                    [class.active]="assetViewMode() === 'table'"
+                    matTooltip="Table view"
+                    (click)="setAssetViewMode('table')"
+                  >
+                    <mat-icon>view_list</mat-icon>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="assets-role-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                class="asset-role-tab"
+                [class.active]="assetRoleFilter() === 'all'"
+                (click)="setAssetRoleFilter('all')"
+              >
+                All ({{ ownVisualAssets().length }})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="asset-role-tab"
+                [class.active]="assetRoleFilter() === 'logo'"
+                (click)="setAssetRoleFilter('logo')"
+              >
+                Logos ({{ assetCountsByRole().logo }})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="asset-role-tab"
+                [class.active]="assetRoleFilter() === 'product'"
+                (click)="setAssetRoleFilter('product')"
+              >
+                Products ({{ assetCountsByRole().product }})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="asset-role-tab"
+                [class.active]="assetRoleFilter() === 'style_reference'"
+                (click)="setAssetRoleFilter('style_reference')"
+              >
+                Style Refs ({{ assetCountsByRole().style_reference }})
+              </button>
+            </div>
+
+            @if (selectedAssetCount() > 0) {
+              <div class="bulk-action-bar">
+                <span class="bulk-count">
+                  {{ selectedAssetCount() }} selected
+                </span>
+                <div class="bulk-buttons">
+                  <button
+                    type="button"
+                    class="bulk-btn"
+                    [disabled]="isAssetBusy()"
+                    (click)="bulkSetRole('logo')"
+                  >
+                    Set Logo
+                  </button>
+                  <button
+                    type="button"
+                    class="bulk-btn"
+                    [disabled]="isAssetBusy()"
+                    (click)="bulkSetRole('product')"
+                  >
+                    Set Product
+                  </button>
+                  <button
+                    type="button"
+                    class="bulk-btn"
+                    [disabled]="isAssetBusy()"
+                    (click)="bulkSetRole('style_reference')"
+                  >
+                    Set Style
+                  </button>
+                  <button
+                    type="button"
+                    class="bulk-btn"
+                    [disabled]="isAssetBusy()"
+                    (click)="bulkSetPinned(true)"
+                  >
+                    <mat-icon>push_pin</mat-icon>
+                    Pin
+                  </button>
+                  <button
+                    type="button"
+                    class="bulk-btn"
+                    [disabled]="isAssetBusy()"
+                    (click)="bulkSetPinned(false)"
+                  >
+                    Unpin
+                  </button>
+                  <button
+                    type="button"
+                    class="bulk-btn danger"
+                    [disabled]="isAssetBusy()"
+                    (click)="bulkDeleteSelectedAssets()"
+                  >
+                    <mat-icon>delete_outline</mat-icon>
+                    Delete
+                  </button>
+                  <button
+                    type="button"
+                    class="bulk-btn subtle"
+                    (click)="clearSelectedAssets()"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+            }
+
+            @if (filteredDialogAssets().length === 0) {
+              <div class="assets-empty-state">
+                <mat-icon>filter_none</mat-icon>
+                <p>No visual assets match your current filter.</p>
+              </div>
+            } @else if (assetViewMode() === 'grid') {
+              <div class="visual-assets-edit-grid">
+                @for (asset of filteredDialogAssets(); track asset.id) {
+                  @let isChecked = selectedAssetIds().has(asset.id);
+                  <div
+                    class="visual-asset-edit-card"
+                    [class.is-primary]="asset.isPrimaryLogo"
+                    [class.is-selected]="isChecked"
+                  >
+                    <div class="visual-asset-edit-top">
+                      <label
+                        class="asset-card-checkbox"
+                        [attr.aria-label]="'Select ' + asset.originalFilename"
+                      >
+                        <input
+                          type="checkbox"
+                          [checked]="isChecked"
+                          (change)="toggleAssetSelection(asset.id)"
+                        />
+                      </label>
+                      <div class="visual-asset-edit-thumb">
+                        @if (asset.presignedThumbnailUrl || asset.presignedUrl) {
+                          <img
+                            [src]="
+                              asset.presignedThumbnailUrl || asset.presignedUrl
+                            "
+                            [alt]="asset.originalFilename"
+                            loading="lazy"
+                          />
+                        } @else {
+                          <mat-icon class="text-neutral-500">image</mat-icon>
+                        }
+                        @if (asset.origin === 'pdf_extracted') {
+                          <span
+                            class="asset-badge asset-badge-pdf"
+                            matTooltip="Extracted from PDF"
+                            >PDF</span
+                          >
+                        }
+                      </div>
+                      <div class="visual-asset-edit-body">
+                        <div class="flex items-center justify-between gap-1">
+                          <span
+                            class="visual-asset-filename"
+                            [matTooltip]="asset.originalFilename"
+                          >
+                            {{ asset.originalFilename }}
+                          </span>
+                          <button
+                            type="button"
+                            class="asset-icon-btn danger shrink-0"
+                            [disabled]="isAssetBusy()"
+                            matTooltip="Remove asset"
+                            aria-label="Remove visual asset"
+                            (click)="removeBrandAsset(asset)"
+                          >
+                            <mat-icon>delete_outline</mat-icon>
+                          </button>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+                          <select
+                            class="asset-role-select"
+                            aria-label="Asset role"
+                            [disabled]="isAssetBusy()"
+                            [value]="asset.role"
+                            (change)="
+                              onAssetRoleChange(
+                                asset,
+                                $any($event.target).value
+                              )
+                            "
+                          >
+                            @for (opt of assetRoleOptions; track opt.value) {
+                              <option [value]="opt.value">
+                                {{ opt.label }}
+                              </option>
+                            }
+                          </select>
+
+                          @if (asset.role === 'logo') {
+                            <button
+                              type="button"
+                              class="asset-primary-star-btn"
+                              [class.active]="asset.isPrimaryLogo"
+                              [disabled]="isAssetBusy()"
+                              [matTooltip]="
+                                asset.isPrimaryLogo
+                                  ? 'Primary Logo (always #1 in Auto)'
+                                  : 'Set as Primary Brand Logo'
+                              "
+                              (click)="onTogglePrimaryLogo(asset)"
+                            >
+                              <mat-icon>{{
+                                asset.isPrimaryLogo ? 'star' : 'star_border'
+                              }}</mat-icon>
+                              <span>Primary</span>
+                            </button>
+                          }
+
+                          @if (!asset.isPrimaryLogo) {
+                            <button
+                              type="button"
+                              class="asset-pin-btn"
+                              [class.active]="asset.isPinned"
+                              [disabled]="
+                                isAssetBusy() ||
+                                (!asset.isPinned &&
+                                  pinnedOwnAssetCount() >= maxPinnedAssets)
+                              "
+                              [matTooltip]="
+                                asset.isPinned
+                                  ? 'Pinned for Auto selection (click to unpin)'
+                                  : pinnedOwnAssetCount() >= maxPinnedAssets
+                                    ? 'Max 5 pinned assets reached'
+                                    : 'Pin for Auto selection priority'
+                              "
+                              (click)="onTogglePinned(asset)"
+                            >
+                              <mat-icon>push_pin</mat-icon>
+                              <span>{{ asset.isPinned ? 'Pinned' : 'Pin' }}</span>
+                            </button>
+                          }
+                        </div>
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      class="asset-notes-input mt-2"
+                      maxlength="500"
+                      placeholder="Optional note (e.g. white lockup for dark backgrounds)"
+                      [value]="asset.notes || ''"
+                      [disabled]="isAssetBusy()"
+                      (blur)="
+                        onAssetNotesBlur(asset, $any($event.target).value)
+                      "
+                      (keydown.enter)="
+                        $event.preventDefault();
+                        onAssetNotesBlur(asset, $any($event.target).value)
+                      "
+                    />
+                  </div>
+                }
+              </div>
+            } @else {
+              <div class="assets-table-wrap">
+                <table class="assets-table edit-table">
+                  <thead>
+                    <tr>
+                      <th class="col-check"></th>
+                      <th>Asset</th>
+                      <th>Role</th>
+                      <th>Auto Priority</th>
+                      <th>Notes</th>
+                      <th class="col-actions"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (asset of filteredDialogAssets(); track asset.id) {
+                      @let isChecked = selectedAssetIds().has(asset.id);
+                      <tr [class.is-selected]="isChecked">
+                        <td class="col-check">
+                          <input
+                            type="checkbox"
+                            [checked]="isChecked"
+                            [attr.aria-label]="
+                              'Select ' + asset.originalFilename
+                            "
+                            (change)="toggleAssetSelection(asset.id)"
+                          />
+                        </td>
+                        <td>
+                          <div class="table-asset-cell">
+                            <div class="table-asset-thumb">
+                              @if (
+                                asset.presignedThumbnailUrl ||
+                                asset.presignedUrl
+                              ) {
+                                <img
+                                  [src]="
+                                    asset.presignedThumbnailUrl ||
+                                    asset.presignedUrl
+                                  "
+                                  [alt]="asset.originalFilename"
+                                  loading="lazy"
+                                />
+                              } @else {
+                                <mat-icon>image</mat-icon>
+                              }
+                            </div>
+                            <span
+                              class="table-asset-name"
+                              [matTooltip]="asset.originalFilename"
+                            >
+                              {{ asset.originalFilename }}
+                            </span>
+                          </div>
+                        </td>
+                        <td>
+                          <select
+                            class="asset-role-select"
+                            aria-label="Asset role"
+                            [disabled]="isAssetBusy()"
+                            [value]="asset.role"
+                            (change)="
+                              onAssetRoleChange(
+                                asset,
+                                $any($event.target).value
+                              )
+                            "
+                          >
+                            @for (opt of assetRoleOptions; track opt.value) {
+                              <option [value]="opt.value">
+                                {{ opt.label }}
+                              </option>
+                            }
+                          </select>
+                        </td>
+                        <td>
+                          <div class="flex items-center gap-1">
+                            @if (asset.role === 'logo') {
+                              <button
+                                type="button"
+                                class="asset-primary-star-btn"
+                                [class.active]="asset.isPrimaryLogo"
+                                [disabled]="isAssetBusy()"
+                                (click)="onTogglePrimaryLogo(asset)"
+                              >
+                                <mat-icon>{{
+                                  asset.isPrimaryLogo ? 'star' : 'star_border'
+                                }}</mat-icon>
+                                <span>Primary</span>
+                              </button>
+                            }
+                            @if (!asset.isPrimaryLogo) {
+                              <button
+                                type="button"
+                                class="asset-pin-btn"
+                                [class.active]="asset.isPinned"
+                                [disabled]="
+                                  isAssetBusy() ||
+                                  (!asset.isPinned &&
+                                    pinnedOwnAssetCount() >= maxPinnedAssets)
+                                "
+                                (click)="onTogglePinned(asset)"
+                              >
+                                <mat-icon>push_pin</mat-icon>
+                                <span>{{
+                                  asset.isPinned ? 'Pinned' : 'Pin'
+                                }}</span>
+                              </button>
+                            }
+                          </div>
+                        </td>
+                        <td>
+                          <input
+                            type="text"
+                            class="asset-notes-input"
+                            maxlength="500"
+                            placeholder="Add note..."
+                            [value]="asset.notes || ''"
+                            [disabled]="isAssetBusy()"
+                            (blur)="
+                              onAssetNotesBlur(asset, $any($event.target).value)
+                            "
+                            (keydown.enter)="
+                              $event.preventDefault();
+                              onAssetNotesBlur(asset, $any($event.target).value)
+                            "
+                          />
+                        </td>
+                        <td class="col-actions">
+                          <button
+                            type="button"
+                            class="asset-icon-btn danger"
+                            [disabled]="isAssetBusy()"
+                            matTooltip="Remove asset"
+                            aria-label="Remove visual asset"
+                            (click)="removeBrandAsset(asset)"
+                          >
+                            <mat-icon>delete_outline</mat-icon>
+                          </button>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            }
+          } @else {
+            <p class="text-xs text-neutral-400 mt-1 mb-0">
+              No visual assets on this brand kit yet. Upload logos, product
+              shots, or reference photography above.
+            </p>
+          }
+        }
+      </div>
+    }
   </div>
   <div mat-dialog-actions align="end">
     <button mat-button type="button" (click)="onCancel()">Cancel</button>

@@ -171,6 +171,8 @@ describe('HomeComponent', () => {
       useBrandGuidelines: false,
       brandGuidelineId: null,
       applyBrandStyleOnEdit: false,
+      includeBrandReferenceAssets: false,
+      brandAssetIds: null,
       enhancePrompt: false,
       googleSearch: false,
       resolution: '1K' as const,

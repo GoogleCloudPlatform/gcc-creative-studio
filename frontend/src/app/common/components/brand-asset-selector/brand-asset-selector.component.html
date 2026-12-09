@@ -1,0 +1,216 @@
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+
+<div
+  class="brand-asset-selector"
+  [class.compact]="isCompact()"
+  [class.selector-disabled]="isEffectivelyDisabled()"
+>
+  <div class="selector-header">
+    <mat-checkbox
+      [checked]="isEnabled() && !isEffectivelyDisabled()"
+      [disabled]="isEffectivelyDisabled()"
+      (change)="onToggleEnabled($event.checked)"
+      class="selector-checkbox"
+    >
+      <span class="selector-label">{{ checkboxLabel() }}</span>
+    </mat-checkbox>
+
+    <div class="selector-header-right">
+      @if (isEnabled() && !isEffectivelyDisabled() && slotCounterText()) {
+        <span
+          class="slot-counter"
+          [class.slot-full]="!isAutoOnlyMode() && totalUsedSlots() >= cap()"
+        >
+          {{ slotCounterText() }}
+        </span>
+      }
+
+      @if (
+        !isCompact() &&
+        isEnabled() &&
+        !isEffectivelyDisabled() &&
+        !isAutoOnlyMode()
+      ) {
+        <div class="quick-actions">
+          <button
+            type="button"
+            class="quick-action-btn"
+            [class.active]="isAutoSelection()"
+            matTooltip="Auto-attach primary logo, pinned favorites, and top assets"
+            (click)="selectAuto()"
+          >
+            Auto
+          </button>
+          @if (hasLogoAsset()) {
+            <button
+              type="button"
+              class="quick-action-btn"
+              (click)="selectLogoOnly()"
+            >
+              Logo only
+            </button>
+          }
+          <button
+            type="button"
+            class="browse-library-btn"
+            (click)="openPickerModal('all')"
+          >
+            <mat-icon>photo_library</mat-icon>
+            <span>Browse Library ({{ totalLibraryCount() }})</span>
+          </button>
+        </div>
+      }
+    </div>
+  </div>
+
+  @if (isEffectivelyDisabled() && effectiveDisabledReason()) {
+    <p class="disabled-reason">{{ effectiveDisabledReason() }}</p>
+  } @else if (isEnabled()) {
+    @if (isAutoOnlyMode()) {
+      <p class="auto-mode-hint">
+        Auto mode: automatically attaches the primary logo and top visual assets
+        (up to {{ remainingSlots() }} remaining
+        {{ remainingSlots() === 1 ? 'slot' : 'slots' }}) from the workspace's
+        default brand kit when executed.
+      </p>
+    } @else if (isCompact()) {
+      <div class="compact-summary-row">
+        <div class="compact-thumbs">
+          @if (visibleSelectedChips().length > 0) {
+            @for (asset of visibleSelectedChips(); track asset.id) {
+              <div
+                class="compact-thumb"
+                [matTooltip]="asset.originalFilename"
+              >
+                @if (asset.presignedThumbnailUrl || asset.presignedUrl) {
+                  <img
+                    [src]="asset.presignedThumbnailUrl || asset.presignedUrl"
+                    [alt]="asset.originalFilename"
+                    loading="lazy"
+                  />
+                } @else {
+                  <mat-icon>image</mat-icon>
+                }
+              </div>
+            }
+            @if (overflowSelectedCount() > 0) {
+              <button
+                type="button"
+                class="compact-overflow-pill"
+                (click)="openPickerModal('selected')"
+              >
+                +{{ overflowSelectedCount() }}
+              </button>
+            }
+            <span class="compact-mode-tag">
+              {{ isAutoSelection() ? 'Auto' : 'Custom' }}
+            </span>
+          } @else {
+            <span class="compact-empty-label">No assets selected</span>
+          }
+        </div>
+
+        <button
+          type="button"
+          class="compact-pick-btn"
+          (click)="openPickerModal('all')"
+        >
+          <mat-icon>tune</mat-icon>
+          <span>Pick assets ({{ totalLibraryCount() }})</span>
+        </button>
+      </div>
+    } @else {
+      <div class="selected-chips-row">
+        @if (effectiveSelectedCount() === 0) {
+          <div class="empty-selection-bar">
+            <span class="empty-selection-hint">
+              No brand assets selected for this generation.
+            </span>
+            <button
+              type="button"
+              class="inline-link-btn"
+              (click)="openPickerModal('all')"
+            >
+              Browse Library
+            </button>
+            <button
+              type="button"
+              class="inline-link-btn"
+              (click)="selectAuto()"
+            >
+              Reset to Auto
+            </button>
+          </div>
+        } @else {
+          @for (asset of visibleSelectedChips(); track asset.id) {
+            <div
+              class="selected-asset-chip"
+              [matTooltip]="
+                asset.originalFilename +
+                (asset.notes ? ' — ' + asset.notes : '')
+              "
+            >
+              <div class="chip-thumb">
+                @if (asset.presignedThumbnailUrl || asset.presignedUrl) {
+                  <img
+                    [src]="asset.presignedThumbnailUrl || asset.presignedUrl"
+                    [alt]="asset.originalFilename"
+                    loading="lazy"
+                  />
+                } @else {
+                  <mat-icon>image</mat-icon>
+                }
+              </div>
+              @if (asset.isPrimaryLogo) {
+                <mat-icon class="chip-star" aria-label="Primary Logo">
+                  star
+                </mat-icon>
+              } @else if (asset.isPinned) {
+                <mat-icon class="chip-pin" aria-label="Pinned">
+                  push_pin
+                </mat-icon>
+              }
+              <span class="chip-name">{{ asset.originalFilename }}</span>
+              <button
+                type="button"
+                class="chip-remove-btn"
+                [attr.aria-label]="'Remove ' + asset.originalFilename"
+                (click)="removeAsset(asset, $event)"
+              >
+                <mat-icon>close</mat-icon>
+              </button>
+            </div>
+          }
+
+          @if (overflowSelectedCount() > 0) {
+            <button
+              type="button"
+              class="overflow-chip-btn"
+              (click)="openPickerModal('selected')"
+            >
+              +{{ overflowSelectedCount() }} more
+            </button>
+          }
+
+          <span class="selection-mode-tag">
+            {{ isAutoSelection() ? 'Auto · Priority order' : 'Custom selection' }}
+          </span>
+        }
+      </div>
+    }
+  }
+</div>

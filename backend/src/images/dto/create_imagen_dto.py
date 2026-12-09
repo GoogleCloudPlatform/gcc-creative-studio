@@ -18,6 +18,9 @@ from urllib.parse import urlparse
 from fastapi import Query
 from pydantic import Field, PositiveInt, field_validator, model_validator
 
+from src.brand_guidelines.dto.brand_guideline_asset_dto import (
+    validate_brand_reference_fields,
+)
 from src.common.media_utils import extract_youtube_video_id
 
 from src.common.base_dto import (
@@ -129,6 +132,16 @@ class CreateImagenDto(BaseDto):
         default=False,
         description="Opt-in flag to apply brand lighting/backdrop styling during Gemini image-to-image edits while preserving the subject.",
     )
+    include_brand_reference_assets: bool = Field(
+        default=False,
+        description="Opt-in flag to inject attached visual brand assets into unused model reference slots.",
+    )
+    brand_asset_ids: (
+        Annotated[list[PositiveInt], Field(max_length=24)] | None
+    ) = Field(
+        default=None,
+        description="Optional explicit subset of brand visual asset IDs to attach when include_brand_reference_assets=True.",
+    )
     enhance_prompt: bool = Field(
         default=False,
         description="Whether to enhance the prompt using Gemini.",
@@ -226,17 +239,14 @@ class CreateImagenDto(BaseDto):
         - For non-Gemini models, only one input is allowed, and the model must support editing.
         - Aspect ratio validation based on model.
         """
-        if (
-            self.brand_guideline_id is not None
-            and not self.use_brand_guidelines
-        ):
-            raise ValueError(
-                "brand_guideline_id requires use_brand_guidelines=True."
-            )
-        if self.apply_brand_style_on_edit and not self.use_brand_guidelines:
-            raise ValueError(
-                "apply_brand_style_on_edit requires use_brand_guidelines=True."
-            )
+        self.brand_asset_ids = validate_brand_reference_fields(
+            use_brand_guidelines=self.use_brand_guidelines,
+            brand_guideline_id=self.brand_guideline_id,
+            include_brand_reference_assets=self.include_brand_reference_assets,
+            brand_asset_ids=self.brand_asset_ids,
+            apply_brand_style_on_edit=self.apply_brand_style_on_edit,
+            guidelines_field_name="use_brand_guidelines",
+        )
         source_assets_count = (
             len(self.source_asset_ids) if self.source_asset_ids else 0
         )
@@ -283,12 +293,13 @@ class CreateImagenDto(BaseDto):
                     f"Model '{model.value}' only supports 1K resolution."
                 )
 
-        if total_inputs == 0:
+        if total_inputs == 0 and not self.brand_asset_ids:
             return self  # No inputs, nothing to validate here.
 
         # Input Count Validation
         max_inputs = model.max_total_inputs
-        if total_inputs > max_inputs:
+        explicit_brand_count = len(self.brand_asset_ids or [])
+        if total_inputs + explicit_brand_count > max_inputs:
             raise ValueError(
                 f"A maximum of {max_inputs} total inputs are allowed for model {model.value}.",
             )

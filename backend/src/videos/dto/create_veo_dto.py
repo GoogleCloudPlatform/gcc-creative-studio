@@ -18,6 +18,9 @@ from typing import Annotated, Literal
 from fastapi import Query
 from pydantic import Field, PositiveInt, field_validator, model_validator
 
+from src.brand_guidelines.dto.brand_guideline_asset_dto import (
+    validate_brand_reference_fields,
+)
 from src.common.base_dto import (
     AspectRatioEnum,
     AssetReferenceDto,
@@ -177,6 +180,16 @@ class CreateVeoDto(BaseDto):
         default=None,
         description="Optional ID of a specific brand guideline in the active shared workspace catalogue.",
     )
+    include_brand_reference_assets: bool = Field(
+        default=False,
+        description="Opt-in flag to inject attached visual brand assets into unused video reference image slots.",
+    )
+    brand_asset_ids: (
+        Annotated[list[PositiveInt], Field(max_length=24)] | None
+    ) = Field(
+        default=None,
+        description="Optional explicit subset of brand visual asset IDs to attach when include_brand_reference_assets=True.",
+    )
     enhance_prompt: bool = Field(
         default=False,
         description="Whether to enhance the prompt using Gemini.",
@@ -230,13 +243,13 @@ class CreateVeoDto(BaseDto):
         4. Enforces per-model reference image, reference video, and extension support.
         5. Validates model-specific resolution and mode-aware duration limits.
         """
-        if (
-            self.brand_guideline_id is not None
-            and not self.use_brand_guidelines
-        ):
-            raise ValueError(
-                "brand_guideline_id requires use_brand_guidelines=True."
-            )
+        self.brand_asset_ids = validate_brand_reference_fields(
+            use_brand_guidelines=self.use_brand_guidelines,
+            brand_guideline_id=self.brand_guideline_id,
+            include_brand_reference_assets=self.include_brand_reference_assets,
+            brand_asset_ids=self.brand_asset_ids,
+            guidelines_field_name="use_brand_guidelines",
+        )
         conflicting_roles_present = False
         reference_roles_present = False
         model = self.generation_model
@@ -331,9 +344,12 @@ class CreateVeoDto(BaseDto):
 
         total_reference_images = len(seen_image_keys)
         total_reference_videos = len(seen_video_keys)
+        explicit_brand_asset_count = len(self.brand_asset_ids or [])
 
         has_asset_references = (
-            total_reference_images > 0 or total_reference_videos > 0
+            total_reference_images > 0
+            or total_reference_videos > 0
+            or self.include_brand_reference_assets
         )
         has_any_references = has_asset_references or reference_roles_present
 
@@ -397,10 +413,13 @@ class CreateVeoDto(BaseDto):
             )
 
         max_reference_images = model.max_reference_images
-        if total_reference_images > max_reference_images:
+        if (
+            total_reference_images + explicit_brand_asset_count
+            > max_reference_images
+        ):
             raise ValueError(
                 f"Model '{model.value}' supports up to {max_reference_images} reference images "
-                f"(got {total_reference_images})."
+                f"(got {total_reference_images + explicit_brand_asset_count})."
             )
 
         # Validate model-specific resolution limits

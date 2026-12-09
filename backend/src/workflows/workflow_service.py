@@ -35,6 +35,7 @@ from src.images.imagen_service import ImagenService
 from src.source_assets.source_asset_service import SourceAssetService
 from src.users.user_model import UserModel
 from src.workspaces.generation_workspace import (
+    ensure_can_use_brand_assets,
     ensure_can_use_brand_guideline,
     resolve_generation_context,
 )
@@ -1033,15 +1034,46 @@ class WorkflowService:
                     pinned.append(gid)
         return pinned
 
+    @staticmethod
+    def _collect_pinned_brand_asset_selections(
+        steps: list[Any],
+    ) -> list[tuple[int | None, list[int]]]:
+        """Returns (brand_guideline_id, brand_asset_ids) pairs for steps pinning explicit assets."""
+        selections: list[tuple[int | None, list[int]]] = []
+        for step in steps:
+            settings = getattr(step, "settings", None)
+            if settings is None:
+                continue
+            step_type = getattr(step, "type", None)
+            if step_type == NodeTypes.IMAGE:
+                mode = getattr(settings, "mode", "generate_image")
+                if mode not in ("generate_image", "edit_image"):
+                    continue
+            elif step_type != NodeTypes.GENERATE_VIDEO:
+                continue
+            if getattr(settings, "brand_guidelines", False) and getattr(
+                settings, "include_brand_reference_assets", False
+            ):
+                asset_ids = getattr(settings, "brand_asset_ids", None)
+                if asset_ids:
+                    selections.append(
+                        (
+                            getattr(settings, "brand_guideline_id", None),
+                            list(asset_ids),
+                        )
+                    )
+        return selections
+
     async def _validate_pinned_brand_guidelines(
         self,
         steps: list[Any],
         workspace_id: int | None,
         user: UserModel,
     ) -> None:
-        """Fail-fast check that pinned brand guidelines belong to the run's shared workspace."""
+        """Fail-fast check that pinned brand guidelines and assets belong to the run's shared workspace."""
         pinned_ids = self._collect_pinned_brand_guideline_ids(steps)
-        if not pinned_ids:
+        asset_selections = self._collect_pinned_brand_asset_selections(steps)
+        if not pinned_ids and not asset_selections:
             return
         if workspace_id is None:
             raise HTTPException(
@@ -1055,20 +1087,34 @@ class WorkflowService:
                 gid,
                 workspace_id,
             )
+        for gid, asset_ids in asset_selections:
+            await ensure_can_use_brand_assets(
+                self.workflow_repository.db,
+                user,
+                brand_workspace_id=workspace_id,
+                brand_guideline_id=gid,
+                brand_asset_ids=asset_ids,
+            )
 
     @staticmethod
     def _strip_pinned_brand_guidelines(steps: list[Any]) -> list[Any]:
-        """Strips workspace-specific brand_guideline_id pins when saving portable templates."""
+        """Strips workspace-specific brand_guideline_id and brand_asset_ids when saving portable templates."""
         cleaned: list[Any] = []
         for step in steps:
             settings = getattr(step, "settings", None)
+            updates: dict[str, Any] = {}
             if (
                 settings is not None
                 and getattr(settings, "brand_guideline_id", None) is not None
             ):
-                new_settings = settings.model_copy(
-                    update={"brand_guideline_id": None}
-                )
+                updates["brand_guideline_id"] = None
+            if (
+                settings is not None
+                and getattr(settings, "brand_asset_ids", None) is not None
+            ):
+                updates["brand_asset_ids"] = None
+            if updates and settings is not None:
+                new_settings = settings.model_copy(update=updates)
                 cleaned.append(
                     step.model_copy(update={"settings": new_settings})
                 )

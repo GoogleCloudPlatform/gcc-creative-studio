@@ -34,6 +34,8 @@ export type ImagenRequest = {
   useBrandGuidelines: boolean;
   brandGuidelineId?: number | null;
   applyBrandStyleOnEdit?: boolean;
+  includeBrandReferenceAssets?: boolean;
+  brandAssetIds?: number[] | null;
   enhancePrompt?: boolean;
   googleSearch?: boolean;
   resolution?: '1K' | '2K' | '4K';
@@ -85,6 +87,8 @@ export type VeoRequest = {
   contextWorkspaceId?: number;
   useBrandGuidelines: boolean;
   brandGuidelineId?: number | null;
+  includeBrandReferenceAssets?: boolean;
+  brandAssetIds?: number[] | null;
   enhancePrompt?: boolean;
   referenceImages?: ReferenceImageDto[];
   referenceVideos?: AssetReferenceDto[];

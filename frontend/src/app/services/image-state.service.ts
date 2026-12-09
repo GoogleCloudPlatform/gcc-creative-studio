@@ -57,6 +57,8 @@ export interface ImageState {
   useBrandGuidelines: boolean;
   brandGuidelineId: number | null;
   applyBrandStyleOnEdit: boolean;
+  includeBrandReferenceAssets?: boolean;
+  brandAssetIds?: number[] | null;
   enhancePrompt: boolean;
   mode: string;
   referenceVideo: ReferenceVideo | null;
@@ -88,6 +90,8 @@ export class ImageStateService {
       useBrandGuidelines: false,
       brandGuidelineId: null,
       applyBrandStyleOnEdit: false,
+      includeBrandReferenceAssets: false,
+      brandAssetIds: null,
       enhancePrompt: false,
       mode: 'Text to Image',
       referenceVideo: null,

@@ -16,6 +16,7 @@
 from typing import Literal
 
 from src.brand_guidelines.schema.brand_guideline_model import (
+    BrandGuidelineAssetModel,
     BrandGuidelineModel,
 )
 
@@ -32,7 +33,11 @@ INHERITABLE_TEXT_FIELDS = (
     "audio_guidance",
     "copy_guidance",
 )
-INHERITABLE_FIELDS = ("color_palette", *INHERITABLE_TEXT_FIELDS)
+INHERITABLE_FIELDS = (
+    "color_palette",
+    "visual_assets",
+    *INHERITABLE_TEXT_FIELDS,
+)
 INHERITABLE_FIELD_SET = frozenset(INHERITABLE_FIELDS)
 
 EXTEND_ADDITIONS_HEADER = (
@@ -41,6 +46,7 @@ EXTEND_ADDITIONS_HEADER = (
 
 MAX_EFFECTIVE_COLORS = 32
 MAX_EFFECTIVE_DONTS = 30
+MAX_EFFECTIVE_BRAND_ASSETS = 100
 FIELD_STORAGE_MAX_CHARS: dict[str, int] = {
     "visual_style_summary": 100000,
     "tone_of_voice_summary": 20000,
@@ -268,6 +274,72 @@ def resolve_effective_brand_guideline(
         return child
     resolved, _ = resolve_effective_fields(child, parent)
     return child.model_copy(update=resolved)
+
+
+def resolve_effective_visual_assets(
+    child_assets: list[BrandGuidelineAssetModel] | None,
+    parent_assets: list[BrandGuidelineAssetModel] | None,
+    mode: str | None = None,
+) -> tuple[list[tuple[BrandGuidelineAssetModel, bool]], FieldSource]:
+    """Resolves effective visual assets for a sub-guideline.
+
+    Returns a list of ``(asset_model, inherited_from_parent)`` tuples with at
+    most one ``is_primary_logo=True`` entry, plus the provenance ``FieldSource``.
+    In ``extend`` mode, child assets come first (matching ``color_palette``) and
+    child's primary logo takes priority over the parent's primary logo.
+    """
+    normalized_mode = (mode or "inherit").strip().lower()
+    own = list(child_assets or [])
+    inherited = list(parent_assets or [])
+
+    if normalized_mode == "override":
+        return (
+            [(a, False) for a in own[:MAX_EFFECTIVE_BRAND_ASSETS]],
+            "overridden",
+        )
+
+    if normalized_mode == "extend" and own:
+        merged: list[tuple[BrandGuidelineAssetModel, bool]] = []
+        seen_uris: set[str] = set()
+        has_primary = False
+        for asset in own:
+            if len(merged) >= MAX_EFFECTIVE_BRAND_ASSETS:
+                break
+            if asset.gcs_uri in seen_uris:
+                continue
+            seen_uris.add(asset.gcs_uri)
+            if asset.is_primary_logo:
+                has_primary = True
+            merged.append((asset, False))
+
+        for asset in inherited:
+            if len(merged) >= MAX_EFFECTIVE_BRAND_ASSETS:
+                break
+            if asset.gcs_uri in seen_uris:
+                continue
+            seen_uris.add(asset.gcs_uri)
+            effective_asset = (
+                asset.model_copy(update={"is_primary_logo": False})
+                if (has_primary and asset.is_primary_logo)
+                else asset
+            )
+            if effective_asset.is_primary_logo:
+                has_primary = True
+            merged.append((effective_asset, True))
+
+        # Keep primary logo first, then pinned favorites, preserving child-first order.
+        merged.sort(
+            key=lambda pair: (
+                0 if pair[0].is_primary_logo else 1,
+                0 if pair[0].is_pinned else 1,
+            )
+        )
+        return merged, "extended"
+
+    return (
+        [(a, True) for a in inherited[:MAX_EFFECTIVE_BRAND_ASSETS]],
+        "inherited",
+    )
 
 
 def infer_pdf_sub_guideline_modes(

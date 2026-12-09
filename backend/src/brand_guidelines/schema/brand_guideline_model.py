@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+from enum import Enum
 
 from pydantic import Field
 from sqlalchemy import (
@@ -32,6 +33,129 @@ from sqlalchemy.orm import Mapped, mapped_column
 from src.common.base_repository import BaseDocument
 from src.common.schema.media_item_model import JobStatusEnum
 from src.database import Base
+
+
+class BrandAssetRoleEnum(str, Enum):
+    """Category role of a dedicated visual asset attached to a Brand Guideline."""
+
+    LOGO = "logo"
+    PRODUCT = "product"
+    STYLE_REFERENCE = "style_reference"
+
+
+class BrandAssetOriginEnum(str, Enum):
+    """How a brand visual asset was added to the kit."""
+
+    UPLOAD = "upload"
+    GALLERY_IMPORT = "gallery_import"
+    PDF_EXTRACTED = "pdf_extracted"
+
+
+class BrandGuidelineAsset(Base):
+    """SQLAlchemy model for the 'brand_guideline_assets' table."""
+
+    __tablename__ = "brand_guideline_assets"
+    __table_args__ = (
+        Index(
+            "ix_brand_guideline_assets_guideline_order",
+            "guideline_id",
+            "display_order",
+            "id",
+        ),
+        Index(
+            "uq_brand_guideline_assets_primary_logo",
+            "guideline_id",
+            unique=True,
+            postgresql_where=text("is_primary_logo IS TRUE"),
+        ),
+        CheckConstraint(
+            "role IN ('logo', 'product', 'style_reference')",
+            name="ck_brand_guideline_assets_role",
+        ),
+        CheckConstraint(
+            "NOT is_primary_logo OR role = 'logo'",
+            name="ck_brand_guideline_assets_primary_logo_role",
+        ),
+        CheckConstraint(
+            "origin IN ('upload', 'gallery_import', 'pdf_extracted')",
+            name="ck_brand_guideline_assets_origin",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    guideline_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey(
+            "brand_guidelines.id",
+            name="fk_brand_guideline_assets_guideline_id",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    gcs_uri: Mapped[str] = mapped_column(String, nullable=False)
+    thumbnail_gcs_uri: Mapped[str | None] = mapped_column(String, nullable=True)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    is_primary_logo: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False,
+    )
+    is_pinned: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False,
+    )
+    display_order: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default=text("0"),
+        nullable=False,
+    )
+    notes: Mapped[str | None] = mapped_column(String(250), nullable=True)
+    origin: Mapped[str] = mapped_column(
+        String(32),
+        default=BrandAssetOriginEnum.UPLOAD.value,
+        server_default=text("'upload'"),
+        nullable=False,
+    )
+    created_by: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "users.id",
+            name="fk_brand_guideline_assets_created_by",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True),
+        insert_default=func.now(),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+class BrandGuidelineAssetModel(BaseDocument):
+    """Pydantic domain model for a dedicated brand visual asset."""
+
+    id: int | None = None
+    guideline_id: int
+    gcs_uri: str
+    thumbnail_gcs_uri: str | None = None
+    original_filename: str
+    mime_type: str
+    role: BrandAssetRoleEnum = BrandAssetRoleEnum.STYLE_REFERENCE
+    is_primary_logo: bool = False
+    is_pinned: bool = False
+    display_order: int = 0
+    notes: str | None = None
+    origin: BrandAssetOriginEnum = BrandAssetOriginEnum.UPLOAD
+    created_by: int | None = None
+    created_at: datetime.datetime | None = None
 
 
 class BrandGuideline(Base):

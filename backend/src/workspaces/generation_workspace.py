@@ -349,3 +349,108 @@ async def ensure_can_use_brand_guideline(
             400,
             detail="Brand guideline is not ready for use yet.",
         )
+
+
+async def ensure_can_use_brand_assets(
+    db: AsyncSession,
+    user: UserModel,
+    *,
+    brand_workspace_id: int,
+    brand_guideline_id: int | None,
+    brand_asset_ids: list[int] | None,
+    max_remaining_slots: int | None = None,
+) -> None:
+    """Validates explicit brand_asset_ids against the active/selected effective brand kit."""
+    if not brand_asset_ids:
+        return
+
+    ws_auth = WorkspaceAuth(WorkspaceRepository(db))
+    target_ws = await ws_auth.authorize(brand_workspace_id, user)
+    if target_ws.scope == WorkspaceScopeEnum.PERSONAL:
+        raise HTTPException(
+            400,
+            detail="Brand visual assets are only available in shared workspaces.",
+        )
+
+    from src.brand_guidelines.inheritance import (  # pylint: disable=import-outside-toplevel
+        resolve_effective_visual_assets,
+    )
+    from src.brand_guidelines.repository.brand_guideline_repository import (  # pylint: disable=import-outside-toplevel
+        BrandGuidelineRepository,
+    )
+    from src.brand_guidelines.dto.brand_guideline_search_dto import (  # pylint: disable=import-outside-toplevel
+        BrandGuidelineSearchDto,
+    )
+
+    repo = BrandGuidelineRepository(db)
+    guideline = None
+    if brand_guideline_id is not None:
+        guideline = await repo.get_by_id(brand_guideline_id)
+    else:
+        page = await repo.query(
+            BrandGuidelineSearchDto(
+                workspace_id=brand_workspace_id,
+                limit=1,
+                status=JobStatusEnum.COMPLETED,
+            ),
+            workspace_id=brand_workspace_id,
+        )
+        if page and page.data:
+            guideline = page.data[0]
+
+    if guideline is None or guideline.workspace_id != brand_workspace_id:
+        raise HTTPException(
+            400,
+            detail="No completed brand guideline found in the active shared workspace.",
+        )
+
+    ids_to_load = [
+        gid
+        for gid in (guideline.id, guideline.parent_guideline_id)
+        if gid is not None
+    ]
+    assets_map = await repo.list_assets_for_guidelines(ids_to_load)
+    own_assets = (
+        assets_map.get(guideline.id, []) if guideline.id is not None else []
+    )
+    if guideline.parent_guideline_id is not None:
+        parent_assets = assets_map.get(guideline.parent_guideline_id, [])
+        effective_pairs, _ = resolve_effective_visual_assets(
+            own_assets,
+            parent_assets,
+            (guideline.inheritance_modes or {}).get("visual_assets"),
+        )
+        allowed_asset_ids = {
+            int(asset.id)
+            for asset, _ in effective_pairs
+            if asset.id is not None
+        }
+    else:
+        allowed_asset_ids = {
+            int(asset.id) for asset in own_assets if asset.id is not None
+        }
+
+    invalid_ids = [
+        aid for aid in brand_asset_ids if aid not in allowed_asset_ids
+    ]
+    if invalid_ids:
+        raise HTTPException(
+            400,
+            detail=(
+                "One or more selected brand visual assets do not belong to "
+                "the active brand guideline."
+            ),
+        )
+
+    if (
+        max_remaining_slots is not None
+        and len(brand_asset_ids) > max_remaining_slots
+    ):
+        raise HTTPException(
+            400,
+            detail=(
+                f"Selected {len(brand_asset_ids)} brand visual asset(s), but "
+                f"only {max_remaining_slots} reference image slot(s) remain "
+                "for this model."
+            ),
+        )

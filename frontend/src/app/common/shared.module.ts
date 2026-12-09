@@ -42,6 +42,8 @@ import {InviteUserModalComponent} from './components/invite-user-modal/invite-us
 import {WorkspaceSwitcherComponent} from './components/workspace-switcher/workspace-switcher.component';
 import {BrandGuidelineDialogComponent} from './components/brand-guideline-dialog/brand-guideline-dialog.component';
 import {BrandGuidelinePickerComponent} from './components/brand-guideline-picker/brand-guideline-picker.component';
+import {BrandAssetSelectorComponent} from './components/brand-asset-selector/brand-asset-selector.component';
+import {BrandAssetPickerModalComponent} from './components/brand-asset-picker-modal/brand-asset-picker-modal.component';
 import {TagsManagementDialogComponent} from './components/tags-management-dialog/tags-management-dialog.component';
 import {MatProgressSpinnerModule} from '@angular/material/progress-spinner';
 import {MarkdownModule} from 'ngx-markdown';
@@ -70,6 +72,8 @@ const DECLARATIONS = [
   WorkspaceSwitcherComponent,
   BrandGuidelineDialogComponent,
   BrandGuidelinePickerComponent,
+  BrandAssetSelectorComponent,
+  BrandAssetPickerModalComponent,
   GalleryItemOverlayComponent,
   StudioButtonComponent,
   StudioSliderComponent,

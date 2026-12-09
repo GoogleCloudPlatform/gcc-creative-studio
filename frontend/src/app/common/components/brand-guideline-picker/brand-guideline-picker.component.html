@@ -29,7 +29,13 @@
     aria-label="Select Brand Guidelines"
   >
     @if (selectedGuideline(); as activeKit) {
-      @if (
+      @if (getPrimaryLogo(activeKit); as primaryLogo) {
+        <img
+          class="picker-trigger-logo"
+          [src]="primaryLogo.presignedThumbnailUrl || primaryLogo.presignedUrl"
+          [alt]="activeKit.name + ' logo'"
+        />
+      } @else if (
         (activeKit.effective?.colorPalette ?? activeKit.colorPalette).length
       ) {
         <span class="swatch-stack">
@@ -94,6 +100,14 @@
           </mat-icon>
           <div class="picker-item-content">
             <div class="picker-item-title">
+              @if (getPrimaryLogo(kit); as logo) {
+                <span class="picker-item-logo">
+                  <img
+                    [src]="logo.presignedThumbnailUrl || logo.presignedUrl"
+                    [alt]="kit.name + ' logo'"
+                  />
+                </span>
+              }
               <span class="truncate">{{ kit.name }}</span>
               @if (kit.parentGuidelineName) {
                 <span class="picker-item-parent truncate">
@@ -104,7 +118,11 @@
                 <span class="default-pill">Default</span>
               }
             </div>
-            @if ((kit.effective?.colorPalette ?? kit.colorPalette).length) {
+            @if (
+              (kit.effective?.colorPalette ?? kit.colorPalette).length ||
+              getVisualAssetsCount(kit) > 0 ||
+              kit.category
+            ) {
               <div class="picker-item-swatches">
                 @for (
                   color of (
@@ -116,6 +134,12 @@
                     class="swatch-dot"
                     [style.backgroundColor]="color"
                   ></span>
+                }
+                @if (getVisualAssetsCount(kit) > 0) {
+                  <span class="picker-item-assets">
+                    {{ getVisualAssetsCount(kit) }}
+                    {{ getVisualAssetsCount(kit) === 1 ? 'asset' : 'assets' }}
+                  </span>
                 }
                 @if (kit.category) {
                   <span class="picker-item-category">{{ kit.category }}</span>

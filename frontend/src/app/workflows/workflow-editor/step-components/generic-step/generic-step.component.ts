@@ -42,7 +42,13 @@ import {NotificationService} from '../../../../common/services/notification.serv
 import {FloatLabelType} from '@angular/material/form-field';
 import {MatSelectChange} from '@angular/material/select';
 import {Subscription, merge, take} from 'rxjs';
-import {BrandGuidelineModel} from '../../../../common/models/brand-guideline.model';
+import {
+  BrandGuidelineAssetModel,
+  BrandGuidelineModel,
+  getEffectiveBrandVisualAssetCount,
+  getEffectiveBrandVisualAssets,
+} from '../../../../common/models/brand-guideline.model';
+import {BrandAssetSelectionChange} from '../../../../common/components/brand-asset-selector/brand-asset-selector.component';
 import {JobStatus} from '../../../../common/models/media-item.model';
 import {
   Workspace,
@@ -336,6 +342,21 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
     enabled: boolean;
     guidelineId: number | null;
   }>({enabled: false, guidelineId: null});
+  private readonly brandVisualAssetsState = signal<{
+    include: boolean;
+    assetIds: number[] | null;
+    stepType: string;
+    mode: string;
+    model: string;
+    userRefCount: number;
+  }>({
+    include: false,
+    assetIds: null,
+    stepType: '',
+    mode: '',
+    model: '',
+    userRefCount: 0,
+  });
 
   readonly activeWorkspace = computed<Workspace | null>(
     () => this.workspaceStateService?.activeWorkspace?.() ?? null,
@@ -450,6 +471,116 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
     }
     return null;
   });
+
+  readonly supportsWorkflowBrandVisualAssets = computed<boolean>(() => {
+    const st = this.brandVisualAssetsState();
+    if (st.stepType === NodeTypes.IMAGE) {
+      return (
+        !st.mode || st.mode === 'generate_image' || st.mode === 'edit_image'
+      );
+    }
+    return st.stepType === NodeTypes.GENERATE_VIDEO;
+  });
+
+  readonly workflowPinnedBrandGuideline = computed<BrandGuidelineModel | null>(
+    () => {
+      const sel = this.brandSelectionState();
+      if (!sel.enabled || sel.guidelineId === null) {
+        return null;
+      }
+      return (
+        this.activeWorkspaceBrandGuidelines().find(
+          g => g.id === sel.guidelineId,
+        ) ?? null
+      );
+    },
+  );
+
+  readonly workflowBrandVisualAssets = computed<BrandGuidelineAssetModel[]>(
+    () => {
+      const kit = this.workflowPinnedBrandGuideline();
+      return kit ? getEffectiveBrandVisualAssets(kit) : [];
+    },
+  );
+
+  readonly workflowBrandVisualAssetCount = computed<number>(() =>
+    getEffectiveBrandVisualAssetCount(this.workflowPinnedBrandGuideline()),
+  );
+
+  readonly workflowBrandVisualAssetsAutoOnly = computed<boolean>(() => {
+    const sel = this.brandSelectionState();
+    return sel.enabled && sel.guidelineId === null;
+  });
+
+  readonly showWorkflowBrandVisualAssets = computed<boolean>(() => {
+    const sel = this.brandSelectionState();
+    if (!sel.enabled || !this.supportsWorkflowBrandVisualAssets()) {
+      return false;
+    }
+    if (this.workflowBrandVisualAssetsAutoOnly()) {
+      return true;
+    }
+    return this.workflowBrandVisualAssetCount() > 0;
+  });
+
+  readonly workflowBrandAssetModelCap = computed<number>(() => {
+    const st = this.brandVisualAssetsState();
+    const cfg = MODEL_CONFIGS.find(m => m.value === st.model);
+    if (cfg) {
+      return cfg.capabilities?.maxReferenceImages ?? 0;
+    }
+    return st.stepType === NodeTypes.GENERATE_VIDEO ? 3 : 14;
+  });
+
+  readonly workflowBrandAssetUserRefCount = computed<number>(
+    () => this.brandVisualAssetsState().userRefCount,
+  );
+
+  readonly workflowBrandVisualAssetsEnabled = computed<boolean>(
+    () => this.brandVisualAssetsState().include,
+  );
+
+  readonly workflowBrandVisualAssetIds = computed<number[] | null>(
+    () => this.brandVisualAssetsState().assetIds,
+  );
+
+  readonly workflowBrandVisualAssetsDisabled = computed<boolean>(() => {
+    const st = this.brandVisualAssetsState();
+    if (this.readonly) {
+      return true;
+    }
+    if (
+      st.stepType === NodeTypes.GENERATE_VIDEO &&
+      (st.mode === 'Frames to Video' || st.mode === 'Extend Video')
+    ) {
+      return true;
+    }
+    const cap = this.workflowBrandAssetModelCap();
+    if (cap <= 0) {
+      return true;
+    }
+    return st.userRefCount >= cap;
+  });
+
+  readonly workflowBrandVisualAssetsDisabledReason = computed<string | null>(
+    () => {
+      const st = this.brandVisualAssetsState();
+      if (
+        st.stepType === NodeTypes.GENERATE_VIDEO &&
+        (st.mode === 'Frames to Video' || st.mode === 'Extend Video')
+      ) {
+        return `Visual brand references are unavailable in ${st.mode} mode.`;
+      }
+      const cap = this.workflowBrandAssetModelCap();
+      if (cap <= 0) {
+        return 'The selected model does not support visual reference images.';
+      }
+      if (st.userRefCount >= cap) {
+        return `All ${cap} reference slots are used by step inputs.`;
+      }
+      return null;
+    },
+  );
 
   constructor() {
     effect(
@@ -1924,6 +2055,20 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
     ) {
       settings.addControl('apply_brand_style_on_edit', this.fb.control(false));
     }
+    const supportsVisualAssets =
+      this.localConfig?.type === NodeTypes.IMAGE ||
+      this.localConfig?.type === NodeTypes.GENERATE_VIDEO;
+    if (supportsVisualAssets) {
+      if (!settings.contains('include_brand_reference_assets')) {
+        settings.addControl(
+          'include_brand_reference_assets',
+          this.fb.control(false),
+        );
+      }
+      if (!settings.contains('brand_asset_ids')) {
+        settings.addControl('brand_asset_ids', this.fb.control(null));
+      }
+    }
 
     const syncFromControls = () => {
       const enabled = !!settings.get('brand_guidelines')?.value;
@@ -1937,21 +2082,99 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
         guidelineId: enabled ? parsedId : null,
       });
       this.syncApplyBrandStyleOnEditSetting(settings);
+      this.syncBrandVisualAssetsState(settings);
     };
 
     syncFromControls();
 
     const enabledControl = settings.get('brand_guidelines');
     const idControl = settings.get('brand_guideline_id');
+    const includeAssetsControl = settings.get('include_brand_reference_assets');
+    const assetIdsControl = settings.get('brand_asset_ids');
+    const modeControl = settings.get('mode');
+    const inputModeControl = settings.get('input_mode');
+    const modelControl = settings.get('model');
+    const inputsGroup = this.stepForm?.get('inputs') as FormGroup | null;
+    const inputImagesControl = inputsGroup?.get('input_images');
     const streams = [
       ...(enabledControl ? [enabledControl.valueChanges] : []),
       ...(idControl ? [idControl.valueChanges] : []),
+      ...(includeAssetsControl ? [includeAssetsControl.valueChanges] : []),
+      ...(assetIdsControl ? [assetIdsControl.valueChanges] : []),
+      ...(modeControl ? [modeControl.valueChanges] : []),
+      ...(inputModeControl ? [inputModeControl.valueChanges] : []),
+      ...(modelControl ? [modelControl.valueChanges] : []),
+      ...(inputImagesControl ? [inputImagesControl.valueChanges] : []),
     ];
     if (streams.length > 0) {
       this.brandSettingsSubscription = merge(...streams).subscribe(() => {
         syncFromControls();
       });
     }
+  }
+
+  private syncBrandVisualAssetsState(settings: FormGroup): void {
+    const stepType = this.localConfig?.type ?? '';
+    const mode =
+      stepType === NodeTypes.GENERATE_VIDEO
+        ? String(settings.get('input_mode')?.value ?? 'Text to Video')
+        : String(settings.get('mode')?.value ?? 'generate_image');
+    const model = String(settings.get('model')?.value ?? '');
+    const include = !!settings.get('include_brand_reference_assets')?.value;
+    const rawIds = settings.get('brand_asset_ids')?.value;
+    const assetIds = Array.isArray(rawIds)
+      ? rawIds.filter((id): id is number => typeof id === 'number')
+      : null;
+
+    const inputsGroup = this.stepForm?.get('inputs') as FormGroup | null;
+    const rawImages = inputsGroup?.get('input_images')?.value;
+    let userRefCount = 0;
+    if (Array.isArray(rawImages)) {
+      userRefCount = rawImages.filter(
+        v => v !== null && v !== undefined,
+      ).length;
+    } else if (
+      rawImages !== null &&
+      rawImages !== undefined &&
+      rawImages !== ''
+    ) {
+      userRefCount = 1;
+    }
+
+    this.brandVisualAssetsState.set({
+      include,
+      assetIds,
+      stepType,
+      mode,
+      model,
+      userRefCount,
+    });
+  }
+
+  onWorkflowBrandAssetSelectionChange(change: BrandAssetSelectionChange): void {
+    const settings = this.stepForm?.get('settings') as FormGroup | null;
+    if (!settings) {
+      return;
+    }
+    if (!settings.contains('include_brand_reference_assets')) {
+      settings.addControl(
+        'include_brand_reference_assets',
+        this.fb.control(false),
+      );
+    }
+    if (!settings.contains('brand_asset_ids')) {
+      settings.addControl('brand_asset_ids', this.fb.control(null));
+    }
+    const includeControl = settings.get('include_brand_reference_assets');
+    const idsControl = settings.get('brand_asset_ids');
+    includeControl?.setValue(change.includeBrandReferenceAssets);
+    includeControl?.markAsDirty();
+    idsControl?.setValue(
+      change.includeBrandReferenceAssets ? change.brandAssetIds : null,
+    );
+    idsControl?.markAsDirty();
+    this.stepForm.markAsDirty();
+    this.syncBrandVisualAssetsState(settings);
   }
 
   onBrandGuidelineSelectionChange(value: string): void {
@@ -1979,6 +2202,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
       }
     }
 
+    const prevGuidelineId = this.brandSelectionState().guidelineId;
     const enabledControl = settings.get('brand_guidelines');
     const idControl = settings.get('brand_guideline_id');
     enabledControl?.setValue(enabled);
@@ -1990,7 +2214,14 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
       applyEditControl?.setValue(false);
       applyEditControl?.markAsDirty();
     }
+    if (!enabled) {
+      settings.get('include_brand_reference_assets')?.setValue(false);
+      settings.get('brand_asset_ids')?.setValue(null);
+    } else if (prevGuidelineId !== guidelineId) {
+      settings.get('brand_asset_ids')?.setValue(null);
+    }
     this.syncApplyBrandStyleOnEditSetting(settings);
+    this.syncBrandVisualAssetsState(settings);
     this.stepForm.markAsDirty();
     this.brandSelectionState.set({enabled, guidelineId});
   }

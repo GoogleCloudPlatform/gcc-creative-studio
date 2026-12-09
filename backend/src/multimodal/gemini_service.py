@@ -38,11 +38,14 @@ from src.brand_guidelines.dto.brand_guideline_search_dto import (
 )
 from src.brand_guidelines.inheritance import (
     resolve_effective_brand_guideline,
+    resolve_effective_visual_assets,
 )
 from src.brand_guidelines.repository.brand_guideline_repository import (
     BrandGuidelineRepository,
 )
 from src.brand_guidelines.schema.brand_guideline_model import (
+    BrandAssetRoleEnum,
+    BrandGuidelineAssetModel,
     BrandGuidelineModel,
 )
 from src.common.base_dto import (
@@ -791,6 +794,129 @@ class GeminiService:
                     return resolve_effective_brand_guideline(resolved, parent)
 
         return resolved
+
+    @staticmethod
+    async def resolve_brand_visual_assets_for_workspace(
+        brand_guideline_repo: BrandGuidelineRepository,
+        workspace_id: int | None,
+        guideline_id: int | None = None,
+        *,
+        brand_asset_ids: list[int] | None = None,
+        max_assets: int | None = None,
+    ) -> list[BrandGuidelineAssetModel]:
+        """Resolves effective visual assets for an explicit or default brand kit."""
+        if not workspace_id or (max_assets is not None and max_assets <= 0):
+            return []
+
+        resolved: BrandGuidelineModel | None = None
+        if guideline_id is not None:
+            candidate = await brand_guideline_repo.get_by_id(guideline_id)
+            if candidate is not None:
+                status_val = (
+                    candidate.status.value
+                    if isinstance(candidate.status, JobStatusEnum)
+                    else str(candidate.status)
+                )
+                if (
+                    candidate.workspace_id == workspace_id
+                    and status_val
+                    not in (
+                        JobStatusEnum.PROCESSING.value,
+                        JobStatusEnum.FAILED.value,
+                    )
+                ):
+                    resolved = candidate
+        else:
+            search_dto = BrandGuidelineSearchDto(
+                workspace_id=workspace_id,
+                limit=1,
+                status=JobStatusEnum.COMPLETED,
+            )
+            guideline_response = await brand_guideline_repo.query(
+                search_dto,
+                workspace_id=workspace_id,
+            )
+            if guideline_response and guideline_response.data:
+                resolved = guideline_response.data[0]
+
+        if resolved is None or resolved.id is None:
+            return []
+
+        parent_id = getattr(resolved, "parent_guideline_id", None)
+        ids_to_load = [resolved.id]
+        if isinstance(parent_id, int) and not isinstance(parent_id, bool):
+            ids_to_load.append(parent_id)
+
+        assets_map = await brand_guideline_repo.list_assets_for_guidelines(
+            ids_to_load
+        )
+        if not isinstance(assets_map, dict):
+            return []
+
+        own_assets = list(assets_map.get(resolved.id, []))
+        if isinstance(parent_id, int) and not isinstance(parent_id, bool):
+            parent_assets = list(assets_map.get(parent_id, []))
+            effective_pairs, _ = resolve_effective_visual_assets(
+                own_assets,
+                parent_assets,
+                (resolved.inheritance_modes or {}).get("visual_assets"),
+            )
+            effective_assets = [asset for asset, _ in effective_pairs]
+        else:
+            effective_assets = sorted(
+                own_assets,
+                key=lambda a: (
+                    0 if a.is_primary_logo else 1,
+                    0 if a.is_pinned else 1,
+                ),
+            )
+
+        if brand_asset_ids is not None:
+            by_id = {int(a.id): a for a in effective_assets if a.id is not None}
+            selected = [by_id[aid] for aid in brand_asset_ids if aid in by_id]
+        else:
+            selected = effective_assets
+
+        if max_assets is not None:
+            return selected[:max_assets]
+        return selected
+
+    @staticmethod
+    def build_brand_assets_prompt_note(
+        assets: list[BrandGuidelineAssetModel],
+    ) -> str:
+        """Builds a concise prompt note describing attached brand reference images."""
+        if not assets:
+            return ""
+        role_labels = {
+            BrandAssetRoleEnum.LOGO: "brand logo",
+            BrandAssetRoleEnum.PRODUCT: "brand product",
+            BrandAssetRoleEnum.STYLE_REFERENCE: "brand style reference",
+        }
+        parts: list[str] = []
+        for asset in assets:
+            role_enum = (
+                asset.role
+                if isinstance(asset.role, BrandAssetRoleEnum)
+                else BrandAssetRoleEnum(str(asset.role))
+            )
+            label = (
+                "primary brand logo"
+                if asset.is_primary_logo
+                else role_labels.get(role_enum, "brand reference")
+            )
+            note_suffix = (
+                f" ({asset.notes.strip()[:120]})"
+                if isinstance(asset.notes, str) and asset.notes.strip()
+                else ""
+            )
+            parts.append(f"{label}: {asset.original_filename}{note_suffix}")
+        return (
+            "Attached official brand visual references — "
+            + "; ".join(parts)
+            + ". Incorporate logo/product details faithfully where relevant "
+            "and align visual styling with the brand references."
+        )
 
     async def _resolve_brand_guideline(
         self,

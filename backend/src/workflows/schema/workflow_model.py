@@ -36,6 +36,9 @@ from sqlalchemy import DateTime, ForeignKey, String, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from src.brand_guidelines.dto.brand_guideline_asset_dto import (
+    validate_brand_reference_fields,
+)
 from src.common.base_dto import (
     RETIRED_TEXT_MODEL_REPLACEMENTS,
     BaseDto,
@@ -243,6 +246,10 @@ class GenerateVideoSettings(BaseModel):
     model: str
     brand_guidelines: bool = False
     brand_guideline_id: PositiveInt | None = None
+    include_brand_reference_assets: bool = False
+    brand_asset_ids: (
+        Annotated[list[PositiveInt], Field(max_length=24)] | None
+    ) = None
     aspect_ratio: str = "16:9"
     duration_seconds: int = 8
     input_mode: str | None = None
@@ -250,10 +257,13 @@ class GenerateVideoSettings(BaseModel):
 
     @model_validator(mode="after")
     def _validate_brand_guideline_pin(self) -> "GenerateVideoSettings":
-        if self.brand_guideline_id is not None and not self.brand_guidelines:
-            raise ValueError(
-                "brand_guideline_id requires brand_guidelines=True."
-            )
+        self.brand_asset_ids = validate_brand_reference_fields(
+            use_brand_guidelines=self.brand_guidelines,
+            brand_guideline_id=self.brand_guideline_id,
+            include_brand_reference_assets=self.include_brand_reference_assets,
+            brand_asset_ids=self.brand_asset_ids,
+            guidelines_field_name="brand_guidelines",
+        )
         return self
 
 
@@ -332,6 +342,10 @@ class ImageSettings(BaseModel):
     brand_guidelines: bool = False
     brand_guideline_id: PositiveInt | None = None
     apply_brand_style_on_edit: bool = False
+    include_brand_reference_assets: bool = False
+    brand_asset_ids: (
+        Annotated[list[PositiveInt], Field(max_length=24)] | None
+    ) = None
     resolution: Literal["1K", "2K", "4K"] = "1K"
     upscale_factor: Literal["x2", "x3", "x4"] = "x2"
     enhance_input_image: bool = False
@@ -339,14 +353,14 @@ class ImageSettings(BaseModel):
 
     @model_validator(mode="after")
     def _validate_brand_guideline_pin(self) -> "ImageSettings":
-        if self.brand_guideline_id is not None and not self.brand_guidelines:
-            raise ValueError(
-                "brand_guideline_id requires brand_guidelines=True."
-            )
-        if self.apply_brand_style_on_edit and not self.brand_guidelines:
-            raise ValueError(
-                "apply_brand_style_on_edit requires brand_guidelines=True."
-            )
+        self.brand_asset_ids = validate_brand_reference_fields(
+            use_brand_guidelines=self.brand_guidelines,
+            brand_guideline_id=self.brand_guideline_id,
+            include_brand_reference_assets=self.include_brand_reference_assets,
+            brand_asset_ids=self.brand_asset_ids,
+            apply_brand_style_on_edit=self.apply_brand_style_on_edit,
+            guidelines_field_name="brand_guidelines",
+        )
         return self
 
 
