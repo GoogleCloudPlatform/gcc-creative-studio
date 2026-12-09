@@ -26,14 +26,13 @@ import {
   PLATFORM_ID,
   ViewChild,
 } from '@angular/core';
-import {MatChipInputEvent} from '@angular/material/chips';
 import {MatDialog} from '@angular/material/dialog';
 import {MatIconRegistry} from '@angular/material/icon';
 import {MatSnackBar} from '@angular/material/snack-bar';
 import {DomSanitizer, SafeResourceUrl} from '@angular/platform-browser';
 import {NavigationExtras, Router} from '@angular/router';
 import {isPlatformBrowser} from '@angular/common';
-import {finalize, Observable} from 'rxjs';
+import {finalize, Observable, Subscription} from 'rxjs';
 import {AssetTypeEnum} from '../admin/source-assets-management/source-asset.model';
 import {ImageCropperDialogComponent} from '../common/components/image-cropper-dialog/image-cropper-dialog.component';
 import {
@@ -41,13 +40,20 @@ import {
   MediaItemSelection,
 } from '../common/components/image-selector/image-selector.component';
 import {
+  DEFAULT_IMAGE_MODEL_ID,
   GenerationModelConfig,
+  isNanoBanana3Model,
   MODEL_CONFIGS,
+  normalizeImageModelId,
+  ResolutionTier,
 } from '../common/config/model-config';
-import {MediaItem} from '../common/models/media-item.model';
+import {JobStatus, MediaItem} from '../common/models/media-item.model';
 import {
   AssetReferenceDto,
+  ImagenBackgroundMode,
+  ImagenOutputFormat,
   ImagenRequest,
+  ImagenThinkingLevel,
   ReferenceImage,
   ReferenceVideo,
   SourceMediaItemLink,
@@ -56,11 +62,16 @@ import {
   SourceAssetResponseDto,
   SourceAssetService,
 } from '../common/services/source-asset.service';
+import {BrandGuidelineModel} from '../common/models/brand-guideline.model';
+import {BrandGuidelineService} from '../common/services/brand-guideline/brand-guideline.service';
 import {
   EnrichedSourceAsset,
   GenerationParameters,
 } from '../fun-templates/media-template.model';
-import {ImageStateService} from '../services/image-state.service';
+import {
+  clampResolutionForModel,
+  ImageStateService,
+} from '../services/image-state.service';
 import {SearchService} from '../services/search/search.service';
 import {WorkspaceStateService} from '../services/workspace/workspace-state.service';
 import {GalleryService} from '../gallery/gallery.service';
@@ -90,6 +101,11 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
   referenceVideo: ReferenceVideo | null = null;
   externalUrl: string | null = null;
   parentMediaItemId: number | null = null;
+  brandColors: string[] = [];
+  isLoadingBrandColors = false;
+  private brandColorsFetchSub?: Subscription;
+  private activeBrandColorsWorkspaceId: number | null = null;
+  private subscriptions = new Subscription();
 
   @HostListener('window:keydown.control.enter', ['$event'])
   handleCtrlEnter(event: Event) {
@@ -104,7 +120,7 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
   // This object holds the current state of all user selections.
   searchRequest: ImagenRequest = {
     prompt: '',
-    generationModel: 'gemini-3.1-flash-lite-image',
+    generationModel: DEFAULT_IMAGE_MODEL_ID,
     aspectRatio: '1:1',
     numberOfMedia: 1,
     style: null,
@@ -117,6 +133,12 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     enhancePrompt: false,
     googleSearch: false,
     resolution: '1K',
+    imageSearch: false,
+    urlContext: false,
+    background: 'AUTO',
+    outputFormat: 'AUTO',
+    thinkingLevel: null,
+    ultraHighReferenceDetail: false,
   };
 
   modes = [
@@ -134,17 +156,13 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
   ];
   currentMode = 'Text to Image';
 
-  // --- Negative Prompt Chips ---
-  negativePhrases: string[] = [];
-
   // --- Dropdown Options ---
   generationModels: GenerationModelConfig[] = MODEL_CONFIGS.filter(
     m => m.type === 'IMAGE',
   );
   selectedGenerationModelObject =
-    this.generationModels.find(
-      m => m.value === 'gemini-3.1-flash-lite-image',
-    ) || this.generationModels[0];
+    this.generationModels.find(m => m.value === DEFAULT_IMAGE_MODEL_ID) ||
+    this.generationModels[0];
   selectedGenerationModel = this.selectedGenerationModelObject.viewValue;
   aspectRatioOptions: {
     value: string;
@@ -243,63 +261,171 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       icon: 'crop_16_9',
     },
   ];
+  visibleAspectRatioOptions: {
+    value: string;
+    viewValue: string;
+    disabled: boolean;
+    icon: string;
+  }[] = [...this.aspectRatioOptions];
   selectedAspectRatio =
     this.aspectRatioOptions.find(r => r.value === '1:1')?.viewValue ||
     this.aspectRatioOptions[0].viewValue;
-  imageStyles = [
-    'Cinematic',
-    'Fantasy',
-    'Modern',
-    'Monochrome',
-    'Photorealistic',
-    'Realistic',
-    'Sketch',
-    'Vintage',
+  outputFormatOptions: {value: ImagenOutputFormat; viewValue: string}[] = [
+    {value: 'AUTO', viewValue: 'Auto'},
+    {value: 'PNG', viewValue: 'PNG'},
+    {value: 'JPEG', viewValue: 'JPEG'},
   ];
-  lightings = [
-    'Ambient',
-    'Backlighting',
-    'Cinematic',
-    'Dramatic',
-    'Dramatic Light',
-    'Exposure',
-    'Golden Hour',
-    'Low Lighting',
-    'Multiexposure',
-    'Natural',
-    'Studio',
-    'Studio Light',
+  thinkingLevelOptions: {
+    value: ImagenThinkingLevel | null;
+    viewValue: string;
+  }[] = [
+    {value: null, viewValue: 'Default'},
+    {value: 'MINIMAL', viewValue: 'Minimal'},
+    {value: 'LOW', viewValue: 'Low'},
+    {value: 'MEDIUM', viewValue: 'Medium'},
+    {value: 'HIGH', viewValue: 'High'},
   ];
-  colorsAndTones = [
-    'Black & White',
-    'Cool',
-    'Golden',
-    'Monochrome',
-    'Muted',
-    'Pastel',
-    'Toned',
-    'Vibrant',
-    'Warm',
-  ];
+
+  private sanitizeHomeThinkingLevel(
+    level: ImagenThinkingLevel | string | null | undefined,
+  ): ImagenThinkingLevel | null {
+    if (!level) {
+      return null;
+    }
+    const normalized = String(level).trim().toUpperCase();
+    if (
+      normalized === 'MINIMAL' ||
+      normalized === 'LOW' ||
+      normalized === 'MEDIUM' ||
+      normalized === 'HIGH'
+    ) {
+      return normalized;
+    }
+    return null;
+  }
+
+  get isNanoBanana3Selected(): boolean {
+    return isNanoBanana3Model(
+      this.selectedGenerationModelObject?.value ??
+        this.searchRequest.generationModel,
+    );
+  }
+
+  get isTransparentBackground(): boolean {
+    return this.searchRequest.background === 'TRANSPARENT';
+  }
+
+  get selectedOutputFormatLabel(): string {
+    const format = this.isTransparentBackground
+      ? 'PNG'
+      : (this.searchRequest.outputFormat ?? 'AUTO');
+    return (
+      this.outputFormatOptions.find(o => o.value === format)?.viewValue ??
+      'Auto'
+    );
+  }
+
+  get selectedThinkingLevelLabel(): string {
+    const level = this.searchRequest.thinkingLevel ?? null;
+    return (
+      this.thinkingLevelOptions.find(o => o.value === level)?.viewValue ??
+      'Default'
+    );
+  }
+
+  get hasAnyGroundingCapability(): boolean {
+    const caps = this.selectedGenerationModelObject?.capabilities;
+    return Boolean(
+      caps?.supportsGoogleSearch ||
+        caps?.supportsImageSearch ||
+        caps?.supportsUrlContext,
+    );
+  }
+
+  get activeGroundingCount(): number {
+    const caps = this.selectedGenerationModelObject?.capabilities;
+    let count = 0;
+    if (caps?.supportsGoogleSearch && this.searchRequest.googleSearch) {
+      count++;
+    }
+    if (caps?.supportsImageSearch && this.searchRequest.imageSearch) {
+      count++;
+    }
+    if (caps?.supportsUrlContext && this.searchRequest.urlContext) {
+      count++;
+    }
+    return count;
+  }
+
+  get groundingTooltip(): string {
+    const caps = this.selectedGenerationModelObject?.capabilities;
+    const active: string[] = [];
+    if (caps?.supportsGoogleSearch && this.searchRequest.googleSearch) {
+      active.push('Google Search');
+    }
+    if (caps?.supportsImageSearch && this.searchRequest.imageSearch) {
+      active.push('Image Search');
+    }
+    if (caps?.supportsUrlContext && this.searchRequest.urlContext) {
+      active.push('URL Context');
+    }
+    const supported: string[] = [];
+    if (caps?.supportsGoogleSearch) {
+      supported.push('Google Search');
+    }
+    if (caps?.supportsImageSearch) {
+      supported.push('Image Search');
+    }
+    if (caps?.supportsUrlContext) {
+      supported.push('URL Context');
+    }
+    return active.length > 0
+      ? `Grounding active: ${active.join(', ')}`
+      : `Configure Grounding (${supported.join(', ')})`;
+  }
+
+  get hasActiveReferenceImages(): boolean {
+    return (
+      this.currentMode === 'Ingredients to Image' &&
+      this.referenceImages.length > 0
+    );
+  }
+
+  get showUltraHighRefControl(): boolean {
+    return (
+      this.isNanoBanana3Selected &&
+      Boolean(
+        this.selectedGenerationModelObject?.capabilities?.supportsUltraHighRef,
+      ) &&
+      this.hasActiveReferenceImages
+    );
+  }
+
+  private clearLegacyPromptModifiers(): void {
+    this.searchRequest.style = null;
+    this.searchRequest.lighting = null;
+    this.searchRequest.colorAndTone = null;
+    this.searchRequest.composition = null;
+    this.searchRequest.negativePrompt = '';
+    this.searchRequest.addWatermark = false;
+  }
+
+  toggleGroundingOption(
+    option: 'googleSearch' | 'imageSearch' | 'urlContext',
+    event?: Event,
+  ): void {
+    event?.stopPropagation();
+    const caps = this.selectedGenerationModelObject?.capabilities;
+    if (option === 'urlContext' && !caps?.supportsUrlContext) {
+      this.searchRequest.urlContext = false;
+      this.saveState();
+      return;
+    }
+    this.searchRequest[option] = !this.searchRequest[option];
+    this.saveState();
+  }
+
   numberOfImagesOptions = [1, 2, 3, 4];
-  compositions = [
-    'Closeup',
-    'Knolling',
-    'Landscape photography',
-    'Photographed through window',
-    'Shallow depth of field',
-    'Shot from above',
-    'Shot from below',
-    'Surface detail',
-    'Wide angle',
-  ];
-  watermarkOptions = [
-    {value: true, viewValue: 'Yes'},
-    {value: false, viewValue: 'No'},
-  ];
-  selectedWatermark = this.watermarkOptions.find(
-    o => o.value === this.searchRequest.addWatermark,
-  )!.viewValue;
 
   // --- Private properties for animation and gallery ---
   private curX = 0;
@@ -325,6 +451,7 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     @Inject(GalleryService)
     private galleryService: GalleryService,
     private sourceAssetService: SourceAssetService,
+    private brandGuidelineService: BrandGuidelineService,
     @Inject(PLATFORM_ID) private platformId: Object,
   ) {
     const navigation = this.router.getCurrentNavigation();
@@ -348,16 +475,24 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     this.activeWorkspaceId$ = this.workspaceStateService.activeWorkspaceId$;
 
     // Subscribe to the active image job to update the UI
-    this.service.activeImageJob$.subscribe(job => {
-      if (job) {
-        this.processSearchResults(job);
-        if (job.status === 'completed' || job.status === 'failed') {
-          this.isImageGenerating = false;
+    this.subscriptions.add(
+      this.service.activeImageJob$.subscribe(job => {
+        if (job) {
+          this.processSearchResults(job);
+          if (
+            job.status === JobStatus.COMPLETED ||
+            job.status === JobStatus.FAILED ||
+            job.status === JobStatus.STOPPED
+          ) {
+            this.isImageGenerating = false;
+          } else {
+            this.isImageGenerating = true;
+          }
         } else {
-          this.isImageGenerating = true;
+          this.isImageGenerating = false;
         }
-      }
-    });
+      }),
+    );
   }
 
   ngAfterViewInit(): void {
@@ -373,6 +508,8 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.brandColorsFetchSub?.unsubscribe();
+    this.subscriptions.unsubscribe();
     if (isPlatformBrowser(this.platformId)) {
       window.removeEventListener('mousemove', this.onMouseMove);
     }
@@ -387,137 +524,192 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     if (typeof window !== 'undefined')
       window.addEventListener('mousemove', this.onMouseMove);
 
+    this.subscriptions.add(
+      this.workspaceStateService.activeWorkspaceId$.subscribe(workspaceId => {
+        if (workspaceId === this.activeBrandColorsWorkspaceId) {
+          return;
+        }
+        this.activeBrandColorsWorkspaceId = workspaceId;
+        this.brandColorsFetchSub?.unsubscribe();
+        this.brandColorsFetchSub = undefined;
+        this.isLoadingBrandColors = false;
+        if (
+          workspaceId !== null &&
+          !this.workspaceStateService.isPersonalWorkspaceActive() &&
+          this.brandGuidelineService.hasCachedWorkspaceGuideline(workspaceId)
+        ) {
+          this.brandColors = this.extractBrandPalette(
+            this.brandGuidelineService.getCachedWorkspaceGuideline(workspaceId),
+          );
+        } else {
+          this.brandColors = [];
+        }
+      }),
+    );
+
+    this.subscriptions.add(
+      this.brandGuidelineService.cacheCleared$.subscribe(() => {
+        this.brandColorsFetchSub?.unsubscribe();
+        this.brandColorsFetchSub = undefined;
+        this.isLoadingBrandColors = false;
+        const workspaceId = this.workspaceStateService.getActiveWorkspaceId();
+        if (
+          workspaceId !== null &&
+          !this.workspaceStateService.isPersonalWorkspaceActive() &&
+          this.brandGuidelineService.hasCachedWorkspaceGuideline(workspaceId)
+        ) {
+          this.brandColors = this.extractBrandPalette(
+            this.brandGuidelineService.getCachedWorkspaceGuideline(workspaceId),
+          );
+        } else {
+          this.brandColors = [];
+        }
+      }),
+    );
+
     // Restore state from service
-    this.imageStateService.state$.subscribe(state => {
-      this.searchRequest.prompt = state.prompt;
-      this.searchRequest.negativePrompt = state.negativePrompt;
-      this.searchRequest.aspectRatio = state.aspectRatio;
-      this.searchRequest.generationModel = state.model;
-      this.searchRequest.lighting = state.lighting;
-      this.searchRequest.addWatermark = state.watermark;
-      this.searchRequest.googleSearch = state.googleSearch;
-      this.searchRequest.resolution = state.resolution as
-        | '1K'
-        | '2K'
-        | '4K'
-        | undefined;
-      this.searchRequest.style = state.style;
-      this.searchRequest.colorAndTone = state.colorAndTone;
-      this.searchRequest.numberOfMedia = state.numberOfMedia;
-      this.searchRequest.composition = state.composition;
-      this.searchRequest.useBrandGuidelines = state.useBrandGuidelines;
-      this.searchRequest.enhancePrompt = state.enhancePrompt;
-      this.currentMode = state.mode;
+    this.subscriptions.add(
+      this.imageStateService.state$.subscribe(state => {
+        const normalizedModel =
+          normalizeImageModelId(state.model) || DEFAULT_IMAGE_MODEL_ID;
+        const defaultModelObj =
+          this.generationModels.find(m => m.value === DEFAULT_IMAGE_MODEL_ID) ||
+          this.generationModels[0];
+        const resolvedModelObj =
+          this.generationModels.find(m => m.value === normalizedModel) ||
+          defaultModelObj;
 
-      // Update local variables to reflect state
-      this.selectedGenerationModel =
-        this.generationModels.find(m => m.value === state.model)?.viewValue ||
-        this.generationModels[0].viewValue;
-      this.selectedGenerationModelObject =
-        this.generationModels.find(m => m.value === state.model) ||
-        this.generationModels[0];
+        this.searchRequest.prompt = state.prompt;
+        this.searchRequest.aspectRatio = state.aspectRatio;
+        this.searchRequest.generationModel = resolvedModelObj.value;
+        this.clearLegacyPromptModifiers();
+        this.searchRequest.googleSearch = state.googleSearch;
+        this.searchRequest.numberOfMedia = state.numberOfMedia;
+        this.searchRequest.useBrandGuidelines = state.useBrandGuidelines;
+        this.searchRequest.enhancePrompt = state.enhancePrompt;
+        this.searchRequest.imageSearch = Boolean(state.imageSearch);
+        this.searchRequest.urlContext = Boolean(
+          resolvedModelObj.capabilities?.supportsUrlContext && state.urlContext,
+        );
+        this.searchRequest.background = state.background ?? 'AUTO';
+        this.searchRequest.outputFormat =
+          this.searchRequest.background === 'TRANSPARENT'
+            ? 'PNG'
+            : (state.outputFormat ?? 'AUTO');
+        this.searchRequest.thinkingLevel = this.sanitizeHomeThinkingLevel(
+          state.thinkingLevel,
+        );
+        this.currentMode = state.mode;
 
-      this.selectedAspectRatio =
-        this.aspectRatioOptions.find(r => r.value === state.aspectRatio)
-          ?.viewValue || '1:1 \n Square';
+        // Update local variables to reflect state
+        this.selectedGenerationModel = resolvedModelObj.viewValue;
+        this.selectedGenerationModelObject = resolvedModelObj;
+        this.searchRequest.ultraHighReferenceDetail =
+          this.showUltraHighRefControl &&
+          Boolean(state.ultraHighReferenceDetail);
+        this.searchRequest.resolution = clampResolutionForModel(
+          resolvedModelObj.value,
+          state.resolution,
+        );
+        if (
+          this.searchRequest.resolution === '8K' &&
+          (this.searchRequest.numberOfMedia ?? 1) > 1
+        ) {
+          this.searchRequest.numberOfMedia = 1;
+        }
 
-      this.selectedWatermark =
-        this.watermarkOptions.find(o => o.value === state.watermark)
-          ?.viewValue || 'No';
-      this.service.imagePrompt = state.prompt;
-      this.referenceVideo = state.referenceVideo;
-      this.externalUrl = state.externalUrl;
-    });
+        this.selectedAspectRatio =
+          this.aspectRatioOptions.find(r => r.value === state.aspectRatio)
+            ?.viewValue || '1:1 \n Square';
+
+        this.service.imagePrompt = state.prompt;
+        this.referenceVideo = state.referenceVideo ?? null;
+        this.externalUrl = isNanoBanana3Model(resolvedModelObj.value)
+          ? null
+          : (state.externalUrl ?? null);
+
+        this.applyModelSettings(resolvedModelObj, false);
+      }),
+    );
   }
 
   public saveState() {
+    const effectiveBackground: ImagenBackgroundMode =
+      this.searchRequest.background ?? 'AUTO';
+    const effectiveOutputFormat: ImagenOutputFormat =
+      effectiveBackground === 'TRANSPARENT'
+        ? 'PNG'
+        : (this.searchRequest.outputFormat ?? 'AUTO');
+    const effectiveNumberOfMedia =
+      this.searchRequest.resolution === '8K' &&
+      (this.searchRequest.numberOfMedia ?? 1) > 1
+        ? 1
+        : this.searchRequest.numberOfMedia;
+    const effectiveUltraHighRef =
+      this.showUltraHighRefControl &&
+      Boolean(this.searchRequest.ultraHighReferenceDetail);
+
     this.imageStateService.updateState({
       prompt: this.searchRequest.prompt,
-      negativePrompt: this.searchRequest.negativePrompt || '',
+      negativePrompt: '',
       aspectRatio: this.searchRequest.aspectRatio,
       model: this.searchRequest.generationModel,
-      lighting: this.searchRequest.lighting || null,
-      watermark: this.searchRequest.addWatermark,
+      lighting: null,
+      watermark: false,
       googleSearch: this.searchRequest.googleSearch,
       resolution: this.searchRequest.resolution,
-      style: this.searchRequest.style || null,
-      colorAndTone: this.searchRequest.colorAndTone || null,
-      numberOfMedia: this.searchRequest.numberOfMedia,
-      composition: this.searchRequest.composition || null,
+      style: null,
+      colorAndTone: null,
+      numberOfMedia: effectiveNumberOfMedia,
+      composition: null,
       useBrandGuidelines: this.searchRequest.useBrandGuidelines,
       enhancePrompt: this.searchRequest.enhancePrompt || false,
       mode: this.currentMode,
       referenceVideo: this.referenceVideo,
-      externalUrl: this.externalUrl,
+      externalUrl: this.isNanoBanana3Selected ? null : this.externalUrl,
+      imageSearch: Boolean(this.searchRequest.imageSearch),
+      urlContext: Boolean(
+        this.selectedGenerationModelObject?.capabilities?.supportsUrlContext &&
+          this.searchRequest.urlContext,
+      ),
+      background: effectiveBackground,
+      outputFormat: effectiveOutputFormat,
+      thinkingLevel: this.searchRequest.thinkingLevel ?? null,
+      ultraHighReferenceDetail: effectiveUltraHighRef,
     });
   }
 
-  private restoreState() {
-    const state = this.imageStateService.getState();
-    this.searchRequest.prompt = state.prompt;
-    this.searchRequest.negativePrompt = state.negativePrompt;
-    this.searchRequest.aspectRatio = state.aspectRatio;
-    this.searchRequest.generationModel = state.model;
-    this.searchRequest.lighting =
-      state.lighting === 'none' ? null : state.lighting;
-    this.searchRequest.addWatermark = state.watermark;
-    this.searchRequest.googleSearch = state.googleSearch;
-    this.searchRequest.resolution = state.resolution as
-      | '1K'
-      | '2K'
-      | '4K'
-      | undefined;
-    this.searchRequest.style = state.style;
-    this.searchRequest.colorAndTone = state.colorAndTone;
-    this.searchRequest.numberOfMedia = state.numberOfMedia;
-    this.searchRequest.composition = state.composition;
-    this.searchRequest.useBrandGuidelines = state.useBrandGuidelines;
-    this.searchRequest.enhancePrompt = state.enhancePrompt;
-
-    this.negativePhrases = state.negativePrompt
-      ? state.negativePrompt.split(', ').filter(Boolean)
-      : [];
-    // Update selected options for UI
-    const modelOption = this.generationModels.find(
-      m => m.value === state.model,
-    );
-    if (modelOption) {
-      this.selectedGenerationModel = modelOption.viewValue;
-      this.selectedGenerationModelObject = modelOption;
-    }
-    const ratioOption = this.aspectRatioOptions.find(
-      r => r.value === state.aspectRatio,
-    );
-    if (ratioOption) {
-      this.selectedAspectRatio = ratioOption.viewValue;
-    }
-    const watermarkOption = this.watermarkOptions.find(
-      o => o.value === state.watermark,
-    );
-    if (watermarkOption) {
-      this.selectedWatermark = watermarkOption.viewValue;
-    }
-
-    // Run selectModel logic to set up aspect ratios and other model-specific settings
-    // but don't save state again to avoid infinite loop, and don't overwrite restored state
-    if (modelOption) {
-      this.applyModelSettings(modelOption);
-    }
-  }
-
-  private applyModelSettings(model: GenerationModelConfig) {
+  private applyModelSettings(
+    model: GenerationModelConfig,
+    persistFallback = true,
+  ) {
     const capabilities = model.capabilities;
 
+    this.searchRequest.resolution = clampResolutionForModel(
+      model.value,
+      this.searchRequest.resolution,
+    );
+    if (
+      this.searchRequest.resolution === '8K' &&
+      (this.searchRequest.numberOfMedia ?? 1) > 1
+    ) {
+      this.searchRequest.numberOfMedia = 1;
+    }
+
+    const supportedRatios = capabilities.supportedAspectRatios ?? [];
     // Enable/Disable aspect ratios based on capabilities and mode
     this.aspectRatioOptions.forEach(r => {
       if (r.value === 'auto') {
         r.disabled =
           this.currentMode !== 'Ingredients to Image' ||
-          !model.value.startsWith('gemini-');
+          !supportedRatios.includes('auto');
       } else {
-        r.disabled = !capabilities.supportedAspectRatios.includes(r.value);
+        r.disabled = !supportedRatios.includes(r.value);
       }
     });
+    this.visibleAspectRatioOptions = supportedRatios.length
+      ? this.aspectRatioOptions.filter(r => supportedRatios.includes(r.value))
+      : [...this.aspectRatioOptions];
 
     // If current aspect ratio is not supported or disabled, switch to the first supported one
     const currentOption = this.aspectRatioOptions.find(
@@ -531,7 +723,11 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       const firstSupported =
         defaultOption || this.aspectRatioOptions.find(r => !r.disabled);
       if (firstSupported) {
-        this.selectAspectRatio(firstSupported);
+        this.searchRequest.aspectRatio = firstSupported.value;
+        this.selectedAspectRatio = firstSupported.viewValue;
+        if (persistFallback) {
+          this.saveState();
+        }
       }
     }
   }
@@ -579,10 +775,12 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     if (this.templateParams.model) {
-      const templateModel = this.templateParams.model;
-      const modelOption = this.generationModels.find(m =>
-        m.value.toLowerCase().includes(templateModel.toLowerCase()),
-      );
+      const templateModel = normalizeImageModelId(this.templateParams.model);
+      const modelOption =
+        this.generationModels.find(m => m.value === templateModel) ||
+        this.generationModels.find(m =>
+          m.value.toLowerCase().includes(templateModel.toLowerCase()),
+        );
       if (modelOption) {
         this.selectModel(modelOption);
       }
@@ -598,29 +796,8 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       }
     }
 
-    if (this.templateParams.style) {
-      this.searchRequest.style = this.templateParams.style;
-    }
-
-    if (this.templateParams.lighting) {
-      this.searchRequest.lighting = this.templateParams.lighting;
-    }
-
-    if (this.templateParams.colorAndTone) {
-      this.searchRequest.colorAndTone = this.templateParams.colorAndTone;
-    }
-
-    if (this.templateParams.composition) {
-      this.searchRequest.composition = this.templateParams.composition;
-    }
-
-    if (this.templateParams.negativePrompt) {
-      this.negativePhrases = this.templateParams.negativePrompt
-        .split(',')
-        .map((p: string) => p.trim())
-        .filter(Boolean);
-      this.searchRequest.negativePrompt = this.negativePhrases.join(', ');
-    }
+    // Legacy Imagen prompt-modifier fields are ignored on Home Studio.
+    this.clearLegacyPromptModifiers();
 
     // Save the state so it persists and isn't overwritten by ngOnInit subscription
     this.saveState();
@@ -632,23 +809,87 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private processSearchResults(searchResponse: MediaItem) {
-    this.imagenDocuments = searchResponse;
+    const batchItems = searchResponse.batchItems ?? [];
+    const completedBatchItems = batchItems.filter(
+      item => item.status === JobStatus.COMPLETED,
+    );
 
-    const hasImagenResults =
-      (this.imagenDocuments?.presignedUrls?.length || 0) > 0;
-
-    if (hasImagenResults) {
-      this.showDefaultDocuments = false;
-    } else {
-      this.showDefaultDocuments = true;
+    let presignedUrls = searchResponse.presignedUrls ?? [];
+    let gcsUris = searchResponse.gcsUris ?? [];
+    if (presignedUrls.length === 0 && completedBatchItems.length > 0) {
+      presignedUrls = completedBatchItems.flatMap(
+        item => item.presignedUrls ?? [],
+      );
     }
+    if (gcsUris.length === 0 && completedBatchItems.length > 0) {
+      gcsUris = completedBatchItems.flatMap(item => item.gcsUris ?? []);
+    }
+
+    let presignedThumbnailUrls = searchResponse.presignedThumbnailUrls;
+    if (
+      presignedThumbnailUrls?.length &&
+      presignedUrls.length > 0 &&
+      presignedThumbnailUrls.length !== presignedUrls.length
+    ) {
+      presignedThumbnailUrls = presignedUrls.map(
+        (url, idx) => presignedThumbnailUrls?.[idx] || url,
+      );
+    }
+
+    this.imagenDocuments = {
+      ...searchResponse,
+      presignedUrls,
+      gcsUris,
+      ...(presignedThumbnailUrls ? {presignedThumbnailUrls} : {}),
+    };
+
+    const hasImagenResults = presignedUrls.length > 0;
+    this.showDefaultDocuments = !hasImagenResults;
+  }
+
+  private resolveResultItemAtIndex(index: number): {
+    mediaItemId: number;
+    mediaIndex: number;
+  } | null {
+    if (!this.imagenDocuments) {
+      return null;
+    }
+    const parentHasPresigned = Boolean(
+      this.imagenDocuments.presignedUrls?.length,
+    );
+    const completedBatchItems = (this.imagenDocuments.batchItems ?? []).filter(
+      item =>
+        item.status === JobStatus.COMPLETED &&
+        (parentHasPresigned
+          ? Boolean(item.presignedUrls?.length)
+          : Boolean(item.presignedUrls?.length || item.gcsUris?.length)),
+    );
+    if (completedBatchItems.length > 0) {
+      let offset = 0;
+      for (const child of completedBatchItems) {
+        const count = parentHasPresigned
+          ? (child.presignedUrls?.length ?? 0)
+          : child.presignedUrls?.length || child.gcsUris?.length || 0;
+        if (index >= offset && index < offset + count) {
+          return {
+            mediaItemId: child.id,
+            mediaIndex: index - offset,
+          };
+        }
+        offset += count;
+      }
+    }
+    return {
+      mediaItemId: this.imagenDocuments.id,
+      mediaIndex: index,
+    };
   }
 
   selectModel(model: GenerationModelConfig): void {
     this.searchRequest.generationModel = model.value;
     this.selectedGenerationModel = model.viewValue;
     this.selectedGenerationModelObject = model;
-    this.applyModelSettings(model);
+    this.applyModelSettings(model, false);
 
     const capabilities = model.capabilities;
 
@@ -660,9 +901,28 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       );
     }
 
-    // Reset Google Search if not supported
+    // Reset capability-gated params when switching to models that do not support them
     if (!capabilities.supportsGoogleSearch) {
       this.searchRequest.googleSearch = false;
+    }
+    if (!capabilities.supportsImageSearch) {
+      this.searchRequest.imageSearch = false;
+    }
+    if (!capabilities.supportsUrlContext) {
+      this.searchRequest.urlContext = false;
+    }
+    if (!capabilities.supportsTransparency) {
+      this.searchRequest.background = 'AUTO';
+      this.searchRequest.outputFormat = 'AUTO';
+    }
+    if (!capabilities.supportsThinkingLevel) {
+      this.searchRequest.thinkingLevel = null;
+    }
+    if (!capabilities.supportsUltraHighRef || !this.hasActiveReferenceImages) {
+      this.searchRequest.ultraHighReferenceDetail = false;
+    }
+    if (isNanoBanana3Model(model.value)) {
+      this.externalUrl = null;
     }
 
     this.saveState();
@@ -676,13 +936,43 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
 
   onAspectRatioChanged(ratio: string) {
     const option = this.aspectRatioOptions.find(r => r.value === ratio);
-    if (option) {
+    if (option && !option.disabled) {
       this.selectAspectRatio(option);
     }
   }
 
-  onResolutionChanged(resolution: '1K' | '2K' | '4K') {
-    this.searchRequest.resolution = resolution;
+  onResolutionChanged(resolution: ResolutionTier) {
+    const modelValue =
+      this.selectedGenerationModelObject?.value ||
+      this.searchRequest.generationModel;
+    const clampedResolution = clampResolutionForModel(modelValue, resolution);
+    this.searchRequest.resolution = clampedResolution;
+    if (
+      clampedResolution === '8K' &&
+      (this.searchRequest.numberOfMedia ?? 1) > 1
+    ) {
+      this.searchRequest.numberOfMedia = 1;
+    }
+    this.saveState();
+  }
+
+  selectOutputFormat(format: ImagenOutputFormat): void {
+    this.searchRequest.outputFormat = this.isTransparentBackground
+      ? 'PNG'
+      : format;
+    this.saveState();
+  }
+
+  onTransparentBackgroundChange(enabled: boolean): void {
+    this.searchRequest.background = enabled ? 'TRANSPARENT' : 'AUTO';
+    if (enabled) {
+      this.searchRequest.outputFormat = 'PNG';
+    }
+    this.saveState();
+  }
+
+  selectThinkingLevel(level: ImagenThinkingLevel | null): void {
+    this.searchRequest.thinkingLevel = this.sanitizeHomeThinkingLevel(level);
     this.saveState();
   }
 
@@ -704,11 +994,78 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     this.saveState();
   }
 
+  private extractBrandPalette(
+    guideline: BrandGuidelineModel | null | undefined,
+  ): string[] {
+    if (!guideline || !Array.isArray(guideline.colorPalette)) {
+      return [];
+    }
+    return guideline.colorPalette.filter(
+      (c): c is string => typeof c === 'string' && c.trim().length > 0,
+    );
+  }
+
+  onColorPickerOpened(): void {
+    const workspaceId = this.workspaceStateService.getActiveWorkspaceId();
+    if (
+      !workspaceId ||
+      this.workspaceStateService.isPersonalWorkspaceActive()
+    ) {
+      this.brandColorsFetchSub?.unsubscribe();
+      this.brandColorsFetchSub = undefined;
+      this.brandColors = [];
+      this.isLoadingBrandColors = false;
+      return;
+    }
+
+    if (this.brandGuidelineService.hasCachedWorkspaceGuideline(workspaceId)) {
+      this.brandColors = this.extractBrandPalette(
+        this.brandGuidelineService.getCachedWorkspaceGuideline(workspaceId),
+      );
+      this.isLoadingBrandColors = false;
+      return;
+    }
+
+    this.brandColorsFetchSub?.unsubscribe();
+    this.isLoadingBrandColors = true;
+    this.brandColors = [];
+    this.brandColorsFetchSub = this.brandGuidelineService
+      .getBrandGuidelineForWorkspace(workspaceId)
+      .pipe(
+        finalize(() => {
+          if (
+            this.workspaceStateService.getActiveWorkspaceId() === workspaceId
+          ) {
+            this.isLoadingBrandColors = false;
+          }
+        }),
+      )
+      .subscribe({
+        next: guideline => {
+          if (
+            this.workspaceStateService.getActiveWorkspaceId() === workspaceId
+          ) {
+            this.brandColors = this.extractBrandPalette(guideline);
+          }
+        },
+        error: () => {
+          if (
+            this.workspaceStateService.getActiveWorkspaceId() === workspaceId
+          ) {
+            this.brandColors = [];
+          }
+        },
+      });
+  }
+
   onModeChanged(mode: string) {
     const previousMode = this.currentMode;
     this.currentMode = mode;
     if (mode === 'Text to Image') {
       this.parentMediaItemId = null;
+    }
+    if (mode !== 'Ingredients to Image') {
+      this.searchRequest.ultraHighReferenceDetail = false;
     }
     if (
       mode === 'Video to Image' &&
@@ -733,67 +1090,13 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     this.searchTerm();
   }
 
-  onRewriteClicked() {
-    this.rewritePrompt();
-  }
-
   onOpenImageSelectorForReference() {
     this.openImageSelector();
   }
 
-  selectImageStyle(style: string): void {
-    this.searchRequest.style === style
-      ? (this.searchRequest.style = null)
-      : (this.searchRequest.style = style);
-    this.saveState();
-  }
-
-  selectLighting(lighting: string): void {
-    this.searchRequest.lighting === lighting
-      ? (this.searchRequest.lighting = null)
-      : (this.searchRequest.lighting = lighting);
-    this.saveState();
-  }
-
-  selectColor(color: string): void {
-    this.searchRequest.colorAndTone === color
-      ? (this.searchRequest.colorAndTone = null)
-      : (this.searchRequest.colorAndTone = color);
-    this.saveState();
-  }
-
   selectNumberOfImages(num: number): void {
-    this.searchRequest.numberOfMedia = num;
-    this.saveState();
-  }
-
-  selectComposition(composition: string): void {
-    this.searchRequest.composition === composition
-      ? (this.searchRequest.composition = null)
-      : (this.searchRequest.composition = composition);
-    this.saveState();
-  }
-
-  selectWatermark(option: {value: boolean; viewValue: string}): void {
-    this.searchRequest.addWatermark = option.value;
-    this.selectedWatermark = option.viewValue;
-    this.saveState();
-  }
-
-  addNegativePhrase(event: MatChipInputEvent): void {
-    const value = (event.value || '').trim();
-    if (value) this.negativePhrases.push(value);
-    this.searchRequest.negativePrompt = this.negativePhrases.join(', ');
-
-    // Clear the input value
-    event.chipInput!.clear();
-    this.saveState();
-  }
-
-  removeNegativePhrase(phrase: string): void {
-    const index = this.negativePhrases.indexOf(phrase);
-    if (index >= 0) this.negativePhrases.splice(index, 1);
-    this.searchRequest.negativePrompt = this.negativePhrases.join(', ');
+    this.searchRequest.numberOfMedia =
+      this.searchRequest.resolution === '8K' ? 1 : num;
     this.saveState();
   }
 
@@ -847,9 +1150,34 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
           : (validSourceMediaItems[0]?.mediaItemId ?? null)
         : null;
 
+    const isNb3 = this.isNanoBanana3Selected;
+    const effectiveNumberOfMedia =
+      this.searchRequest.resolution === '8K' &&
+      (this.searchRequest.numberOfMedia ?? 1) > 1
+        ? 1
+        : this.searchRequest.numberOfMedia;
+    const effectiveBackground: ImagenBackgroundMode =
+      this.searchRequest.background ?? 'AUTO';
+    const effectiveOutputFormat: ImagenOutputFormat =
+      effectiveBackground === 'TRANSPARENT'
+        ? 'PNG'
+        : (this.searchRequest.outputFormat ?? 'AUTO');
+
+    this.clearLegacyPromptModifiers();
+
+    const hasSubmittedReferenceImages =
+      this.currentMode === 'Ingredients to Image' &&
+      (validSourceMediaItems.length > 0 || sourceAssetIds.length > 0);
+
     const payload: ImagenRequest = {
       ...this.searchRequest,
-      negativePrompt: this.negativePhrases.join(', '),
+      style: null,
+      lighting: null,
+      colorAndTone: null,
+      composition: null,
+      addWatermark: false,
+      negativePrompt: '',
+      numberOfMedia: effectiveNumberOfMedia,
       sourceMediaItems:
         this.currentMode === 'Ingredients to Image' &&
         validSourceMediaItems.length
@@ -865,8 +1193,30 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
         ? {parentMediaItemId: parentId}
         : {}),
       referenceVideo,
-      externalUrl: this.externalUrl,
     };
+
+    if (isNb3) {
+      payload.background = effectiveBackground;
+      payload.outputFormat = effectiveOutputFormat;
+      payload.imageSearch = Boolean(this.searchRequest.imageSearch);
+      payload.urlContext = Boolean(
+        this.selectedGenerationModelObject?.capabilities?.supportsUrlContext &&
+          this.searchRequest.urlContext,
+      );
+      payload.thinkingLevel = this.searchRequest.thinkingLevel ?? null;
+      payload.ultraHighReferenceDetail =
+        hasSubmittedReferenceImages &&
+        Boolean(this.searchRequest.ultraHighReferenceDetail);
+      delete payload.externalUrl;
+    } else {
+      payload.externalUrl = this.externalUrl;
+      delete payload.imageSearch;
+      delete payload.urlContext;
+      delete payload.background;
+      delete payload.outputFormat;
+      delete payload.thinkingLevel;
+      delete payload.ultraHighReferenceDetail;
+    }
 
     this.isImageGenerating = true;
     this.imagenDocuments = null;
@@ -878,29 +1228,6 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
         error: error => {
           this.isImageGenerating = false;
           handleErrorSnackbar(this._snackBar, error, 'Search');
-        },
-      });
-  }
-
-  rewritePrompt() {
-    if (!this.searchRequest.prompt) return;
-
-    this.isLoading = true;
-    const promptToSend = this.searchRequest.prompt;
-    this.searchRequest.prompt = '';
-    this.service
-      .rewritePrompt({
-        targetType: 'image',
-        userPrompt: promptToSend,
-      })
-      .pipe(finalize(() => (this.isLoading = false)))
-      .subscribe({
-        next: (response: {prompt: string}) => {
-          this.searchRequest.prompt = response.prompt;
-          this.saveState();
-        },
-        error: error => {
-          handleErrorSnackbar(this._snackBar, error, 'Rewrite prompt');
         },
       });
   }
@@ -923,9 +1250,12 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   resetAllFilters() {
+    const defaultModel =
+      this.generationModels.find(m => m.value === DEFAULT_IMAGE_MODEL_ID) ||
+      this.generationModels[0];
     this.searchRequest = {
       prompt: '',
-      generationModel: 'gemini-3.1-flash-image',
+      generationModel: defaultModel.value,
       aspectRatio: '1:1',
       numberOfMedia: 1,
       style: null,
@@ -935,25 +1265,36 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       addWatermark: false,
       negativePrompt: '',
       useBrandGuidelines: false,
+      enhancePrompt: false,
       googleSearch: false,
       resolution: '1K',
+      imageSearch: false,
+      urlContext: false,
+      background: 'AUTO',
+      outputFormat: 'AUTO',
+      thinkingLevel: null,
+      ultraHighReferenceDetail: false,
     };
-    this.negativePhrases = [];
     this.referenceImages = [];
     this.sourceMediaItems = [];
     this.parentMediaItemId = null;
-    this.selectedGenerationModel = this.generationModels[0].viewValue;
-    this.selectedGenerationModelObject = this.generationModels[0];
+    this.referenceVideo = null;
+    this.externalUrl = null;
+    this.selectedGenerationModel = defaultModel.viewValue;
+    this.selectedGenerationModelObject = defaultModel;
     this.selectedAspectRatio =
       this.aspectRatioOptions.find(r => r.value === '1:1')?.viewValue ||
       this.aspectRatioOptions[0].viewValue;
+    this.applyModelSettings(defaultModel, false);
     this.imageStateService.resetState();
   }
 
   editResultImage(index: number) {
     if (!this.imagenDocuments || !this.imagenDocuments.presignedUrls) return;
     const imageUrl = this.imagenDocuments.presignedUrls[index];
-    const mediaItemId = this.imagenDocuments.id;
+    const resolvedItem = this.resolveResultItemAtIndex(index);
+    if (!resolvedItem) return;
+    const {mediaItemId, mediaIndex} = resolvedItem;
 
     // Select default editing model only if current model doesn't support it
     const currentModel = this.selectedGenerationModelObject;
@@ -994,7 +1335,7 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       previewUrl: imageUrl,
       sourceMediaItem: {
         mediaItemId: mediaItemId,
-        mediaIndex: index,
+        mediaIndex: mediaIndex,
         role: 'input',
       },
       isNew: true,
@@ -1011,17 +1352,58 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   applyRemixState(state: any) {
+    const normalizedModel =
+      normalizeImageModelId(state.generationModel) || DEFAULT_IMAGE_MODEL_ID;
+    const defaultModel =
+      this.generationModels.find(m => m.value === DEFAULT_IMAGE_MODEL_ID) ||
+      this.generationModels[0];
+    const resolvedModel =
+      this.generationModels.find(m => m.value === normalizedModel) ||
+      defaultModel;
+
     this.searchRequest.prompt = state.prompt;
     this.searchRequest.aspectRatio = state.aspectRatio;
-    this.searchRequest.generationModel = state.generationModel;
-    this.searchRequest.style = state.style;
-    this.searchRequest.lighting = state.lighting;
-    this.searchRequest.colorAndTone = state.colorAndTone;
-    this.searchRequest.composition = state.composition;
-    this.searchRequest.negativePrompt = state.negativePrompt;
-    this.negativePhrases = state.negativePrompt
-      ? state.negativePrompt.split(', ')
-      : [];
+    this.searchRequest.generationModel = resolvedModel.value;
+    this.clearLegacyPromptModifiers();
+    if (state.resolution) {
+      this.searchRequest.resolution = state.resolution;
+    }
+    if (state.googleSearch !== undefined) {
+      this.searchRequest.googleSearch = Boolean(state.googleSearch);
+    }
+    if (state.useBrandGuidelines !== undefined) {
+      this.searchRequest.useBrandGuidelines = Boolean(state.useBrandGuidelines);
+    }
+    if (state.enhancePrompt !== undefined) {
+      this.searchRequest.enhancePrompt = Boolean(state.enhancePrompt);
+    }
+    if (state.imageSearch !== undefined) {
+      this.searchRequest.imageSearch = Boolean(state.imageSearch);
+    }
+    if (state.urlContext !== undefined) {
+      this.searchRequest.urlContext = Boolean(
+        resolvedModel.capabilities?.supportsUrlContext && state.urlContext,
+      );
+    }
+    const remixBackground = state.background ?? state.backgroundMode;
+    if (remixBackground !== undefined) {
+      this.searchRequest.background = remixBackground ?? 'AUTO';
+    }
+    if (this.searchRequest.background === 'TRANSPARENT') {
+      this.searchRequest.outputFormat = 'PNG';
+    } else if (state.outputFormat !== undefined) {
+      this.searchRequest.outputFormat = state.outputFormat ?? 'AUTO';
+    }
+    if (state.thinkingLevel !== undefined) {
+      this.searchRequest.thinkingLevel = this.sanitizeHomeThinkingLevel(
+        state.thinkingLevel,
+      );
+    }
+    const requestedUltraHigh = Boolean(state.ultraHighReferenceDetail);
+    this.externalUrl = isNanoBanana3Model(resolvedModel.value)
+      ? null
+      : (state.externalUrl ?? this.externalUrl);
+
     if (state.parentMediaItemId !== undefined) {
       this.parentMediaItemId = state.parentMediaItemId ?? null;
     } else if (state.sourceMediaItems && state.sourceMediaItems.length > 0) {
@@ -1071,21 +1453,21 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       );
     }
 
-    this.selectModel(
-      this.generationModels.find(m => m.value === state.generationModel) ||
-        this.generationModels[0],
-    );
+    this.selectModel(resolvedModel);
     this.selectedAspectRatio =
-      this.aspectRatioOptions.find(r => r.value === state.aspectRatio)
-        ?.viewValue || this.aspectRatioOptions[0].viewValue;
+      this.aspectRatioOptions.find(
+        r => r.value === this.searchRequest.aspectRatio,
+      )?.viewValue || this.aspectRatioOptions[0].viewValue;
 
     // Switch to Ingredients to Image mode if we have reference images
     if (this.referenceImages.length > 0) {
       const previousMode = this.currentMode;
       this.currentMode = 'Ingredients to Image';
       this.updateAspectRatioForMode(previousMode, 'Ingredients to Image');
-      this.saveState();
     }
+    this.searchRequest.ultraHighReferenceDetail =
+      this.showUltraHighRefControl && requestedUltraHigh;
+    this.saveState();
   }
 
   private onMouseMove = (event: MouseEvent) => {
@@ -1221,6 +1603,16 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       if (index !== undefined && index < this.referenceImages.length) {
         this.referenceImages[index] = refImage;
       } else {
+        const maxRefs =
+          this.selectedGenerationModelObject?.capabilities.maxReferenceImages ??
+          10;
+        if (this.referenceImages.length >= maxRefs) {
+          handleInfoSnackbar(
+            this._snackBar,
+            `You can only add up to ${maxRefs} reference images for this model.`,
+          );
+          return;
+        }
         this.referenceImages.push(refImage);
       }
 
@@ -1234,6 +1626,20 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     event.preventDefault();
     const files = event.dataTransfer?.files;
     if (files && files.length > 0) {
+      const maxRefs =
+        this.selectedGenerationModelObject?.capabilities.maxReferenceImages ??
+        10;
+      let remainingSlots =
+        index !== undefined
+          ? files.length
+          : maxRefs - this.referenceImages.length;
+      if (index === undefined && remainingSlots <= 0) {
+        handleInfoSnackbar(
+          this._snackBar,
+          `You can only add up to ${maxRefs} reference images for this model.`,
+        );
+        return;
+      }
       const uploadWorkspaceId =
         this.workspaceStateService.personalWorkspaceId() ??
         this.workspaceStateService.getActiveWorkspaceId();
@@ -1241,6 +1647,16 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         if (file.type.startsWith('image/')) {
+          if (index === undefined && remainingSlots <= 0) {
+            handleInfoSnackbar(
+              this._snackBar,
+              `You can only add up to ${maxRefs} reference images for this model.`,
+            );
+            break;
+          }
+          if (index === undefined) {
+            remainingSlots--;
+          }
           this.sourceAssetService
             .uploadAsset(
               file,
@@ -1271,6 +1687,13 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
       ) {
         this.parentMediaItemId = null;
       }
+      if (
+        this.referenceImages.length === 0 &&
+        this.searchRequest.ultraHighReferenceDetail
+      ) {
+        this.searchRequest.ultraHighReferenceDetail = false;
+        this.saveState();
+      }
     }
   }
 
@@ -1284,10 +1707,14 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     if (!this.imagenDocuments) {
       return;
     }
+    const resolvedItem = this.resolveResultItemAtIndex(event.index);
+    if (!resolvedItem) {
+      return;
+    }
 
     const sourceMediaItem: SourceMediaItemLink = {
-      mediaItemId: this.imagenDocuments.id,
-      mediaIndex: event.index,
+      mediaItemId: resolvedItem.mediaItemId,
+      mediaIndex: resolvedItem.mediaIndex,
       role: event.role === 'start' ? 'start_frame' : 'end_frame',
     };
 
@@ -1314,13 +1741,17 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     if (!this.imagenDocuments) {
       return;
     }
+    const resolvedItem = this.resolveResultItemAtIndex(index);
+    if (!resolvedItem) {
+      return;
+    }
 
     const navigationExtras: NavigationExtras = {
       state: {
         remixState: {
-          modelImageAssetId: this.imagenDocuments.id,
+          modelImageAssetId: resolvedItem.mediaItemId,
           modelImagePreviewUrl: this.imagenDocuments.presignedUrls?.[index],
-          modelImageMediaIndex: index,
+          modelImageMediaIndex: resolvedItem.mediaIndex,
           modelImageGcsUri: this.imagenDocuments.gcsUris?.[index],
         },
       },
@@ -1357,25 +1788,34 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
     );
     if (!confirmDelete) return;
 
-    this.galleryService
-      .bulkDelete(
-        [{id: this.imagenDocuments.id, type: 'media_item'}],
-        workspaceId,
-      )
-      .subscribe({
-        next: () => {
-          handleSuccessSnackbar(
-            this._snackBar,
-            'Generation results deleted successfully',
-          );
-          this.imagenDocuments = null;
-          this.showDefaultDocuments = true;
-          this.service.clearActiveImageJob();
-        },
-        error: err => {
-          handleErrorSnackbar(this._snackBar, err, 'Delete results');
-        },
-      });
+    const batchItemIds = Array.from(
+      new Set(
+        (this.imagenDocuments.batchItems ?? [])
+          .map(item => item.id)
+          .filter(
+            (id): id is number => typeof id === 'number' && Number.isFinite(id),
+          ),
+      ),
+    );
+    const itemsToDelete =
+      batchItemIds.length > 0
+        ? batchItemIds.map(id => ({id, type: 'media_item' as const}))
+        : [{id: this.imagenDocuments.id, type: 'media_item' as const}];
+
+    this.galleryService.bulkDelete(itemsToDelete, workspaceId).subscribe({
+      next: () => {
+        handleSuccessSnackbar(
+          this._snackBar,
+          'Generation results deleted successfully',
+        );
+        this.imagenDocuments = null;
+        this.showDefaultDocuments = true;
+        this.service.clearActiveImageJob();
+      },
+      error: err => {
+        handleErrorSnackbar(this._snackBar, err, 'Delete results');
+      },
+    });
   }
 
   openVideoSelectorForReference(): void {
@@ -1429,13 +1869,17 @@ export class HomeComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   openVideoUrlInputForReference(): void {
+    if (this.isNanoBanana3Selected) {
+      this.externalUrl = null;
+      return;
+    }
     const dialogRef = this.dialog.open(YouTubeInputComponent, {
       width: '50vw',
       panelClass: 'youtube-input-dialog',
     });
 
     dialogRef.afterClosed().subscribe((url: string | undefined) => {
-      if (!url) return;
+      if (!url || this.isNanoBanana3Selected) return;
 
       const videoId = extractYouTubeVideoId(url);
       if (videoId) {

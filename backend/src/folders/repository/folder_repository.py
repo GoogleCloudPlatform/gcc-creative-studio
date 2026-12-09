@@ -15,6 +15,8 @@
 import copy
 import re
 from datetime import datetime, timezone
+from typing import Any
+
 from fastapi import Depends
 from sqlalchemy import (
     delete,
@@ -1159,10 +1161,13 @@ class FolderRepository(BaseRepository[Folder, FolderModel]):
             await self.db.execute(asset_tags_delete)
 
         # 1. Update media items belonging to any folder in the subtree
+        media_values: dict[str, Any] = {"workspace_id": target_workspace_id}
+        if root_folder.workspace_id != target_workspace_id:
+            media_values["batch_id"] = None
         media_stmt = (
             update(MediaItem)
             .where(MediaItem.folder_id.in_(descendant_ids))
-            .values(workspace_id=target_workspace_id)
+            .values(**media_values)
         )
         media_res = await self.db.execute(media_stmt)
 
@@ -1307,13 +1312,16 @@ class FolderRepository(BaseRepository[Folder, FolderModel]):
                             media_item_tags.c.media_item_id.in_(media_ids)
                         )
                     )
+                move_media_values: dict[str, Any] = {
+                    "folder_id": target_folder_id,
+                    "workspace_id": target_workspace_id,
+                }
+                if source_folder.workspace_id != target_workspace_id:
+                    move_media_values["batch_id"] = None
                 await self.db.execute(
                     update(MediaItem)
                     .where(MediaItem.folder_id == source_folder_id)
-                    .values(
-                        folder_id=target_folder_id,
-                        workspace_id=target_workspace_id,
-                    )
+                    .values(**move_media_values)
                 )
                 media_count += len(source_media_items)
 
@@ -1496,7 +1504,10 @@ class FolderRepository(BaseRepository[Folder, FolderModel]):
                         await self.db.execute(
                             update(MediaItem)
                             .where(MediaItem.folder_id.in_(child_descendants))
-                            .values(workspace_id=target_workspace_id)
+                            .values(
+                                workspace_id=target_workspace_id,
+                                batch_id=None,
+                            )
                         )
                         await self.db.execute(
                             update(SourceAsset)

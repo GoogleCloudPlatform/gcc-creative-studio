@@ -264,6 +264,22 @@ class MediaItem(Base):
         nullable=True,
     )
 
+    # Nano Banana 3 metadata persistence
+    batch_id: Mapped[str | None] = mapped_column(
+        String,
+        index=True,
+        nullable=True,
+    )
+    background_mode: Mapped[str | None] = mapped_column(String, nullable=True)
+    output_format: Mapped[str | None] = mapped_column(String, nullable=True)
+    thinking_level: Mapped[str | None] = mapped_column(String, nullable=True)
+    ultra_high_reference_detail: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True
+    )
+    image_search: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    url_context: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    has_alpha: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True),
         insert_default=func.now(),
@@ -409,6 +425,14 @@ class MediaItemModel(BaseDocument):
     revision_number: int = 1
     promoted_from_media_item_id: int | None = None
     promoted_from_root_id: int | None = None
+    batch_id: str | None = None
+    background_mode: str | None = None
+    output_format: str | None = None
+    thinking_level: str | None = None
+    ultra_high_reference_detail: bool | None = None
+    image_search: bool | None = None
+    url_context: bool | None = None
+    has_alpha: bool | None = None
     deleted_at: datetime.datetime | None = None
     deleted_by: int | None = None
 

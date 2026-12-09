@@ -67,6 +67,8 @@ class ConfigService(BaseSettings):
     GEMINI_MODEL_ID: str = "gemini-4-argon"
     GEMINI_AUDIO_ANALYSIS_MODEL_ID: str = "gemini-4-argon"
     GEMINI_AUDIO_REWRITER_MODEL_ID: str = "gemini-3.1-pro-preview"
+    NANO_BANANA_3_MODEL_ID: str = "gemini-nano-banana-3"
+    NANO_BANANA_3_LOCATION: str = "global"
 
     # --- Database Configuration ---
     INSTANCE_CONNECTION_NAME: str = ""
@@ -190,7 +192,7 @@ class ConfigService(BaseSettings):
     @property
     def ALLOWED_ORGS(self) -> set[str]:
         return set(
-            org.strip()
+            org.strip().lower()
             for org in self.ALLOWED_ORGS_STR.split(",")
             if org.strip()
         )
@@ -199,7 +201,7 @@ class ConfigService(BaseSettings):
     @property
     def ALLOWED_EMAILS(self) -> set[str]:
         return set(
-            email.strip()
+            email.strip().lower()
             for email in self.ALLOWED_EMAILS_STR.split(",")
             if email.strip()
         )

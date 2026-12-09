@@ -25,7 +25,7 @@
     stepForm.get('status')?.value === StepStatusEnum.RUNNING
   "
 >
-  <div class="step-header">
+  <div class="step-header" [class.step-header-draggable]="!readonly">
     <div class="step-title">
       <mat-icon>{{ localConfig.icon }}</mat-icon>
       <span>{{ localConfig.title }}</span>
@@ -38,7 +38,7 @@
       <span class="step-id-subtle">#{{ stepIndex + 1 }}</span>
       <!-- Status Chip -->
       <mat-chip
-        *ngIf="stepForm.get('status')?.value !== StepStatusEnum.IDLE"
+        *ngIf="readonly && stepForm.get('status')?.value !== StepStatusEnum.IDLE"
         [ngClass]="stepForm.get('status')?.value | workflowStatus: 'class'"
         class="ml-2"
       >
@@ -50,7 +50,7 @@
     </div>
     <div class="step-actions">
       <button
-        *ngIf="mode !== EditorMode.Run"
+        *ngIf="!readonly"
         mat-icon-button
         color="primary"
         (click)="$event.stopPropagation(); clone.emit()"
@@ -59,7 +59,7 @@
         <mat-icon>content_copy</mat-icon>
       </button>
       <button
-        *ngIf="mode !== EditorMode.Run"
+        *ngIf="!readonly"
         mat-icon-button
         color="warn"
         (click)="$event.stopPropagation(); delete.emit()"
@@ -151,6 +151,7 @@
             [control]="$any(stepForm.get('inputs')?.get(input.name))"
             [config]="input"
             [mode]="inputModes[input.name]"
+            [readonly]="readonly"
             [compatibleOutputs]="compatibleOutputs[input.name]"
             [showValidationErrors]="showValidationErrors"
             [maxMediaItems]="getMaxMediaItems(input)"
@@ -184,7 +185,7 @@
             </div>
             <div
               class="add-variable-form flex items-center gap-2 w-full"
-              *ngIf="mode !== EditorMode.Run"
+              *ngIf="!readonly"
             >
               <mat-form-field
                 appearance="outline"
@@ -265,6 +266,7 @@
                       "
                       [config]="variable"
                       [mode]="inputModes[variable.name]"
+                      [readonly]="readonly"
                       [compatibleOutputs]="compatibleOutputs[variable.name]"
                       [showValidationErrors]="showValidationErrors"
                       [disabledMessage]="getInputDisabledMessage(variable.name)"
@@ -275,6 +277,7 @@
                       <div
                         warning
                         *ngIf="
+                          !readonly &&
                           inputModes['prompt'] === 'fixed' &&
                           !isVariableUsedInPrompt(variable.name)
                         "
@@ -325,6 +328,19 @@
 
     <div class="section settings" formGroupName="settings">
       <h3>Settings</h3>
+      <div
+        *ngIf="isLegacyUpscaleStep"
+        class="mb-2 rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 flex items-start gap-2"
+        data-testid="legacy-upscale-migration-badge"
+      >
+        <mat-icon class="!text-base !w-4 !h-4 text-amber-300 shrink-0 mt-0.5">upgrade</mat-icon>
+        <span>
+          Legacy relative upscale ({{
+            stepForm.get('settings.upscale_factor')?.value
+          }}) — runs relative to input size until upgraded to native 2K / 4K /
+          8K and re-saved.
+        </span>
+      </div>
       <div class="settings-grid">
         <ng-container *ngFor="let setting of localConfig.settings">
           <ng-container *ngIf="!setting.hidden && setting.name !== 'mode'">
@@ -397,19 +413,13 @@
           </div>
           <div
             class="port output-port"
+            [class.port-disabled]="readonly"
             [style.background-color]="getTypeColor(output.type)"
             [style.border-color]="getTypeColor(output.type)"
             [attr.data-node-id]="stepForm.value.stepId"
             [attr.data-port-name]="output.name"
             [attr.data-port-type]="'output'"
-            (mousedown)="
-              $event.stopPropagation();
-              portDragStart.emit({
-                stepId: stepForm.value.stepId,
-                outputName: output.name,
-                mouseEvent: $event,
-              })
-            "
+            (mousedown)="onOutputPortMouseDown($event, output.name)"
           ></div>
           <span
             class="port-type-chip output-chip"
@@ -423,6 +433,11 @@
     <!-- Execution Results embedded inside the Node -->
     <div class="section execution-results" *ngIf="showExecutionResults()">
       <h3>Results</h3>
+      <div
+        #resultsClip
+        class="results-clip"
+        [class.expanded]="resultsExpanded()"
+      >
       <app-step-execution-details
         [stepId]="stepForm.value.stepId"
         [stepType]="stepForm.value.type"
@@ -438,6 +453,20 @@
         "
       >
       </app-step-execution-details>
+      </div>
+      @if (resultsOverflowing() || resultsExpanded()) {
+        <button
+          type="button"
+          class="results-toggle"
+          [id]="'step-results-toggle-' + stepForm.value.stepId"
+          [attr.aria-expanded]="resultsExpanded()"
+          (click)="toggleResults($event)"
+          (mousedown)="$event.stopPropagation()"
+          (pointerdown)="$event.stopPropagation()"
+        >
+          {{ resultsToggleLabel() }}
+        </button>
+      }
     </div>
   </div>
 

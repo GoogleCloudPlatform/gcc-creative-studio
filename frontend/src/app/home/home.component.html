@@ -127,248 +127,360 @@
       </ng-template>
     </ng-template>
 
-    <!-- Control Options -->
+    <!-- Control Options (single clean row: icon pickers left, slide toggles right) -->
     <div
-      class="control-options inline-flex justify-center items-start grid grid-cols-2 md:grid-cols-3 lg:flex gap-4 mt-8 place-items-center"
+      data-testid="home-control-options"
+      class="control-options grid grid-cols-2 md:grid-cols-3 lg:flex lg:flex-nowrap justify-center items-start gap-4 lg:gap-3 xl:gap-4 mt-8 place-items-center"
     >
-
-
+      <!-- Nano Banana 3 grouped Grounding menu -->
       <div
-        matTooltip="Select Style"
-        class="cursor-pointer w-32 inline-flex flex-col justify-start items-center"
+        *ngIf="isNanoBanana3Selected && hasAnyGroundingCapability"
+        [matTooltip]="groundingTooltip"
+        data-testid="nb3-grounding-control"
+        class="cursor-pointer min-w-28 xl:min-w-32 inline-flex flex-col justify-start items-center"
       >
         <button
           mat-fab
-          [matMenuTriggerFor]="imageStylingMenu"
+          type="button"
+          [matMenuTriggerFor]="groundingMenu"
+          [attr.aria-label]="
+            activeGroundingCount > 0
+              ? 'Configure Grounding (' + activeGroundingCount + ' active)'
+              : 'Configure Grounding'
+          "
           class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300"
+          [ngClass]="{
+            'ring-2 ring-blue-400': activeGroundingCount > 0,
+          }"
         >
-          <mat-icon>style</mat-icon>
-        </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
-          {{ searchRequest.style ? searchRequest.style : 'Style' }}
-        </div>
-        <mat-menu #imageStylingMenu="matMenu">
-          <button
-            *ngFor="let style of imageStyles"
-            mat-menu-item
-            [ngClass]="{'menu-item-selected': searchRequest.style === style}"
-            (click)="selectImageStyle(style)"
+          <mat-icon [class.!text-blue-300]="activeGroundingCount > 0"
+            >travel_explore</mat-icon
           >
-            <span>{{ style }}</span>
-          </button>
-        </mat-menu>
-      </div>
-
-      <div
-        matTooltip="Select Color & Tone"
-        class="cursor-pointer w-32 inline-flex flex-col justify-start items-center"
-      >
-        <button
-          mat-fab
-          [matMenuTriggerFor]="colorMenu"
-          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300"
-        >
-          <mat-icon>palette</mat-icon>
         </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
+        <div
+          data-testid="control-option-label"
+          class="text-center justify-center text-neutral-200 text-sm xl:text-base mt-2 whitespace-nowrap"
+        >
           {{
-            searchRequest.colorAndTone
-              ? searchRequest.colorAndTone
-              : 'Color & Tone'
+            activeGroundingCount > 0
+              ? 'Grounding (' + activeGroundingCount + ')'
+              : 'Grounding'
           }}
         </div>
-        <mat-menu #colorMenu="matMenu">
-          <button
-            *ngFor="let color of colorsAndTones"
-            mat-menu-item
-            [ngClass]="{
-              'menu-item-selected': searchRequest.colorAndTone === color,
-            }"
-            (click)="selectColor(color)"
-          >
-            <span>{{ color }}</span>
-          </button>
-        </mat-menu>
-      </div>
-
-      <div
-        matTooltip="Select Lighting"
-        class="cursor-pointer w-32 inline-flex flex-col justify-start items-center"
-      >
-        <button
-          mat-fab
-          [matMenuTriggerFor]="lightingMenu"
-          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300"
+        <mat-menu
+          #groundingMenu="matMenu"
+          class="grounding-menu home-toolbar-menu"
         >
-          <mat-icon svgIcon="lighting-icon"></mat-icon>
-        </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
-          {{ searchRequest.lighting ? searchRequest.lighting : 'Lighting' }}
-        </div>
-        <mat-menu #lightingMenu="matMenu">
-          <button
-            *ngFor="let light of lightings"
-            mat-menu-item
-            [ngClass]="{'menu-item-selected': searchRequest.lighting === light}"
-            (click)="selectLighting(light)"
-          >
-            <span>{{ light }}</span>
-          </button>
-        </mat-menu>
-      </div>
-
-
-      <div
-        matTooltip="Select Composition"
-        class="cursor-pointer w-32 rounded-lg inline-flex flex-col justify-start items-center"
-      >
-        <button
-          mat-fab
-          [matMenuTriggerFor]="compositionMenu"
-          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300"
-        >
-          <mat-icon>movie_edit</mat-icon>
-        </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
-          {{
-            searchRequest.composition
-              ? searchRequest.composition
-              : 'Composition'
-          }}
-        </div>
-        <mat-menu #compositionMenu="matMenu">
-          <button
-            *ngFor="let comp of compositions"
-            mat-menu-item
-            [ngClass]="{
-              'menu-item-selected': searchRequest.composition === comp,
-            }"
-            (click)="selectComposition(comp)"
-          >
-            <span>{{ comp }}</span>
-          </button>
-        </mat-menu>
-      </div>
-
-      <div
-        matTooltip="Select Negative Phrases"
-        class="cursor-pointer w-32 inline-flex flex-col justify-start items-center"
-      >
-        <button
-          mat-fab
-          [matMenuTriggerFor]="negativePhrasesMenu"
-          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300"
-        >
-          <mat-icon>block</mat-icon>
-        </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
-          Negative Phrases ({{ negativePhrases.length }})
-        </div>
-        <mat-menu #negativePhrasesMenu="matMenu" class="negative-phrases-menu">
-          <div class="p-2" (click)="$event.stopPropagation()">
-            <mat-form-field class="w-full">
-              <mat-label>Things to avoid...</mat-label>
-              <mat-chip-grid #chipGrid aria-label="Enter negative phrases">
-                <mat-chip-row
-                  *ngFor="let phrase of negativePhrases"
-                  (removed)="removeNegativePhrase(phrase)"
-                  matTooltipPosition="below"
-                  class="negative-prompt-chips"
+          <div class="py-1 min-w-[230px]" (click)="$event.stopPropagation()">
+            <button
+              *ngIf="
+                selectedGenerationModelObject?.capabilities
+                  ?.supportsGoogleSearch
+              "
+              mat-menu-item
+              type="button"
+              role="menuitemcheckbox"
+              [attr.aria-checked]="!!searchRequest.googleSearch"
+              data-testid="nb3-grounding-google-search"
+              (click)="toggleGroundingOption('googleSearch', $event)"
+            >
+              <span class="flex w-full items-center justify-between gap-3">
+                <span class="flex items-center gap-2">
+                  <mat-icon class="!mr-0">search</mat-icon>
+                  <span>Google Search</span>
+                </span>
+                <mat-icon
+                  class="!mr-0"
+                  [ngClass]="
+                    searchRequest.googleSearch
+                      ? '!text-blue-400'
+                      : '!text-neutral-500'
+                  "
                 >
-                  {{ phrase }}
-                  <button matChipRemove [matTooltip]="'Remove ' + phrase">
-                    <mat-icon>cancel</mat-icon>
-                  </button>
-                </mat-chip-row>
-              </mat-chip-grid>
-              <input
-                placeholder="New phrase..."
-                [matChipInputFor]="chipGrid"
-                (matChipInputTokenEnd)="addNegativePhrase($event)"
-              />
-            </mat-form-field>
+                  {{
+                    searchRequest.googleSearch
+                      ? 'check_box'
+                      : 'check_box_outline_blank'
+                  }}
+                </mat-icon>
+              </span>
+            </button>
+            <button
+              *ngIf="
+                selectedGenerationModelObject?.capabilities?.supportsImageSearch
+              "
+              mat-menu-item
+              type="button"
+              role="menuitemcheckbox"
+              [attr.aria-checked]="!!searchRequest.imageSearch"
+              data-testid="nb3-grounding-image-search"
+              (click)="toggleGroundingOption('imageSearch', $event)"
+            >
+              <span class="flex w-full items-center justify-between gap-3">
+                <span class="flex items-center gap-2">
+                  <mat-icon class="!mr-0">image_search</mat-icon>
+                  <span>Image Search</span>
+                </span>
+                <mat-icon
+                  class="!mr-0"
+                  [ngClass]="
+                    searchRequest.imageSearch
+                      ? '!text-blue-400'
+                      : '!text-neutral-500'
+                  "
+                >
+                  {{
+                    searchRequest.imageSearch
+                      ? 'check_box'
+                      : 'check_box_outline_blank'
+                  }}
+                </mat-icon>
+              </span>
+            </button>
+            <button
+              *ngIf="
+                selectedGenerationModelObject?.capabilities?.supportsUrlContext
+              "
+              mat-menu-item
+              type="button"
+              role="menuitemcheckbox"
+              [attr.aria-checked]="!!searchRequest.urlContext"
+              data-testid="nb3-grounding-url-context"
+              (click)="toggleGroundingOption('urlContext', $event)"
+            >
+              <span class="flex w-full items-center justify-between gap-3">
+                <span class="flex items-center gap-2">
+                  <mat-icon class="!mr-0">link</mat-icon>
+                  <span>URL Context</span>
+                </span>
+                <mat-icon
+                  class="!mr-0"
+                  [ngClass]="
+                    searchRequest.urlContext
+                      ? '!text-blue-400'
+                      : '!text-neutral-500'
+                  "
+                >
+                  {{
+                    searchRequest.urlContext
+                      ? 'check_box'
+                      : 'check_box_outline_blank'
+                  }}
+                </mat-icon>
+              </span>
+            </button>
           </div>
         </mat-menu>
       </div>
 
       <div
-        matTooltip="Select Watermark"
-        class="cursor-pointer w-32 inline-flex flex-col justify-start items-center"
+        *ngIf="
+          isNanoBanana3Selected &&
+          selectedGenerationModelObject?.capabilities?.supportsThinkingLevel
+        "
+        matTooltip="Select Thinking Level"
+        data-testid="nb3-thinking-level-control"
+        class="cursor-pointer min-w-28 xl:min-w-32 inline-flex flex-col justify-start items-center"
       >
         <button
           mat-fab
-          [matMenuTriggerFor]="watermarkMenu"
+          type="button"
+          [matMenuTriggerFor]="thinkingLevelMenu"
+          aria-label="Select Thinking Level"
           class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300"
         >
-          <mat-icon>branding_watermark</mat-icon>
+          <mat-icon>psychology</mat-icon>
         </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
-          {{ selectedWatermark }}
+        <div
+          data-testid="control-option-label"
+          class="text-center justify-center text-neutral-200 text-sm xl:text-base mt-2 whitespace-nowrap"
+        >
+          {{
+            searchRequest.thinkingLevel
+              ? 'Thinking: ' + selectedThinkingLevelLabel
+              : 'Thinking'
+          }}
         </div>
-        <mat-menu #watermarkMenu="matMenu">
+        <mat-menu #thinkingLevelMenu="matMenu" class="home-toolbar-menu">
           <button
-            *ngFor="let option of watermarkOptions"
+            *ngFor="let option of thinkingLevelOptions"
             mat-menu-item
             [ngClass]="{
-              'menu-item-selected': searchRequest.addWatermark === option.value,
+              'menu-item-selected':
+                (searchRequest.thinkingLevel ?? null) === option.value,
             }"
-            (click)="selectWatermark(option)"
+            (click)="selectThinkingLevel(option.value)"
           >
             <span>{{ option.viewValue }}</span>
           </button>
         </mat-menu>
       </div>
 
-      <div *ngIf="searchRequest.generationModel === 'gemini-3-pro-image' || searchRequest.generationModel === 'gemini-3.1-flash-image' || searchRequest.generationModel === 'gemini-3.1-flash-lite-image'" matTooltip="Enable Google Search"
-        class="cursor-pointer w-32 inline-flex flex-col justify-start items-center">
-        <mat-slide-toggle [(ngModel)]="searchRequest.googleSearch" (ngModelChange)="saveState()"
-          class="!w-16 !h-16 !shadow-none text-center !flex justify-center items-center text-stone-300">
+      <div
+        *ngIf="
+          isNanoBanana3Selected &&
+          selectedGenerationModelObject?.capabilities?.supportsTransparency
+        "
+        [matTooltip]="
+          isTransparentBackground
+            ? 'PNG is required while Transparent Background is enabled'
+            : 'Select Output Format'
+        "
+        data-testid="nb3-output-format-control"
+        class="min-w-28 xl:min-w-32 inline-flex flex-col justify-start items-center"
+        [class.cursor-pointer]="!isTransparentBackground"
+        [class.cursor-not-allowed]="isTransparentBackground"
+      >
+        <button
+          mat-fab
+          type="button"
+          [matMenuTriggerFor]="outputFormatMenu"
+          [disabled]="isTransparentBackground"
+          aria-label="Select Output Format"
+          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300 disabled:opacity-50"
+        >
+          <mat-icon>image</mat-icon>
+        </button>
+        <div
+          data-testid="control-option-label"
+          class="text-center justify-center text-neutral-200 text-sm xl:text-base mt-2 whitespace-nowrap"
+        >
+          Format: {{ selectedOutputFormatLabel }}
+        </div>
+        <div
+          *ngIf="isTransparentBackground"
+          data-testid="output-format-forced-hint"
+          class="text-center text-xs text-amber-300 mt-0.5 whitespace-nowrap"
+        >
+          Forced PNG (alpha)
+        </div>
+        <mat-menu #outputFormatMenu="matMenu" class="home-toolbar-menu">
+          <button
+            *ngFor="let option of outputFormatOptions"
+            mat-menu-item
+            [disabled]="isTransparentBackground && option.value !== 'PNG'"
+            [ngClass]="{
+              'menu-item-selected':
+                (isTransparentBackground
+                  ? 'PNG'
+                  : searchRequest.outputFormat || 'AUTO') === option.value,
+            }"
+            (click)="selectOutputFormat(option.value)"
+          >
+            <span>{{ option.viewValue }}</span>
+          </button>
+        </mat-menu>
+      </div>
+
+      <div
+        *ngIf="
+          isNanoBanana3Selected &&
+          selectedGenerationModelObject?.capabilities?.supportsTransparency
+        "
+        matTooltip="Generate with transparent background (forces PNG output)"
+        data-testid="nb3-transparent-bg-control"
+        class="cursor-pointer min-w-28 xl:min-w-32 inline-flex flex-col justify-start items-center"
+      >
+        <mat-slide-toggle
+          [checked]="isTransparentBackground"
+          (change)="onTransparentBackgroundChange($event.checked)"
+          aria-label="Transparent Background"
+          class="!w-16 !h-16 !shadow-none text-center !flex justify-center items-center text-stone-300"
+        >
         </mat-slide-toggle>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
+        <div
+          data-testid="control-option-label"
+          class="text-center justify-center text-neutral-200 text-sm xl:text-base mt-2 whitespace-nowrap"
+        >
+          Transparent BG
+        </div>
+      </div>
+
+      <!-- Standalone Google Search toggle for non-NB3 models -->
+      <div
+        *ngIf="
+          !isNanoBanana3Selected &&
+          selectedGenerationModelObject?.capabilities?.supportsGoogleSearch
+        "
+        matTooltip="Enable Google Search"
+        data-testid="google-search-control"
+        class="cursor-pointer min-w-28 xl:min-w-32 inline-flex flex-col justify-start items-center"
+      >
+        <mat-slide-toggle
+          [(ngModel)]="searchRequest.googleSearch"
+          (ngModelChange)="saveState()"
+          aria-label="Google Search"
+          class="!w-16 !h-16 !shadow-none text-center !flex justify-center items-center text-stone-300"
+        >
+        </mat-slide-toggle>
+        <div
+          data-testid="control-option-label"
+          class="text-center justify-center text-neutral-200 text-sm xl:text-base mt-2 whitespace-nowrap"
+        >
           Google Search
         </div>
       </div>
 
       <div
         matTooltip="Enable Brand Guidelines"
-        class="cursor-pointer w-32 inline-flex flex-col justify-start items-center"
+        data-testid="brand-guidelines-control"
+        class="cursor-pointer min-w-28 xl:min-w-32 inline-flex flex-col justify-start items-center"
       >
         <mat-slide-toggle
           [(ngModel)]="searchRequest.useBrandGuidelines"
           (ngModelChange)="saveState()"
+          aria-label="Brand Guidelines"
           class="!w-16 !h-16 !shadow-none text-center !flex justify-center items-center text-stone-300"
         >
         </mat-slide-toggle>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
+        <div
+          data-testid="control-option-label"
+          class="text-center justify-center text-neutral-200 text-sm xl:text-base mt-2 whitespace-nowrap"
+        >
           Brand Guidelines
         </div>
       </div>
 
       <div
         matTooltip="Enhance Prompt with AI"
-        class="cursor-pointer w-32 inline-flex flex-col justify-start items-center"
+        data-testid="enhance-prompt-control"
+        class="cursor-pointer min-w-28 xl:min-w-32 inline-flex flex-col justify-start items-center"
       >
         <mat-slide-toggle
           [(ngModel)]="searchRequest.enhancePrompt"
           (ngModelChange)="saveState()"
+          aria-label="Enhance Prompt"
           class="!w-16 !h-16 !shadow-none text-center !flex justify-center items-center text-stone-300"
         >
         </mat-slide-toggle>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
+        <div
+          data-testid="control-option-label"
+          class="text-center justify-center text-neutral-200 text-sm xl:text-base mt-2 whitespace-nowrap"
+        >
           Enhance Prompt
         </div>
       </div>
-      <!-- <div
-        matTooltip="Replay Last Execution"
-        class="cursor-pointer w-12 h-12 bg-black rounded-3xl flex justify-center items-center gap-2.5 overflow-hidden mt-4"
+
+      <div
+        *ngIf="showUltraHighRefControl"
+        matTooltip="Preserve fine details from reference images"
+        data-testid="nb3-ultra-high-ref-control"
+        class="cursor-pointer min-w-28 xl:min-w-32 inline-flex flex-col justify-start items-center"
       >
-        <button
-          mat-fab
-          class="w-6 h-6 text-center justify-center text-white text-xl"
+        <mat-slide-toggle
+          [(ngModel)]="searchRequest.ultraHighReferenceDetail"
+          (ngModelChange)="saveState()"
+          aria-label="Ultra-High Reference Detail"
+          class="!w-16 !h-16 !shadow-none text-center !flex justify-center items-center text-stone-300"
         >
-          <mat-icon>replay</mat-icon>
-        </button>
-      </div> -->
+        </mat-slide-toggle>
+        <div
+          data-testid="control-option-label"
+          class="text-center justify-center text-neutral-200 text-sm xl:text-base mt-2 whitespace-nowrap"
+        >
+          Ultra-High Ref
+        </div>
+      </div>
     </div>
 
     <!-- Prompt Generator -->
@@ -377,18 +489,22 @@
       <div class="lg:col-span-4 flex flex-col justify-start items-center gap-4 w-full">
         <app-flow-prompt-box class="w-full max-w-2xl block" [prompt]="searchRequest.prompt"
           [aspectRatio]="selectedAspectRatio" [outputs]="searchRequest.numberOfMedia || 1" [mode]="currentMode"
-          [modes]="modes" [aspectRatioOptions]="aspectRatioOptions" [generationModels]="generationModels"
+          [modes]="modes" [aspectRatioOptions]="visibleAspectRatioOptions" [generationModels]="generationModels"
           [isLoading]="isImageGenerating" [selectedGenerationModel]="selectedGenerationModel"
           [referenceImages]="referenceImages" [resolution]="searchRequest.resolution"
           [referenceVideo]="referenceVideo"
-          [externalUrl]="externalUrl"
+          [externalUrl]="isNanoBanana3Selected ? null : externalUrl"
+          [showColorPicker]="true"
+          [brandColors]="brandColors"
+          [isLoadingBrandColors]="isLoadingBrandColors"
+          (colorPickerOpened)="onColorPickerOpened()"
           (clearReferenceVideo)="clearReferenceVideo($event)"
           (openVideoSelectorForReference)="openVideoSelectorForReference()"
           (openVideoUrlInputForReference)="openVideoUrlInputForReference()"
           (clearExternalUrl)="clearExternalUrl()"
           (promptChanged)="onPromptChanged($event)" (aspectRatioChanged)="onAspectRatioChanged($event)"
           (resolutionChanged)="onResolutionChanged($event)" (outputsChanged)="onOutputsChanged($event)"
-          (generateClicked)="onGenerateClicked()" (rewriteClicked)="onRewriteClicked()"
+          (generateClicked)="onGenerateClicked()"
           (modelSelected)="onModelSelected($event)" (openImageSelectorForReference)="onOpenImageSelectorForReference()"
           (onReferenceImageDrop)="onReferenceImageDrop($event)" (clearReferenceImage)="onClearReferenceImage($event)"
           (editReferenceImage)="onEditPromptReferenceImage($event)"

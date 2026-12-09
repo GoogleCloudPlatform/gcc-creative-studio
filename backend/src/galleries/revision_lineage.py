@@ -48,6 +48,7 @@ COPIED_MEDIA_EXCLUDE_FIELDS: frozenset[str] = frozenset(
         "revision_number",
         "promoted_from_media_item_id",
         "promoted_from_root_id",
+        "batch_id",
     }
 )
 
@@ -194,11 +195,11 @@ async def resolve_revision_lineage(
 ) -> RevisionLineage:
     """Computes revision stack lineage and inherited folder for an iteration.
 
-    Iterations referencing an item outside ``output_workspace_id`` start a fresh
-    stack (``revision_number=1``) unless iterating on the caller's own promoted
-    copy, which folds back into its personal stack under a ``FOR UPDATE`` lock.
+    Iterations referencing another user's item or an item outside
+    ``output_workspace_id`` start a fresh stack (``revision_number=1``) unless
+    iterating on the caller's own promoted copy, which folds back into its
+    personal stack under a ``FOR UPDATE`` lock.
     """
-    del user
     candidate_id = _extract_primary_media_id(
         explicit_parent_id, source_media_items
     )
@@ -215,6 +216,8 @@ async def resolve_revision_lineage(
         return RevisionLineage(None, None, 1, None)
 
     if parent.workspace_id == output_workspace_id:
+        if parent.user_id is None or parent.user_id != user.id:
+            return RevisionLineage(None, None, 1, None)
         root_id = parent.revision_root_id or parent.id
         parent_id: int | None = parent.id
     else:

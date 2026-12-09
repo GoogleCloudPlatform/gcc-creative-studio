@@ -81,6 +81,36 @@ from src.workspaces.generation_workspace import ensure_can_reference_inputs
 
 logger = logging.getLogger(__name__)
 
+GEMINI_I2I_TEXT_PRESERVATION_HEADER = "**Text & Label Fidelity:**"
+GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE = (
+    f"{GEMINI_I2I_TEXT_PRESERVATION_HEADER} Reproduce every visible word, "
+    "brand name, logo, number, and packaging label from the reference "
+    "image(s) verbatim, matching exact spelling, casing, punctuation, font "
+    "style, and placement. Do not invent, paraphrase, substitute, distort, "
+    "or misspell characters, and do not add extra text unless the user "
+    "explicitly asks to edit, replace, or add specific text."
+)
+
+
+def build_gemini_image_prompt(
+    prompt: str,
+    *,
+    has_reference_images: bool,
+    preserve_reference_text: bool = True,
+) -> str:
+    """Appends verbatim label/typography fidelity guidance for Gemini i2i.
+
+    Leaves text-to-image prompts, opted-out callers (e.g. upscaling), and
+    prompts that already contain the fidelity directive untouched.
+    """
+    if not has_reference_images or not preserve_reference_text:
+        return prompt
+    if GEMINI_I2I_TEXT_PRESERVATION_HEADER in prompt:
+        return prompt
+    if not prompt.strip():
+        return GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE
+    return f"{prompt}\n\n{GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE}"
+
 
 class ResponseMimeTypeEnum(str, Enum):
     JSON = "application/json"
@@ -416,9 +446,10 @@ class GeminiService:
                 "based on the user's request.\n"
                 "**Guiding Principle:** Your primary goal is to follow the "
                 "user's instructions precisely. Preserve all aspects of the "
-                "original image (subject identity, background, lighting, "
-                "composition) unless the user's request explicitly requires "
-                "a change.\n\n"
+                "original image (subject identity, embedded text, product "
+                "labels, logos, background, lighting, composition) unless the "
+                "user's request explicitly requires a change.\n"
+                f"{GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE}\n\n"
                 "**Execution Flow:** Analyze the user's request and match it "
                 "to one of the following scenarios. If no scenario fits "
                 "perfectly, use the 'General Instruction' as a fallback.\n\n"
@@ -434,7 +465,8 @@ class GeminiService:
                 "   - **Action:** Replace the entire background with the new "
                 "scene described.\n"
                 "   - **Constraint:** You **MUST** preserve the foreground "
-                "subject's identity, pose, and clothing. Adjust lighting on "
+                "subject's identity, pose, clothing, and any product "
+                "packaging, logos, and label text verbatim. Adjust lighting on "
                 "the subject only as needed to blend them realistically into "
                 "the new background.\n\n"
                 "**3. Pose Adjustment** (e.g., 'make them wave', 'change "

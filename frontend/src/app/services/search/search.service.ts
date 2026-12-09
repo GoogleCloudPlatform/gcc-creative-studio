@@ -15,31 +15,40 @@
  */
 
 import {HttpClient} from '@angular/common/http';
-import {Injectable} from '@angular/core';
+import {Injectable, OnDestroy} from '@angular/core';
 import {MatSnackBar} from '@angular/material/snack-bar';
 import {
   BehaviorSubject,
   catchError,
   EMPTY,
+  forkJoin,
   map,
   Observable,
+  of,
   Subscription,
   switchMap,
   tap,
   timer,
 } from 'rxjs';
 import {environment} from '../../../environments/environment';
+import {
+  isNanoBanana3Model,
+  MODEL_CONFIGS,
+  NANO_BANANA_3_MODEL_ID,
+} from '../../common/config/model-config';
 import {JobStatus, MediaItem} from '../../common/models/media-item.model';
-import {ImagenRequest, VeoRequest} from '../../common/models/search.model';
+import {
+  CleanUpscaleRequest,
+  CleanUpscaleResponse,
+  ImagenRequest,
+  VeoRequest,
+} from '../../common/models/search.model';
+import {clampResolutionForModel} from '../image-state.service';
 import {
   handleErrorSnackbar,
   handleSuccessSnackbar,
 } from '../../utils/handleMessageSnackbar';
 
-export interface RewritePromptRequest {
-  targetType: 'image' | 'video';
-  userPrompt: string;
-}
 export interface ConcatenationInput {
   id: number;
   type: 'media_item' | 'source_asset';
@@ -52,10 +61,19 @@ export interface ConcatenateVideosDto {
   aspectRatio: string;
 }
 
+const NB3_ONLY_IMAGEN_FIELDS: ReadonlyArray<keyof ImagenRequest> = [
+  'background',
+  'outputFormat',
+  'thinkingLevel',
+  'imageSearch',
+  'urlContext',
+  'ultraHighReferenceDetail',
+];
+
 @Injectable({
   providedIn: 'root',
 })
-export class SearchService {
+export class SearchService implements OnDestroy {
   private activeVideoJob = new BehaviorSubject<MediaItem | null>(null);
   public activeVideoJob$ = this.activeVideoJob.asObservable();
   private videoPollingSubscription: Subscription | null = null;
@@ -81,11 +99,145 @@ export class SearchService {
     private _snackBar: MatSnackBar,
   ) {}
 
+  ngOnDestroy(): void {
+    this.stopImagenPolling();
+    this.stopVeoPolling();
+    this.stopVtoPolling();
+    this.stopAudioPolling();
+  }
+
+  sanitizeImagenRequest(searchRequest: ImagenRequest): ImagenRequest {
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(searchRequest)) {
+      if (value !== undefined) {
+        cleaned[key] = value;
+      }
+    }
+    const payload = cleaned as ImagenRequest;
+    if (payload.negativePrompt === null) {
+      payload.negativePrompt = '';
+    }
+    if (!payload.sourceAssetIds?.length) {
+      delete payload.sourceAssetIds;
+    }
+    if (!payload.sourceMediaItems?.length) {
+      delete payload.sourceMediaItems;
+    }
+    if (payload.folderId === null) {
+      delete payload.folderId;
+    }
+    if (payload.parentMediaItemId === null) {
+      delete payload.parentMediaItemId;
+    }
+
+    const isNb3 = isNanoBanana3Model(payload.generationModel);
+    if (!isNb3) {
+      for (const field of NB3_ONLY_IMAGEN_FIELDS) {
+        delete payload[field];
+      }
+      const cfg = MODEL_CONFIGS.find(
+        m => m.type === 'IMAGE' && m.value === payload.generationModel,
+      );
+      if (cfg && !cfg.capabilities.supportsGoogleSearch) {
+        delete payload.googleSearch;
+      }
+      if (payload.resolution !== undefined) {
+        payload.resolution = clampResolutionForModel(
+          payload.generationModel,
+          payload.resolution,
+        );
+      }
+      return payload;
+    }
+
+    payload.generationModel = NANO_BANANA_3_MODEL_ID;
+    delete payload.externalUrl;
+
+    if (typeof payload.background === 'string') {
+      const bg = payload.background.trim().toUpperCase();
+      if (bg === 'AUTO' || bg === 'OPAQUE' || bg === 'TRANSPARENT') {
+        payload.background = bg;
+      } else if (!bg) {
+        delete payload.background;
+      }
+    } else if (payload.background === null) {
+      delete payload.background;
+    }
+
+    const rawFormat =
+      typeof payload.outputFormat === 'string'
+        ? payload.outputFormat.trim().toUpperCase()
+        : '';
+    if (rawFormat === 'PNG' || rawFormat === 'IMAGE/PNG') {
+      payload.outputFormat = 'PNG';
+    } else if (
+      rawFormat === 'JPEG' ||
+      rawFormat === 'JPG' ||
+      rawFormat === 'IMAGE/JPEG'
+    ) {
+      payload.outputFormat = 'JPEG';
+    } else if (!rawFormat || rawFormat === 'AUTO') {
+      delete payload.outputFormat;
+    }
+
+    if (payload.background === 'TRANSPARENT') {
+      payload.outputFormat = 'PNG';
+    }
+
+    if (typeof payload.thinkingLevel === 'string') {
+      const tl = payload.thinkingLevel.trim().toUpperCase();
+      if (
+        tl === 'MINIMAL' ||
+        tl === 'LOW' ||
+        tl === 'MEDIUM' ||
+        tl === 'HIGH'
+      ) {
+        payload.thinkingLevel = tl;
+      } else {
+        delete payload.thinkingLevel;
+      }
+    } else if (payload.thinkingLevel === null) {
+      delete payload.thinkingLevel;
+    }
+
+    if (payload.resolution === '8K' && (payload.numberOfMedia ?? 1) > 1) {
+      payload.numberOfMedia = 1;
+    }
+
+    return payload;
+  }
+
   searchImagen(searchRequest: ImagenRequest) {
     const searchURL = `${environment.backendURL}/images/generate-images`;
     return this.http
-      .post(searchURL, searchRequest)
+      .post(searchURL, this.sanitizeImagenRequest(searchRequest))
       .pipe(map(response => response as MediaItem));
+  }
+
+  startCleanUpscale(
+    req: CleanUpscaleRequest,
+  ): Observable<CleanUpscaleResponse> {
+    const body: CleanUpscaleRequest = {
+      workspaceId: req.workspaceId,
+      targetResolution: req.targetResolution,
+      ...(req.mediaItemIds?.length ? {mediaItemIds: req.mediaItemIds} : {}),
+      ...(req.sourceAssetIds?.length
+        ? {sourceAssetIds: req.sourceAssetIds}
+        : {}),
+      ...(req.inlineImagesBase64?.length
+        ? {inlineImagesBase64: req.inlineImagesBase64}
+        : {}),
+      ...(req.folderId !== undefined && req.folderId !== null
+        ? {folderId: req.folderId}
+        : {}),
+      ...(req.parentMediaItemId !== undefined && req.parentMediaItemId !== null
+        ? {parentMediaItemId: req.parentMediaItemId}
+        : {}),
+    };
+    return this.http.post<CleanUpscaleResponse>(
+      `${environment.backendURL}/images/clean-upscale`,
+      body,
+    );
   }
 
   /**
@@ -93,43 +245,368 @@ export class SearchService {
    */
   startImagenGeneration(searchRequest: ImagenRequest): Observable<MediaItem> {
     const searchURL = `${environment.backendURL}/images/generate-images`;
-    return this.http.post<MediaItem>(searchURL, searchRequest).pipe(
-      tap(initialItem => {
-        this.activeImageJob.next(initialItem);
-        this.startImagenPolling(initialItem.id);
-      }),
-    );
+    return this.http
+      .post<MediaItem>(searchURL, this.sanitizeImagenRequest(searchRequest))
+      .pipe(
+        tap(initialItem => {
+          this.activeImageJob.next(initialItem);
+          this.startImagenPolling(initialItem);
+        }),
+      );
   }
 
   clearActiveImageJob() {
+    this.stopImagenPolling();
     this.activeImageJob.next(null);
   }
 
-  private startImagenPolling(mediaId: number): void {
+  private isTerminalJobStatus(status?: JobStatus | string | null): boolean {
+    return (
+      status === JobStatus.COMPLETED ||
+      status === JobStatus.FAILED ||
+      status === JobStatus.STOPPED
+    );
+  }
+
+  private extractPollingErrorMessage(err: unknown): string {
+    const e = err as {
+      error?: {detail?: unknown; message?: string};
+      message?: string;
+      statusText?: string;
+    } | null;
+    const detail = e?.error?.detail;
+    if (typeof detail === 'string' && detail.trim()) {
+      return detail.trim();
+    }
+    if (typeof e?.error?.message === 'string' && e.error.message.trim()) {
+      return e.error.message.trim();
+    }
+    if (typeof e?.message === 'string' && e.message.trim()) {
+      return e.message.trim();
+    }
+    if (typeof e?.statusText === 'string' && e.statusText.trim()) {
+      return e.statusText.trim();
+    }
+    return 'Polling failed';
+  }
+
+  private notifySingleImagenCompletion(item: MediaItem): void {
+    if (item.status === JobStatus.COMPLETED) {
+      handleSuccessSnackbar(this._snackBar, 'Your images are ready!');
+    } else if (item.status === JobStatus.FAILED) {
+      const errorMsg = item.errorMessage || item.error_message;
+      handleErrorSnackbar(
+        this._snackBar,
+        {message: errorMsg},
+        `Image generation failed: ${errorMsg}`,
+      );
+    }
+  }
+
+  private notifyBatchImagenCompletion(
+    mergedItem: MediaItem,
+    latestItems: MediaItem[],
+  ): void {
+    const completedCount = latestItems.filter(
+      item => item.status === JobStatus.COMPLETED,
+    ).length;
+    const failedCount = latestItems.filter(
+      item => item.status === JobStatus.FAILED,
+    ).length;
+
+    if (completedCount > 0 && failedCount === 0) {
+      handleSuccessSnackbar(this._snackBar, 'Your images are ready!');
+      return;
+    }
+    if (completedCount > 0 && failedCount > 0) {
+      const partialMessage = `${completedCount} of ${latestItems.length} images ready (${failedCount} failed): ${mergedItem.errorMessage}`;
+      handleErrorSnackbar(
+        this._snackBar,
+        {message: partialMessage},
+        partialMessage,
+      );
+      return;
+    }
+    if (failedCount > 0) {
+      handleErrorSnackbar(
+        this._snackBar,
+        {message: mergedItem.errorMessage},
+        `Image generation failed: ${mergedItem.errorMessage}`,
+      );
+    }
+  }
+
+  private mergeBatchMediaItems(
+    initialItem: MediaItem,
+    latestItems: MediaItem[],
+  ): MediaItem {
+    const completedItems = latestItems.filter(
+      item => item.status === JobStatus.COMPLETED,
+    );
+    const failedItems = latestItems.filter(
+      item => item.status === JobStatus.FAILED,
+    );
+    const stoppedItems = latestItems.filter(
+      item => item.status === JobStatus.STOPPED,
+    );
+    const hasPending = latestItems.some(
+      item => !this.isTerminalJobStatus(item.status),
+    );
+
+    let aggregateStatus: JobStatus;
+    if (hasPending) {
+      aggregateStatus = JobStatus.PROCESSING;
+    } else if (completedItems.length > 0) {
+      aggregateStatus = JobStatus.COMPLETED;
+    } else if (failedItems.length > 0) {
+      aggregateStatus = JobStatus.FAILED;
+    } else if (stoppedItems.length > 0) {
+      aggregateStatus = JobStatus.STOPPED;
+    } else {
+      aggregateStatus =
+        latestItems[0]?.status ?? initialItem.status ?? JobStatus.PROCESSING;
+    }
+
+    const gcsUris: string[] = [];
+    const presignedUrls: string[] = [];
+    const originalPresignedUrls: string[] = [];
+    const presignedThumbnailUrls: string[] = [];
+    const titles: string[] = [];
+    const descriptions: string[] = [];
+
+    for (const item of completedItems) {
+      if (item.gcsUris?.length) {
+        gcsUris.push(...item.gcsUris);
+      }
+      if (item.presignedUrls?.length) {
+        presignedUrls.push(...item.presignedUrls);
+      }
+      if (item.originalPresignedUrls?.length) {
+        originalPresignedUrls.push(...item.originalPresignedUrls);
+      }
+      if (item.presignedThumbnailUrls?.length) {
+        presignedThumbnailUrls.push(...item.presignedThumbnailUrls);
+      }
+      if (item.titles?.length) {
+        titles.push(...item.titles);
+      }
+      if (item.descriptions?.length) {
+        descriptions.push(...item.descriptions);
+      }
+    }
+
+    const errorMessages = Array.from(
+      new Set(
+        failedItems
+          .map(item => (item.errorMessage || item.error_message || '').trim())
+          .filter(Boolean),
+      ),
+    );
+    const combinedError =
+      errorMessages.length > 0
+        ? errorMessages.join(' | ')
+        : failedItems.length > 0
+          ? `${failedItems.length} of ${latestItems.length} images failed.`
+          : undefined;
+
+    const primary = completedItems[0] ?? latestItems[0] ?? initialItem;
+    const groundingItem = latestItems.find(
+      item =>
+        item.groundingMetadata !== undefined && item.groundingMetadata !== null,
+    );
+
+    return {
+      ...initialItem,
+      ...primary,
+      id: primary.id,
+      status: aggregateStatus,
+      gcsUris,
+      presignedUrls,
+      ...(originalPresignedUrls.length > 0 ? {originalPresignedUrls} : {}),
+      presignedThumbnailUrls,
+      ...(titles.length > 0 ? {titles} : {}),
+      ...(descriptions.length > 0 ? {descriptions} : {}),
+      numMedia: presignedUrls.length || gcsUris.length || latestItems.length,
+      batchId: initialItem.batchId ?? primary.batchId ?? null,
+      batchItems: latestItems,
+      hasAlpha:
+        completedItems.some(item => Boolean(item.hasAlpha)) ||
+        Boolean(primary.hasAlpha),
+      ...(groundingItem?.groundingMetadata !== undefined
+        ? {groundingMetadata: groundingItem.groundingMetadata}
+        : {}),
+      errorMessage: combinedError,
+      error_message: combinedError,
+    };
+  }
+
+  private startImagenPolling(initialItem: MediaItem): void {
     this.stopImagenPolling();
+
+    const batchItems = initialItem.batchItems ?? [];
+    const seenIds = new Set<number>();
+    const initialById = new Map<number, MediaItem>();
+    const childIds: number[] = [];
+    for (const child of batchItems) {
+      if (
+        typeof child.id === 'number' &&
+        Number.isFinite(child.id) &&
+        !seenIds.has(child.id)
+      ) {
+        seenIds.add(child.id);
+        childIds.push(child.id);
+        initialById.set(child.id, child);
+      }
+    }
+
+    if (childIds.length > 1) {
+      this.startBatchImagenPolling(initialItem, childIds, initialById);
+      return;
+    }
+
+    if (this.isTerminalJobStatus(initialItem.status)) {
+      this.notifySingleImagenCompletion(initialItem);
+      return;
+    }
+
+    let consecutiveErrors = 0;
     this.imagePollingSubscription = timer(2000, 5000) // Start after 2s, then every 5s
       .pipe(
-        switchMap(() => this.getImagenMediaItem(mediaId)),
+        switchMap(() =>
+          this.getImagenMediaItem(initialItem.id).pipe(
+            tap(() => {
+              consecutiveErrors = 0;
+            }),
+            catchError(err => {
+              console.error('Polling failed', err);
+              consecutiveErrors += 1;
+              if (
+                this.isRetryablePollError(err) &&
+                consecutiveErrors < SearchService.MAX_TRANSIENT_POLL_ERRORS
+              ) {
+                return EMPTY;
+              }
+              const fallbackMsg = this.extractPollingErrorMessage(err);
+              const latest = this.activeImageJob.value ?? initialItem;
+              const failedSnapshot: MediaItem = {
+                ...latest,
+                id: initialItem.id,
+                status: JobStatus.FAILED,
+                errorMessage: fallbackMsg,
+                error_message: fallbackMsg,
+              };
+              return of(failedSnapshot);
+            }),
+          ),
+        ),
         tap(latestItem => {
           this.activeImageJob.next(latestItem);
-          if (
-            latestItem.status === JobStatus.COMPLETED ||
-            latestItem.status === JobStatus.FAILED
-          ) {
+          if (this.isTerminalJobStatus(latestItem.status)) {
             this.stopImagenPolling();
-            if (latestItem.status === JobStatus.COMPLETED) {
-              handleSuccessSnackbar(this._snackBar, 'Your images are ready!');
-            } else {
-              handleErrorSnackbar(
-                this._snackBar,
-                {message: latestItem.errorMessage || latestItem.error_message},
-                `Image generation failed: ${latestItem.errorMessage || latestItem.error_message}`,
-              );
-            }
+            this.notifySingleImagenCompletion(latestItem);
           }
         }),
         catchError(err => {
           console.error('Polling failed', err);
+          this.stopImagenPolling();
+          return EMPTY;
+        }),
+      )
+      .subscribe();
+  }
+
+  private static readonly MAX_TRANSIENT_POLL_ERRORS = 3;
+
+  private isRetryablePollError(err: unknown): boolean {
+    if (err && typeof err === 'object' && 'status' in err) {
+      const status = Number((err as {status?: unknown}).status);
+      if (Number.isFinite(status)) {
+        return status === 0 || status === 429 || status >= 500;
+      }
+    }
+    return true;
+  }
+
+  private startBatchImagenPolling(
+    initialItem: MediaItem,
+    childIds: number[],
+    initialById: Map<number, MediaItem>,
+  ): void {
+    const latestById = new Map<number, MediaItem>(initialById);
+    const consecutiveErrorsById = new Map<number, number>();
+    const initialSnapshot = childIds.map(id => latestById.get(id)!);
+    if (initialSnapshot.every(item => this.isTerminalJobStatus(item.status))) {
+      const merged = this.mergeBatchMediaItems(initialItem, initialSnapshot);
+      this.activeImageJob.next(merged);
+      this.notifyBatchImagenCompletion(merged, initialSnapshot);
+      return;
+    }
+
+    this.imagePollingSubscription = timer(2000, 5000) // Start after 2s, then every 5s
+      .pipe(
+        switchMap(() =>
+          forkJoin(
+            childIds.map(id => {
+              const cached = latestById.get(id);
+              if (cached && this.isTerminalJobStatus(cached.status)) {
+                return of(cached);
+              }
+              return this.getImagenMediaItem(id).pipe(
+                tap(() => {
+                  consecutiveErrorsById.set(id, 0);
+                }),
+                catchError(err => {
+                  console.error(
+                    `Polling failed for batch media item ${id}`,
+                    err,
+                  );
+                  const errCount = (consecutiveErrorsById.get(id) ?? 0) + 1;
+                  consecutiveErrorsById.set(id, errCount);
+                  if (
+                    this.isRetryablePollError(err) &&
+                    errCount < SearchService.MAX_TRANSIENT_POLL_ERRORS
+                  ) {
+                    return of(
+                      cached ?? {
+                        id,
+                        gcsUris: [],
+                        status: JobStatus.PROCESSING,
+                      },
+                    );
+                  }
+                  const fallbackMsg = this.extractPollingErrorMessage(err);
+                  const failedSnapshot: MediaItem = {
+                    ...(cached ?? {id, gcsUris: []}),
+                    id,
+                    status: JobStatus.FAILED,
+                    errorMessage: fallbackMsg,
+                    error_message: fallbackMsg,
+                  };
+                  return of(failedSnapshot);
+                }),
+              );
+            }),
+          ),
+        ),
+        tap(latestItems => {
+          for (const item of latestItems) {
+            latestById.set(item.id, item);
+          }
+          const mergedItem = this.mergeBatchMediaItems(
+            initialItem,
+            latestItems,
+          );
+          this.activeImageJob.next(mergedItem);
+
+          if (
+            latestItems.every(item => this.isTerminalJobStatus(item.status))
+          ) {
+            this.stopImagenPolling();
+            this.notifyBatchImagenCompletion(mergedItem, latestItems);
+          }
+        }),
+        catchError(err => {
+          console.error('Batch polling failed', err);
           this.stopImagenPolling();
           return EMPTY;
         }),
@@ -199,14 +676,11 @@ export class SearchService {
           this.activeVideoJob.next(latestItem);
 
           // If the job is finished, stop polling
-          if (
-            latestItem.status === JobStatus.COMPLETED ||
-            latestItem.status === JobStatus.FAILED
-          ) {
+          if (this.isTerminalJobStatus(latestItem.status)) {
             this.stopVeoPolling();
             if (latestItem.status === JobStatus.COMPLETED) {
               handleSuccessSnackbar(this._snackBar, 'Your video is ready!');
-            } else {
+            } else if (latestItem.status === JobStatus.FAILED) {
               handleErrorSnackbar(
                 this._snackBar,
                 {message: latestItem.errorMessage || latestItem.error_message},
@@ -238,16 +712,6 @@ export class SearchService {
   getVeoMediaItem(mediaId: number): Observable<MediaItem> {
     const getURL = `${environment.backendURL}/gallery/item/${mediaId}`;
     return this.http.get<MediaItem>(getURL);
-  }
-
-  rewritePrompt(payload: {
-    targetType: 'image' | 'video' | 'audio';
-    userPrompt: string;
-  }): Observable<{prompt: string}> {
-    return this.http.post<{prompt: string}>(
-      `${environment.backendURL}/gemini/rewrite-prompt`,
-      payload,
-    );
   }
 
   getRandomPrompt(payload: {
@@ -287,17 +751,14 @@ export class SearchService {
         tap(latestItem => {
           this.activeVtoJob.next(latestItem);
 
-          if (
-            latestItem.status === JobStatus.COMPLETED ||
-            latestItem.status === JobStatus.FAILED
-          ) {
+          if (this.isTerminalJobStatus(latestItem.status)) {
             this.stopVtoPolling();
             if (latestItem.status === JobStatus.COMPLETED) {
               handleSuccessSnackbar(
                 this._snackBar,
                 'Your VTO result is ready!',
               );
-            } else {
+            } else if (latestItem.status === JobStatus.FAILED) {
               handleErrorSnackbar(
                 this._snackBar,
                 {message: latestItem.errorMessage || latestItem.error_message},
@@ -367,14 +828,11 @@ export class SearchService {
         tap(latestItem => {
           this.activeAudioJob.next(latestItem);
 
-          if (
-            latestItem.status === JobStatus.COMPLETED ||
-            latestItem.status === JobStatus.FAILED
-          ) {
+          if (this.isTerminalJobStatus(latestItem.status)) {
             this.stopAudioPolling();
             if (latestItem.status === JobStatus.COMPLETED) {
               handleSuccessSnackbar(this._snackBar, 'Your audio is ready!');
-            } else {
+            } else if (latestItem.status === JobStatus.FAILED) {
               handleErrorSnackbar(
                 this._snackBar,
                 {message: latestItem.errorMessage || latestItem.error_message},

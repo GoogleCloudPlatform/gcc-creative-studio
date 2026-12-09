@@ -204,7 +204,7 @@ describe('character-profile', () => {
       'product_user',
     ]);
     expect(HEADSHOT_GENERATION).toEqual({
-      model: 'gemini-3.1-flash-image',
+      model: 'gemini-nano-banana-3',
       aspectRatio: '9:16',
       resolution: '1K',
     });

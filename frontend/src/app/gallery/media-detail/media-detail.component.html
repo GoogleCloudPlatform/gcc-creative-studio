@@ -143,8 +143,12 @@
                 </div>
 
                 <strong class="font-semibold text-gray-400">Model:</strong>
-                <p class="text-right break-all">
-                  {{ mediaItem.model || 'N/A' }}
+                <p
+                  class="text-right break-all"
+                  data-testid="media-detail-model"
+                  [matTooltip]="displayModelName"
+                >
+                  {{ displayModelName }}
                 </p>
 
 
@@ -200,6 +204,61 @@
                   <p class="text-right">
                     {{ mediaItem.googleSearch ? 'Enabled' : 'Disabled' }}
                   </p>
+                </div>
+                <div
+                  *ngIf="!isAudioItem() && mediaItem.backgroundMode"
+                  class="contents"
+                >
+                  <strong class="font-semibold text-gray-400">Background:</strong>
+                  <p class="text-right" data-testid="media-detail-background">
+                    {{ mediaItem.backgroundMode }}
+                  </p>
+                </div>
+                <div
+                  *ngIf="!isAudioItem() && mediaItem.outputFormat"
+                  class="contents"
+                >
+                  <strong class="font-semibold text-gray-400">Output Format:</strong>
+                  <p class="text-right" data-testid="media-detail-output-format">
+                    {{ mediaItem.outputFormat }}
+                  </p>
+                </div>
+                <div
+                  *ngIf="!isAudioItem() && mediaItem.thinkingLevel"
+                  class="contents"
+                >
+                  <strong class="font-semibold text-gray-400">Thinking Level:</strong>
+                  <p class="text-right" data-testid="media-detail-thinking-level">
+                    {{ mediaItem.thinkingLevel }}
+                  </p>
+                </div>
+                <div
+                  *ngIf="!isAudioItem() && mediaItem.imageSearch"
+                  class="contents"
+                >
+                  <strong class="font-semibold text-gray-400">Image Search:</strong>
+                  <p class="text-right">Enabled</p>
+                </div>
+                <div
+                  *ngIf="!isAudioItem() && mediaItem.urlContext"
+                  class="contents"
+                >
+                  <strong class="font-semibold text-gray-400">URL Context:</strong>
+                  <p class="text-right">Enabled</p>
+                </div>
+                <div
+                  *ngIf="!isAudioItem() && mediaItem.ultraHighReferenceDetail"
+                  class="contents"
+                >
+                  <strong class="font-semibold text-gray-400">Reference Detail:</strong>
+                  <p class="text-right">Ultra High</p>
+                </div>
+                <div
+                  *ngIf="!isAudioItem() && mediaItem.hasAlpha"
+                  class="contents"
+                >
+                  <strong class="font-semibold text-gray-400">Transparency:</strong>
+                  <p class="text-right" data-testid="media-detail-has-alpha">Alpha Channel</p>
                 </div>
               </div>
             </section>

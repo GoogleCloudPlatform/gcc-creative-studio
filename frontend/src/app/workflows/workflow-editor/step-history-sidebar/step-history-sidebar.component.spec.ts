@@ -46,7 +46,9 @@ function iteration(id: number): StepHistoryEntry {
 class StepExecutionDetailsStubComponent {
   @Input() showInputs = true;
   @Input() showOutputs = true;
+  @Input() showLabels = true;
   @Input() folderPaths: FolderPathMap | null = null;
+  @Input() idSuffix = '';
 }
 
 describe('StepHistorySidebarComponent', () => {
@@ -228,6 +230,28 @@ describe('StepHistorySidebarComponent', () => {
       expect(component.folderPaths).toBeNull();
       expect(inputsSection()?.folderPaths).toBeNull();
       expect(outputsSection()?.folderPaths).toBeNull();
+    });
+
+    it('hides the redundant labels in the inputs and outputs sections', () => {
+      component.entry = buildEntry([iteration(1)]);
+      fixture.detectChanges();
+      expandInputs();
+
+      const inputs = inputsSection();
+      const outputs = outputsSection();
+      expect(inputs?.showLabels).toBeFalse();
+      expect(outputs?.showLabels).toBeFalse();
+    });
+
+    it('suffixes the text block ids in the inputs and outputs sections', () => {
+      component.entry = buildEntry([iteration(1)]);
+      fixture.detectChanges();
+      expandInputs();
+
+      const inputs = inputsSection();
+      const outputs = outputsSection();
+      expect(inputs?.idSuffix).toBe('-sidebar');
+      expect(outputs?.idSuffix).toBe('-sidebar');
     });
   });
 

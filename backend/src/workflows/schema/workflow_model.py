@@ -35,8 +35,10 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.common.base_dto import (
+    NANO_BANANA_3_MODEL_ALIASES,
     RETIRED_TEXT_MODEL_REPLACEMENTS,
     BaseDto,
+    GenerationModelEnum,
     normalize_retired_text_model,
 )
 from src.common.base_repository import BaseStringDocument
@@ -299,10 +301,52 @@ class ImageSettings(BaseModel):
     model: str | None = "gemini-3.1-flash-image"
     aspect_ratio: str | None = "1:1"
     brand_guidelines: bool = False
-    resolution: Literal["1K", "2K", "4K"] = "1K"
+    resolution: Literal["1K", "2K", "4K", "8K"] = "1K"
     upscale_factor: Literal["x2", "x3", "x4"] = "x2"
+    upscale_resolution: Literal["2K", "4K", "8K"] | None = None
     enhance_input_image: bool = False
     image_preservation_factor: float | None = None
+    background: Literal["AUTO", "OPAQUE", "TRANSPARENT"] | None = None
+    output_format: (
+        Literal["PNG", "JPEG", "AUTO", "image/png", "image/jpeg"] | None
+    ) = None
+    thinking_level: Literal["MINIMAL", "LOW", "MEDIUM", "HIGH"] | None = None
+    ultra_high_reference_detail: bool = False
+    google_search: bool = False
+    image_search: bool = False
+    url_context: bool = False
+
+    @field_validator("model", mode="before")
+    @classmethod
+    def _normalize_model(cls, value: object) -> object:
+        if (
+            isinstance(value, str)
+            and value.strip().lower() in NANO_BANANA_3_MODEL_ALIASES
+        ):
+            return GenerationModelEnum.GEMINI_NANO_BANANA_3.value
+        return value
+
+    @field_validator("background", "thinking_level", mode="before")
+    @classmethod
+    def _normalize_upper_choice(cls, value: object) -> object:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned.upper() if cleaned else None
+        return value
+
+    @field_validator("output_format", mode="before")
+    @classmethod
+    def _normalize_output_format(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        lowered = cleaned.lower()
+        if "/" in lowered:
+            return lowered
+        upper = cleaned.upper()
+        return "JPEG" if upper == "JPG" else upper
 
 
 class ImageStep(BaseStep[ImageInputs, ImageSettings]):

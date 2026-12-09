@@ -13,5 +13,5 @@
 # limitations under the License.
 """Application version constants."""
 
-APP_VERSION = "26.12.03"
+APP_VERSION = "26.12.08"
 DEFAULT_GITHUB_RELEASE_REPO = "GoogleCloudPlatform/gcc-creative-studio"

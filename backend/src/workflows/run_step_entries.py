@@ -122,7 +122,13 @@ def _normalize_outputs(step: Any, outputs: Mapping[str, Any] | None) -> dict:
         ),
         None,
     )
-    return {"generated_image": img_val} if img_val is not None else raw_outputs
+    if img_val is None:
+        return raw_outputs
+    normalized = {"generated_image": img_val}
+    for key in ("legacy_upscale_migrated", "resolved_upscale_tier"):
+        if key in raw_outputs:
+            normalized[key] = raw_outputs[key]
+    return normalized
 
 
 def _resolve_value(

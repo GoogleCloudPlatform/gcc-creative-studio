@@ -16,7 +16,9 @@
 
 import {
   MODEL_CONFIGS,
+  NANO_BANANA_3_MODEL_ID,
   isGeminiOmniModel,
+  isNanoBanana3Model,
   normalizeTextModelId,
 } from '../../common/config/model-config';
 import {ReferenceImage} from '../../common/models/search.model';
@@ -250,7 +252,10 @@ export function getMaxAllowedInputs(
 ): number {
   if (inputName === 'input_images' || inputName === 'reference_images') {
     if (modelValue) {
-      const normalizedModel = normalizeTextModelId(modelValue) ?? modelValue;
+      const normalizedText = normalizeTextModelId(modelValue) ?? modelValue;
+      const normalizedModel = isNanoBanana3Model(normalizedText)
+        ? NANO_BANANA_3_MODEL_ID
+        : normalizedText;
       const modelConfig = MODEL_CONFIGS.find(m => m.value === normalizedModel);
       if (modelConfig?.capabilities?.maxReferenceImages !== undefined) {
         return modelConfig.capabilities.maxReferenceImages;

@@ -112,10 +112,23 @@
           <mat-label>Media Type</mat-label>
           <mat-select
             [(ngModel)]="templateFilter.mediaType"
-            (selectionChange)="applyFilters()"
+            (selectionChange)="onMediaTypeChange()"
           >
             <mat-option *ngFor="let type of mediaTypes" [value]="type">
               {{ type | titlecase }}
+            </mat-option>
+          </mat-select>
+        </mat-form-field>
+
+        <mat-form-field appearance="outline" class="filter-field">
+          <mat-label>Model</mat-label>
+          <mat-select
+            [(ngModel)]="templateFilter.model"
+            (selectionChange)="applyFilters()"
+          >
+            <mat-option [value]="null">All Models</mat-option>
+            <mat-option *ngFor="let opt of modelOptions" [value]="opt.value">
+              {{ opt.label }}
             </mat-option>
           </mat-select>
         </mat-form-field>
@@ -421,6 +434,13 @@
                 }"
               >
                 {{ template.mimeType }}
+              </span>
+              <span
+                *ngIf="template.generationParameters.model"
+                class="mb-2 px-2 py-1 text-xs font-medium rounded-full bg-indigo-500/20 text-indigo-200"
+                data-testid="template-model-badge"
+              >
+                {{ getModelLabel(template.generationParameters.model) }}
               </span>
             </div>
             <p class="mt-2 text-sm text-gray-400">

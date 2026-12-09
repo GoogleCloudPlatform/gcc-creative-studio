@@ -1399,4 +1399,95 @@ describe('MediaDetailComponent', () => {
       expect(derivedTiles[3].textContent).toContain('graphic_eq');
     });
   });
+
+  describe('Nano Banana 3 metadata display and remix forwarding', () => {
+    it('normalizes mixed-case/padded gemini-nano-banana-3 model label, renders NB3 parameters, and forwards NB3 remixState on generateWithThisImage', () => {
+      component.mediaItem = {
+        id: 777,
+        workspaceId: 1,
+        createdAt: '2026-12-05T00:00:00Z',
+        itemType: 'media_item',
+        mimeType: 'image/png',
+        model: '  GEMINI-NANO-BANANA-3  ',
+        prompt: 'Synthesized prompt',
+        originalPrompt: 'Original prompt',
+        aspectRatio: '16:9',
+        resolution: '4K',
+        hasAlpha: true,
+        backgroundMode: 'TRANSPARENT',
+        outputFormat: 'image/png',
+        thinkingLevel: 'HIGH',
+        ultraHighReferenceDetail: true,
+        googleSearch: true,
+        imageSearch: true,
+        urlContext: false,
+        negativePrompt: 'blur',
+        style: 'Modern',
+        lighting: 'Studio',
+        colorAndTone: 'Vibrant',
+        composition: 'Closeup',
+        useBrandGuidelines: true,
+        enhancePrompt: false,
+        presignedUrls: ['https://example.com/777.png'],
+        metadata: {},
+      };
+      component.isLoading = false;
+      fixture.detectChanges();
+
+      const host = fixture.nativeElement as HTMLElement;
+      expect(
+        host
+          .querySelector('[data-testid="media-detail-model"]')
+          ?.textContent?.trim(),
+      ).toBe('Nano Banana 3');
+      expect(
+        host
+          .querySelector('[data-testid="media-detail-background"]')
+          ?.textContent?.trim(),
+      ).toBe('TRANSPARENT');
+      expect(
+        host
+          .querySelector('[data-testid="media-detail-output-format"]')
+          ?.textContent?.trim(),
+      ).toBe('image/png');
+      expect(
+        host
+          .querySelector('[data-testid="media-detail-thinking-level"]')
+          ?.textContent?.trim(),
+      ).toBe('HIGH');
+      expect(
+        host
+          .querySelector('[data-testid="media-detail-has-alpha"]')
+          ?.textContent?.trim(),
+      ).toBe('Alpha Channel');
+
+      component.generateWithThisImage(0);
+      expect(mockRouter.navigate).toHaveBeenCalledWith(['/'], {
+        state: {
+          remixState: jasmine.objectContaining({
+            prompt: 'Original prompt',
+            model: 'gemini-nano-banana-3',
+            generationModel: 'gemini-nano-banana-3',
+            aspectRatio: '16:9',
+            resolution: '4K',
+            background: 'TRANSPARENT',
+            outputFormat: 'PNG',
+            thinkingLevel: 'HIGH',
+            ultraHighReferenceDetail: true,
+            googleSearch: true,
+            imageSearch: true,
+            urlContext: false,
+            negativePrompt: 'blur',
+            style: 'Modern',
+            lighting: 'Studio',
+            colorAndTone: 'Vibrant',
+            composition: 'Closeup',
+            useBrandGuidelines: true,
+            enhancePrompt: false,
+            parentMediaItemId: 777,
+          }),
+        },
+      });
+    });
+  });
 });

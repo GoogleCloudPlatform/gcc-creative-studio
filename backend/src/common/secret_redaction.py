@@ -14,10 +14,12 @@
 
 """Keeps bearer tokens out of logs and persisted error details (spec §10)."""
 
+from collections import OrderedDict
 import logging
 import os
 import re
 import sys
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
 from typing import Any
@@ -26,6 +28,24 @@ REDACTED = "[REDACTED]"
 # ``last_error_detail`` / step error details are capped at 4 KB (spec §5.1).
 MAX_ERROR_DETAIL_BYTES = 4096
 _TRUNCATION_SUFFIX = "... [truncated]"
+_ACTIVE_TOKENS_LOCK = threading.Lock()
+_ACTIVE_REDACT_TOKENS: OrderedDict[str, None] = OrderedDict()
+_MAX_ACTIVE_REDACT_TOKENS = 64
+
+
+def register_redact_token(token: str | None) -> None:
+    """Registers an active OAuth token in a bounded thread-safe LRU store."""
+    cleaned = token.strip() if isinstance(token, str) else ""
+    if len(cleaned) < 8:
+        return
+    with _ACTIVE_TOKENS_LOCK:
+        if cleaned in _ACTIVE_REDACT_TOKENS:
+            _ACTIVE_REDACT_TOKENS.move_to_end(cleaned)
+        else:
+            _ACTIVE_REDACT_TOKENS[cleaned] = None
+            if len(_ACTIVE_REDACT_TOKENS) > _MAX_ACTIVE_REDACT_TOKENS:
+                _ACTIVE_REDACT_TOKENS.popitem(last=False)
+
 
 _BEARER_RE = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9\-._~+/]+=*")
 _GOOGLE_ACCESS_TOKEN_RE = re.compile(r"\bya29\.[A-Za-z0-9\-._~+/]+=*")
@@ -91,6 +111,11 @@ def redact_secrets(
     ``extra_keys``).
     """
     text = value if isinstance(value, str) else str(value)
+    with _ACTIVE_TOKENS_LOCK:
+        active_tokens = list(_ACTIVE_REDACT_TOKENS)
+    for tok in sorted(set(active_tokens), key=len, reverse=True):
+        if tok:
+            text = text.replace(tok, REDACTED)
     text = _BEARER_RE.sub(lambda match: f"{match.group(1)} {REDACTED}", text)
     text = _GOOGLE_ACCESS_TOKEN_RE.sub(REDACTED, text)
     text = _JWT_RE.sub(REDACTED, text)
@@ -170,15 +195,28 @@ class SecretRedactionFilter(logging.Filter):
             record.msg = redacted
             record.args = None
         if record.exc_info or record.exc_text:
-            traceback_text = (
-                record.exc_text
-                or logging.Formatter().formatException(record.exc_info)
+            exc_info = record.exc_info
+            if isinstance(exc_info, BaseException):
+                exc_info = (type(exc_info), exc_info, exc_info.__traceback__)
+            elif not (
+                isinstance(exc_info, tuple)
+                and len(exc_info) == 3
+                and exc_info[0] is not None
+            ):
+                if isinstance(exc_info, tuple):
+                    record.exc_info = None
+                exc_info = None
+            traceback_text = record.exc_text or (
+                logging.Formatter().formatException(exc_info)
+                if exc_info is not None
+                else ""
             )
             redacted_traceback = redact_secrets(traceback_text)
             # Only set when needed, so handlers keep formatting exceptions
             # with their own formatter otherwise.
             if redacted_traceback != traceback_text:
                 record.exc_text = redacted_traceback
+                record.exc_info = None
         if record.stack_info:
             record.stack_info = redact_secrets(record.stack_info)
         return True

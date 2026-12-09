@@ -51,11 +51,11 @@ import {
   IMAGE_STEP_CONFIG,
 } from '../step-configs/image-step.config';
 import {
-  EditorMode,
   LoopItemType,
   NodeTypes,
   StepInputUnlinkEvent,
   StepOutputReference,
+  StepStatusEnum,
 } from '../../../workflow.models';
 import {StepConfig, StepInput} from './step.model';
 import {StudioSliderComponent} from '../../../../common/components/studio-slider/studio-slider.component';
@@ -169,6 +169,20 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
     component.config = IMAGE_STEP_CONFIG;
     component.stepIndex = 0;
     fixture.detectChanges();
+  });
+
+  it('toggles collapse in read-only mode without dirtying the step form', () => {
+    component.readonly = true;
+    component.stepForm.markAsPristine();
+    const emitSpy = spyOn(component.collapseChange, 'emit');
+    const initialCollapsed = component.isCollapsed;
+
+    component.toggleCollapse(new MouseEvent('click'));
+
+    expect(component.isCollapsed).toBe(!initialCollapsed);
+    expect(component.stepForm.get('collapsed')?.value).toBe(!initialCollapsed);
+    expect(component.stepForm.pristine).toBeTrue();
+    expect(emitSpy).toHaveBeenCalledWith(!initialCollapsed);
   });
 
   it('should initialize with default generate_image mode', () => {
@@ -743,6 +757,50 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       expect(
         fixture.nativeElement.querySelector('[data-port-name="input_images"]'),
       ).toBeNull();
+    });
+
+    describe('read-only mode', () => {
+      it('should keep the whole form disabled when re-initialized while read-only', () => {
+        videoStepForm.get('settings.input_mode')?.setValue('Frames to Video');
+        component.readonly = true;
+        component.ngOnChanges({
+          stepForm: new SimpleChange(null, videoStepForm, false),
+        });
+
+        expect(videoStepForm.disabled).toBeTrue();
+        expect(videoStepForm.get('inputs.prompt')?.disabled).toBeTrue();
+        expect(videoStepForm.get('inputs.start_frame')?.disabled).toBeTrue();
+      });
+
+      it('should disable the form when switching to read-only', () => {
+        component.readonly = true;
+        component.ngOnChanges({readonly: new SimpleChange(false, true, false)});
+
+        expect(videoStepForm.disabled).toBeTrue();
+      });
+
+      it('should re-enable visible inputs but keep hidden ones disabled when leaving read-only', () => {
+        component.readonly = true;
+        component.ngOnChanges({readonly: new SimpleChange(false, true, false)});
+        videoStepForm.enable({emitEvent: false});
+        component.readonly = false;
+        component.ngOnChanges({readonly: new SimpleChange(true, false, false)});
+
+        expect(videoStepForm.get('inputs.prompt')?.enabled).toBeTrue();
+        expect(videoStepForm.get('settings.model')?.enabled).toBeTrue();
+        expect(videoStepForm.get('inputs.input_video')?.disabled).toBeTrue();
+        expect(videoStepForm.get('inputs.source_video')?.disabled).toBeTrue();
+        expect(videoStepForm.get('inputs.start_frame')?.disabled).toBeTrue();
+      });
+
+      it('should leave the editable form enabled on re-initialization', () => {
+        component.ngOnChanges({
+          stepForm: new SimpleChange(null, videoStepForm, false),
+        });
+
+        expect(videoStepForm.get('inputs.prompt')?.enabled).toBeTrue();
+        expect(videoStepForm.get('inputs.input_video')?.disabled).toBeTrue();
+      });
     });
 
     it('should show input_video as disabled with message when video model does not support video references in Ingredients to Video mode', () => {
@@ -2233,6 +2291,135 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
     });
   });
 
+  describe('Results height cap toggle', () => {
+    const entry = {
+      step_id: 'image_step_1',
+      state: 'COMPLETED',
+      attempts: 1,
+      history: [
+        {step_inputs: {prompt: 'a'}, step_outputs: {generated_image: [1]}},
+      ],
+    };
+    const toggleButton = (): HTMLButtonElement | null =>
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '#step-results-toggle-image_step_1',
+      );
+    const resultsClip = (): HTMLElement | null =>
+      (fixture.nativeElement as HTMLElement).querySelector('.results-clip');
+
+    beforeEach(() => {
+      component.stepExecution = entry;
+    });
+
+    it('labels the toggle from the expanded state', () => {
+      expect(component.resultsToggleLabel()).toBe('Show more');
+      component.resultsExpanded.set(true);
+      expect(component.resultsToggleLabel()).toBe('Show less');
+    });
+
+    it('flips the expanded state and stops the click from propagating', () => {
+      const event = new MouseEvent('click');
+      const stopSpy = spyOn(event, 'stopPropagation');
+
+      component.toggleResults(event);
+      expect(component.resultsExpanded()).toBeTrue();
+      expect(stopSpy).toHaveBeenCalled();
+
+      component.toggleResults(event);
+      expect(component.resultsExpanded()).toBeFalse();
+    });
+
+    it('hides the toggle while the results do not overflow', () => {
+      fixture.detectChanges();
+      component.resultsOverflowing.set(false);
+      fixture.detectChanges();
+
+      expect(resultsClip()).not.toBeNull();
+      expect(toggleButton()).toBeNull();
+    });
+
+    it('shows the toggle when results overflow and expands on click', () => {
+      fixture.detectChanges();
+      component.resultsOverflowing.set(true);
+      fixture.detectChanges();
+
+      const button = toggleButton();
+      expect(button?.textContent?.trim()).toBe('Show more');
+      expect(button?.getAttribute('aria-expanded')).toBe('false');
+
+      button?.click();
+      fixture.detectChanges();
+
+      const clip = resultsClip();
+      const expandedButton = toggleButton();
+      expect(clip?.classList).toContain('expanded');
+      expect(expandedButton?.textContent?.trim()).toBe('Show less');
+      expect(expandedButton?.getAttribute('aria-expanded')).toBe('true');
+    });
+
+    it('keeps mousedown and pointerdown on the toggle from reaching the canvas', () => {
+      fixture.detectChanges();
+      component.resultsOverflowing.set(true);
+      fixture.detectChanges();
+
+      const host = fixture.nativeElement as HTMLElement;
+      const reachedHost: string[] = [];
+      host.addEventListener('mousedown', () => reachedHost.push('mousedown'));
+      host.addEventListener('pointerdown', () =>
+        reachedHost.push('pointerdown'),
+      );
+      const button = toggleButton();
+      button?.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
+      button?.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+
+      expect(button).not.toBeNull();
+      expect(reachedHost).toEqual([]);
+    });
+
+    it('resets the expanded state when the Results section is hidden', () => {
+      fixture.detectChanges();
+      component.resultsExpanded.set(true);
+      expect(resultsClip()).not.toBeNull();
+
+      component.stepExecution = null;
+      fixture.detectChanges();
+
+      expect(resultsClip()).toBeNull();
+      expect(component.resultsExpanded()).toBeFalse();
+    });
+
+    it('re-measures on collapse and clears overflow when content fits', () => {
+      fixture.detectChanges();
+      component.resultsOverflowing.set(true);
+      component.resultsExpanded.set(true);
+      fixture.detectChanges();
+      spyOn(window, 'requestAnimationFrame').and.callFake(
+        (callback: FrameRequestCallback): number => {
+          callback(0);
+          return 0;
+        },
+      );
+
+      component.toggleResults(new MouseEvent('click'));
+
+      expect(component.resultsExpanded()).toBeFalse();
+      expect(component.resultsOverflowing()).toBeFalse();
+    });
+
+    it('disconnects the overflow observer on destroy', () => {
+      const disconnectSpy = spyOn(
+        ResizeObserver.prototype,
+        'disconnect',
+      ).and.callThrough();
+      fixture.detectChanges();
+      expect(resultsClip()).not.toBeNull();
+
+      fixture.destroy();
+
+      expect(disconnectSpy).toHaveBeenCalled();
+    });
+  });
+
   describe('Loop Ending output port', () => {
     const loopEndingPortSelector =
       '[data-port-type="output"][data-port-name="loop_ending"]';
@@ -2412,11 +2599,11 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       fixture.detectChanges();
     }
 
-    function switchToRunMode(): void {
-      const previousMode = component.mode;
-      component.mode = EditorMode.Run;
+    function switchToReadOnlyMode(): void {
+      const previousReadonly = component.readonly;
+      component.readonly = true;
       component.ngOnChanges({
-        mode: new SimpleChange(previousMode, EditorMode.Run, false),
+        readonly: new SimpleChange(previousReadonly, true, false),
       });
       fixture.detectChanges();
     }
@@ -2567,8 +2754,8 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
         expect(queryMenuItems().length).toBe(0);
       }));
 
-      it('opens no menu in run mode', fakeAsync(() => {
-        switchToRunMode();
+      it('opens no menu in readonly mode', fakeAsync(() => {
+        switchToReadOnlyMode();
 
         queryPromptPort().click();
         settle();
@@ -2578,17 +2765,175 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       }));
     });
 
-    describe('run mode', () => {
+    describe('readonly mode', () => {
       it('canUnlink returns false for a linked input', () => {
-        component.mode = EditorMode.Run;
+        component.readonly = true;
 
         expect(component.canUnlink('prompt')).toBeFalse();
       });
 
-      it('removes the unlink attributes when the mode switches to run', () => {
-        switchToRunMode();
+      it('removes the unlink attributes when readonly is enabled', () => {
+        switchToReadOnlyMode();
 
         expectNoUnlinkAttributes(queryPromptPort());
+      });
+
+      it('shows status chip only when readonly and status is non-IDLE', () => {
+        const hostEl = fixture.nativeElement as HTMLElement;
+        component.stepForm.get('status')?.setValue(StepStatusEnum.COMPLETED);
+        component.readonly = false;
+        fixture.detectChanges();
+        expect(hostEl.querySelector('mat-chip')).toBeNull();
+
+        component.readonly = true;
+        fixture.detectChanges();
+        const completedChip = hostEl.querySelector('mat-chip');
+        expect(completedChip).not.toBeNull();
+
+        component.stepForm.get('status')?.setValue(StepStatusEnum.IDLE);
+        fixture.detectChanges();
+        expect(hostEl.querySelector('mat-chip')).toBeNull();
+      });
+
+      it('hides clone and delete controls in readonly mode', () => {
+        const hostEl = fixture.nativeElement as HTMLElement;
+        component.readonly = false;
+        fixture.detectChanges();
+
+        const editIcons = Array.from(
+          hostEl.querySelectorAll('.step-actions mat-icon'),
+        ).map(el => el.textContent?.trim());
+        expect(editIcons).toContain('content_copy');
+        expect(editIcons).toContain('delete');
+
+        component.readonly = true;
+        fixture.detectChanges();
+
+        const readonlyIcons = Array.from(
+          hostEl.querySelectorAll('.step-actions mat-icon'),
+        ).map(el => el.textContent?.trim());
+        expect(readonlyIcons).not.toContain('content_copy');
+        expect(readonlyIcons).not.toContain('delete');
+      });
+
+      it('hides the prompt variable form of a text step in readonly mode', () => {
+        const fb = TestBed.inject(FormBuilder);
+        const textFixture = TestBed.createComponent(GenericStepComponent);
+        const textComponent = textFixture.componentInstance;
+        textComponent.stepForm = fb.group({
+          stepId: ['text_step_readonly'],
+          type: [NodeTypes.GENERATE_TEXT],
+          status: ['idle'],
+          inputs: fb.group({
+            prompt: [''],
+            input_images: [null],
+            input_videos: [null],
+          }),
+          settings: fb.group({
+            model: ['gemini-3-flash-preview'],
+            temperature: [0.7],
+          }),
+          outputs: fb.group({
+            generated_text: [{type: 'text'}],
+          }),
+        });
+        textComponent.config = GENERATE_TEXT_STEP_CONFIG;
+        textComponent.stepIndex = 0;
+        textComponent.readonly = false;
+        textFixture.detectChanges();
+
+        const textHostEl = textFixture.nativeElement as HTMLElement;
+        expect(textHostEl.querySelector('.add-variable-form')).not.toBeNull();
+
+        textComponent.readonly = true;
+        textFixture.detectChanges();
+        expect(textHostEl.querySelector('.add-variable-form')).toBeNull();
+      });
+
+      function createTextStepWithVariable(): {
+        textFixture: ComponentFixture<GenericStepComponent>;
+        textComponent: GenericStepComponent;
+      } {
+        const fb = TestBed.inject(FormBuilder);
+        const textFixture = TestBed.createComponent(GenericStepComponent);
+        const textComponent = textFixture.componentInstance;
+        textComponent.stepForm = fb.group({
+          stepId: ['text_step_vars_readonly'],
+          type: [NodeTypes.GENERATE_TEXT],
+          status: ['idle'],
+          inputs: fb.group({
+            prompt: ['A landscape'],
+            input_images: [null],
+            input_videos: [null],
+          }),
+          settings: fb.group({
+            model: ['gemini-3-flash-preview'],
+            temperature: [0.7],
+          }),
+          outputs: fb.group({
+            generated_text: [{type: 'text'}],
+          }),
+        });
+        textComponent.config = GENERATE_TEXT_STEP_CONFIG;
+        textComponent.stepIndex = 0;
+        textComponent.readonly = false;
+        textFixture.detectChanges();
+        textComponent.addVariable('weather');
+        textComponent.inputModes['prompt'] = 'fixed';
+        textFixture.detectChanges();
+        return {textFixture, textComponent};
+      }
+
+      it('hides the unused prompt variable warning in readonly mode', () => {
+        const {textFixture, textComponent} = createTextStepWithVariable();
+        const textHostEl = textFixture.nativeElement as HTMLElement;
+        expect(textHostEl.querySelector('.variable-warning')).not.toBeNull();
+
+        textComponent.readonly = true;
+        textFixture.detectChanges();
+        expect(textHostEl.querySelector('.variable-warning')).toBeNull();
+      });
+
+      it('blocks prompt variable mutations in readonly mode', () => {
+        const {textComponent} = createTextStepWithVariable();
+        const promptControl = textComponent.stepForm.get('inputs.prompt');
+        const inputsBefore = JSON.stringify(textComponent.localConfig?.inputs);
+        textComponent.readonly = true;
+
+        textComponent.appendToPrompt('weather');
+        textComponent.removeVariable('weather');
+        textComponent.addVariable('season');
+        textComponent.newVariableName = 'mood';
+        textComponent.addCustomVariable();
+
+        expect(promptControl?.value).toBe('A landscape');
+        expect(JSON.stringify(textComponent.localConfig?.inputs)).toBe(
+          inputsBefore,
+        );
+      });
+
+      it('blocks toggleInputMode, onInputPortMouseUp, and onOutputPortMouseDown in readonly mode', () => {
+        component.readonly = true;
+        const portDropSpy = spyOn(component.portDrop, 'emit');
+        const portDragStartSpy = spyOn(component.portDragStart, 'emit');
+
+        component.inputModes['prompt'] = 'fixed';
+        component.stepForm.get('inputs.prompt')?.setValue('keep me');
+        component.toggleInputMode('prompt', 'linked');
+        expect(component.inputModes['prompt']).toBe('fixed');
+        expect(component.stepForm.get('inputs.prompt')?.value).toBe('keep me');
+
+        const mouseUpEvent = new MouseEvent('mouseup', {bubbles: true});
+        const mouseUpStopSpy = spyOn(mouseUpEvent, 'stopPropagation');
+        component.onInputPortMouseUp(mouseUpEvent, 'prompt');
+        expect(mouseUpStopSpy).toHaveBeenCalled();
+        expect(portDropSpy).not.toHaveBeenCalled();
+
+        const mouseDownEvent = new MouseEvent('mousedown', {bubbles: true});
+        const mouseDownStopSpy = spyOn(mouseDownEvent, 'stopPropagation');
+        component.onOutputPortMouseDown(mouseDownEvent, 'generated_image');
+        expect(mouseDownStopSpy).toHaveBeenCalled();
+        expect(portDragStartSpy).not.toHaveBeenCalled();
       });
     });
 
@@ -2667,6 +3012,208 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
         expect(trigger.menuOpen).toBeFalse();
         expect(queryMenuItems().length).toBe(0);
       }));
+    });
+  });
+
+  describe('step header drag cursor', () => {
+    const queryHeader = (): HTMLElement =>
+      fixture.debugElement.query(By.css('.step-header')).nativeElement;
+
+    it('should show the move cursor on the header when editable', () => {
+      component.readonly = false;
+      fixture.detectChanges();
+
+      expect(getComputedStyle(queryHeader()).cursor).toBe('move');
+    });
+
+    it('should not show the move cursor on the header when read-only', () => {
+      component.readonly = true;
+      fixture.detectChanges();
+
+      expect(getComputedStyle(queryHeader()).cursor).not.toBe('move');
+    });
+  });
+
+  describe('NB3 workflow parity and legacy upscale migration', () => {
+    it('gates 8K and NB3 settings properly', () => {
+      component.stepForm = fb.group({
+        stepId: ['nb3_step'],
+        type: ['image'],
+        status: ['idle'],
+        collapsed: [false],
+        inputs: fb.group({prompt: ['Hero scene']}),
+        settings: fb.group({
+          mode: ['generate_image'],
+          model: ['gemini-nano-banana-3'],
+          aspect_ratio: ['1:1'],
+          resolution: ['8K'],
+        }),
+        outputs: fb.group({}),
+      });
+      component.config = IMAGE_STEP_CONFIG;
+      component.ngOnChanges({
+        stepForm: {
+          currentValue: component.stepForm,
+          previousValue: null,
+          firstChange: false,
+          isFirstChange: () => false,
+        },
+      });
+      fixture.detectChanges();
+
+      const resSetting = component.localConfig.settings.find(
+        s => s.name === 'resolution',
+      );
+      expect(resSetting?.options?.map(o => o.value)).toEqual([
+        '1K',
+        '2K',
+        '4K',
+        '8K',
+      ]);
+      expect(component.stepForm.get('settings.resolution')?.value).toBe('8K');
+      expect(
+        component.localConfig.settings.find(s => s.name === 'thinking_level')
+          ?.hidden,
+      ).toBeFalse();
+      expect(
+        component.localConfig.settings
+          .find(s => s.name === 'thinking_level')
+          ?.options?.map(o => o.value),
+      ).toEqual([null, 'MINIMAL', 'LOW', 'MEDIUM', 'HIGH']);
+      expect(
+        component.localConfig.settings.find(s => s.name === 'background')
+          ?.hidden,
+      ).toBeFalse();
+      expect(
+        component.localConfig.settings.find(s => s.name === 'output_format')
+          ?.hidden,
+      ).toBeFalse();
+      expect(
+        component.localConfig.settings.find(
+          s => s.name === 'ultra_high_reference_detail',
+        )?.hidden,
+      ).toBeFalse();
+      expect(
+        component.localConfig.settings.find(s => s.name === 'image_search')
+          ?.hidden,
+      ).toBeFalse();
+      expect(
+        component.localConfig.settings.find(s => s.name === 'url_context')
+          ?.hidden,
+      ).toBeTrue();
+
+      // Switching to a non-NB3 model hides NB3-only settings
+      component.stepForm
+        .get('settings.model')
+        ?.setValue('gemini-3.1-flash-image');
+      expect(
+        component.localConfig.settings.find(s => s.name === 'thinking_level')
+          ?.hidden,
+      ).toBeTrue();
+      expect(
+        component.localConfig.settings.find(s => s.name === 'background')
+          ?.hidden,
+      ).toBeTrue();
+    });
+
+    it('shows non-blocking migration badge for legacy upscale_factor until upscale_resolution is chosen', () => {
+      component.stepForm = fb.group({
+        stepId: ['legacy_up'],
+        type: ['image'],
+        status: ['idle'],
+        collapsed: [false],
+        inputs: fb.group({input_image: [null]}),
+        settings: fb.group({
+          mode: ['upscale_image'],
+          upscale_factor: ['x2'],
+        }),
+        outputs: fb.group({}),
+      });
+      component.config = IMAGE_STEP_CONFIG;
+      component.ngOnChanges({
+        stepForm: {
+          currentValue: component.stepForm,
+          previousValue: null,
+          firstChange: false,
+          isFirstChange: () => false,
+        },
+      });
+      fixture.detectChanges();
+
+      expect(component.isLegacyUpscaleStep).toBeTrue();
+      expect(
+        component.stepForm.get('settings.upscale_resolution')?.value,
+      ).toBeNull();
+      expect(component.stepForm.get('settings.upscale_factor')?.value).toBe(
+        'x2',
+      );
+      expect(
+        fixture.nativeElement.querySelector(
+          '[data-testid="legacy-upscale-migration-badge"]',
+        ),
+      ).toBeTruthy();
+
+      component.stepForm.get('settings.upscale_resolution')?.setValue('4K');
+      fixture.detectChanges();
+      expect(component.isLegacyUpscaleStep).toBeFalse();
+      expect(
+        fixture.nativeElement.querySelector(
+          '[data-testid="legacy-upscale-migration-badge"]',
+        ),
+      ).toBeNull();
+      expect(
+        component.localConfig.settings.find(s => s.name === 'upscale_factor')
+          ?.hidden,
+      ).toBeTrue();
+    });
+
+    it('normalizes mixed-case/padded gemini-nano-banana-3 and enforces TRANSPARENT background PNG constraint on NB3 image steps', () => {
+      component.stepForm = fb.group({
+        stepId: ['nb3_constraints'],
+        type: ['image'],
+        status: ['idle'],
+        collapsed: [false],
+        inputs: fb.group({
+          prompt: ['Product cutout'],
+        }),
+        settings: fb.group({
+          mode: ['generate_image'],
+          model: ['  GEMINI-NANO-BANANA-3  '],
+          aspect_ratio: ['16:9'],
+          resolution: ['2K'],
+        }),
+        outputs: fb.group({}),
+      });
+      component.config = IMAGE_STEP_CONFIG;
+      component.ngOnChanges({
+        stepForm: {
+          currentValue: component.stepForm,
+          previousValue: null,
+          firstChange: false,
+          isFirstChange: () => false,
+        },
+      });
+      fixture.detectChanges();
+
+      // Mixed-case/padded NB3 ID normalizes to canonical NB3 model ID on init.
+      expect(component.stepForm.get('settings.model')?.value).toBe(
+        'gemini-nano-banana-3',
+      );
+
+      // TRANSPARENT background disables JPEG and normalizes JPEG -> PNG.
+      component.stepForm.get('settings.output_format')?.setValue('JPEG');
+      component.stepForm.get('settings.background')?.setValue('TRANSPARENT');
+      expect(component.stepForm.get('settings.output_format')?.value).toBe(
+        'PNG',
+      );
+      const fmtOpts = component.localConfig.settings.find(
+        s => s.name === 'output_format',
+      )?.options;
+      expect(fmtOpts?.find(o => o.value === 'JPEG')?.disabled).toBeTrue();
+
+      // Switching back to OPAQUE re-enables JPEG.
+      component.stepForm.get('settings.background')?.setValue('OPAQUE');
+      expect(fmtOpts?.find(o => o.value === 'JPEG')?.disabled).toBeFalse();
     });
   });
 });

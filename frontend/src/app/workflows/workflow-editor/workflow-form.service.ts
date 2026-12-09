@@ -25,7 +25,11 @@ import {
 } from '@angular/forms';
 import {BehaviorSubject, Observable, Subject} from 'rxjs';
 import {distinctUntilChanged, map, pairwise, startWith} from 'rxjs/operators';
-import {normalizeTextModelId} from '../../common/config/model-config';
+import {
+  DEFAULT_IMAGE_MODEL_ID,
+  normalizeImageModelId,
+  normalizeTextModelId,
+} from '../../common/config/model-config';
 import {STEP_CONFIGS_MAP} from '../shared/step-configs.map';
 import {isPortTypeCompatible} from '../utils/workflow-magnetic.util';
 import {
@@ -187,11 +191,17 @@ export class WorkflowFormService {
       delete rawInputs['input_audio'];
     }
     const rawSettings = {...(stepData.settings || {})};
+    const resolvedStepType = stepData.type || type;
     if (
-      (stepData.type || type) === NodeTypes.GENERATE_TEXT &&
+      resolvedStepType === NodeTypes.GENERATE_TEXT &&
       typeof rawSettings['model'] === 'string'
     ) {
       rawSettings['model'] = normalizeTextModelId(rawSettings['model']);
+    } else if (
+      resolvedStepType === NodeTypes.IMAGE &&
+      typeof rawSettings['model'] === 'string'
+    ) {
+      rawSettings['model'] = normalizeImageModelId(rawSettings['model']);
     }
     const safeStepData = {
       ...stepData,
@@ -809,20 +819,24 @@ export class WorkflowFormService {
         const newInputs = {...stepData.inputs};
         let changed = false;
 
-        const transformRef = (item: NodePort) => {
-          if (this.isUserInput(item) && item.output) {
-            const definitionId = outputIdMap.get(item.output);
-            const newName = outputNameMap.get(item.output);
-            if (definitionId) item._definitionId = definitionId;
-            item.output = newName ? newName : nameToLabel(item.output);
-            changed = true;
-          }
+        // Returns a transformed copy so the caller's workflow data is never mutated.
+        const transformRef = (item: NodePort): NodePort => {
+          if (!this.isUserInput(item) || !item.output) return item;
+          const definitionId = outputIdMap.get(item.output);
+          const newName = outputNameMap.get(item.output);
+          changed = true;
+          return {
+            ...item,
+            ...(definitionId ? {_definitionId: definitionId} : {}),
+            output: newName ? newName : nameToLabel(item.output),
+          };
         };
 
         Object.keys(newInputs).forEach(key => {
           const val = newInputs[key];
-          const values = Array.isArray(val) ? val : [val];
-          values.forEach(item => transformRef(item));
+          newInputs[key] = Array.isArray(val)
+            ? val.map(item => transformRef(item))
+            : transformRef(val);
         });
         if (changed) {
           stepData.inputs = newInputs;
@@ -1107,9 +1121,10 @@ export class WorkflowFormService {
       base.inputs = {[OUTPUT_FOLDER_INPUT_NAME]: null};
       base.settings = {
         mode: 'generate_image',
-        model: 'gemini-3.1-flash-image',
+        model: DEFAULT_IMAGE_MODEL_ID,
         aspect_ratio: '1:1',
         resolution: '1K',
+        upscale_resolution: '2K',
         brand_guidelines: false,
       };
     } else if (type === NodeTypes.LOOP) {

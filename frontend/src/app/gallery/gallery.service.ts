@@ -387,6 +387,8 @@ export class GalleryService implements OnDestroy {
 
   public mapUnifiedItem(item: any): GalleryItem {
     const metadata = item.metadata || {};
+    const pick = (a: string, b: string) =>
+      item[a] ?? item[b] ?? metadata[a] ?? metadata[b];
     const rawPromotions = (item.promotions ??
       metadata.promotions ??
       []) as Record<string, unknown>[];
@@ -446,6 +448,18 @@ export class GalleryService implements OnDestroy {
       thumbnailUris: item.thumbnailUris,
       presignedUrls: item.presignedUrls,
       presignedThumbnailUrls: item.presignedThumbnailUrls,
+      batchId: pick('batchId', 'batch_id') ?? null,
+      hasAlpha: Boolean(pick('hasAlpha', 'has_alpha') ?? false),
+      backgroundMode: pick('backgroundMode', 'background_mode') ?? null,
+      outputFormat: pick('outputFormat', 'output_format') ?? null,
+      thinkingLevel: pick('thinkingLevel', 'thinking_level') ?? null,
+      ultraHighReferenceDetail: Boolean(
+        pick('ultraHighReferenceDetail', 'ultra_high_reference_detail'),
+      ),
+      imageSearch: Boolean(pick('imageSearch', 'image_search')),
+      urlContext: Boolean(pick('urlContext', 'url_context')),
+      useBrandGuidelines: pick('useBrandGuidelines', 'use_brand_guidelines'),
+      enhancePrompt: pick('enhancePrompt', 'enhance_prompt'),
       metadata: metadata,
       mimeType:
         metadata.mimeType ||

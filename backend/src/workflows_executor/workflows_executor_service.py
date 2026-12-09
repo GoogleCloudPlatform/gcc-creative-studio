@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import asyncio
+import base64
 import functools
 import logging
 from collections.abc import Awaitable, Callable, Iterable
@@ -31,6 +32,15 @@ from src.common.schema.media_item_model import AssetRoleEnum
 from src.common.secret_redaction import install_secret_redaction
 from src.config.config_service import config_service
 from src.folders.repository.folder_repository import FolderRepository
+from src.images.nb3_generation_handlers import (
+    MAX_INLINE_IMAGE_BYTES,
+    inspect_image_header,
+)
+from src.images.nb3_upscale_handlers import normalize_to_png
+from src.images.nb3_validation import (
+    is_downscale_or_noop,
+    map_legacy_upscale_factor_to_tier,
+)
 from src.galleries.repository.unified_gallery_repository import (
     LOOP_MEDIA_ITEM,
     LOOP_SOURCE_ASSET,
@@ -291,12 +301,20 @@ def _may_have_created_job(status_code: int) -> bool:
 
 
 def _job_id_of(response: httpx.Response) -> Any:
-    """``id`` of a create-job answer; ``None`` if the body has none."""
+    """``id`` of a create-job answer (direct or ``items[0].id``); ``None`` otherwise."""
     try:
         data = response.json()
     except ValueError:
         return None
-    return data.get("id") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    direct_id = data.get("id")
+    if direct_id is not None:
+        return direct_id
+    items = data.get("items")
+    if isinstance(items, list) and items and isinstance(items[0], dict):
+        return items[0].get("id")
+    return None
 
 
 def _enum_text(value: Any) -> str | None:
@@ -325,7 +343,7 @@ class WorkflowsExecutorService:
     def __init__(self):
         self.backend_url = config_service.BACKEND_URL
         self.rest_client = RestClient(timeout=REST_CLIENT_TIMEOUT_SECONDS)
-        self.genai_client = GenAIModelSetup.init()
+        self.genai_client = GenAIModelSetup.get_global_client()
 
     def _normalize_asset_inputs(
         self,
@@ -425,6 +443,9 @@ class WorkflowsExecutorService:
         guard: StepIdempotencyGuard | None = None,
         json_body: dict[str, Any] | None = None,
         form_data: dict[str, str] | None = None,
+        prepare_json_body: (
+            Callable[[], Awaitable[dict[str, Any]]] | None
+        ) = None,
     ) -> int:
         """Creates a gen job on a backend endpoint and polls it to the end.
 
@@ -442,28 +463,37 @@ class WorkflowsExecutorService:
         """
         headers = self._auth_headers(authorization)
 
-        async def post_once() -> httpx.Response:
+        async def post_once(payload: dict[str, Any] | None) -> httpx.Response:
             if form_data is not None:
                 response = await self.rest_client.post(
                     url, data=form_data, headers=headers
                 )
             else:
                 response = await self.rest_client.post(
-                    url, json=json_body, headers=headers
+                    url, json=payload, headers=headers
                 )
             if response.status_code in _UNPROCESSED_STATUSES:
                 raise _UnprocessedAnswer(response)
             return response
 
         async def create_job() -> int:
+            payload = (
+                await prepare_json_body()
+                if prepare_json_body is not None
+                else json_body
+            )
             logger.info(
                 "Call backend with url: %s, body: %s",
                 url,
-                json_body if form_data is None else form_data,
+                (
+                    self._redact_inline_body(payload)
+                    if form_data is None
+                    else form_data
+                ),
             )
             try:
                 response = await call_with_l1_retry(
-                    post_once,
+                    functools.partial(post_once, payload),
                     retrying=l1_async_retrying(
                         predicate=never_processed,
                         max_total_seconds=CREATE_JOB_L1_MAX_SECONDS,
@@ -602,11 +632,16 @@ class WorkflowsExecutorService:
             status = data.get("status") if data else None
             if status == "completed":
                 return True
-            if status == "failed":
+            if status in ("failed", "stopped"):
+                default_err = (
+                    "Generation job was cancelled."
+                    if status == "stopped"
+                    else "Unknown error"
+                )
                 error_message = (
                     data.get("error_message")
                     or data.get("errorMessage")
-                    or "Unknown error"
+                    or default_err
                 )
                 raise job_failed_error(error_message)
             elapsed = loop.time() - start_time
@@ -865,6 +900,197 @@ class WorkflowsExecutorService:
         if output_folder_id is not None:
             body["folder_id"] = output_folder_id
 
+    @staticmethod
+    def _normalize_workflow_output_format(
+        output_format: Any,
+    ) -> str | None:
+        if not isinstance(output_format, str):
+            return None
+        upper = output_format.strip().upper()
+        if upper in ("PNG", "IMAGE/PNG"):
+            return "image/png"
+        if upper in ("JPEG", "JPG", "IMAGE/JPEG"):
+            return "image/jpeg"
+        if not upper or upper == "AUTO":
+            return None
+        return output_format
+
+    @staticmethod
+    def _redact_inline_body(
+        payload: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if not payload:
+            return payload
+        out = dict(payload)
+        val = out.get("inline_images_base64")
+        if isinstance(val, str):
+            out["inline_images_base64"] = f"<redacted:{len(val)}chars>"
+        elif isinstance(val, list):
+            out["inline_images_base64"] = [
+                (
+                    f"<redacted:{len(x)}chars>"
+                    if isinstance(x, str)
+                    else "<redacted>"
+                )
+                for x in val
+            ]
+        return out
+
+    @staticmethod
+    def _validate_image_record(record: dict[str, Any], label: str) -> None:
+        atype = str(
+            record.get("assetType") or record.get("asset_type") or ""
+        ).lower()
+        if atype in {"youtube_video", "generic_video", "generic_document"}:
+            raise invalid_input_error(f"{label} must be an image.")
+        mime = (
+            str(record.get("mimeType") or record.get("mime_type") or "")
+            .split(";")[0]
+            .strip()
+            .lower()
+        )
+        if mime and not mime.startswith("image/"):
+            raise invalid_input_error(
+                f"{label} has non-image MIME type ({mime})."
+            )
+
+    _NB3_UPPER_FIELDS = ("background", "thinking_level")
+    _NB3_BOOL_FLAGS = (
+        "ultra_high_reference_detail",
+        "google_search",
+        "image_search",
+        "url_context",
+    )
+
+    @staticmethod
+    def _apply_nb3_image_fields(body: dict[str, Any], **nb3: Any) -> None:
+        for key in WorkflowsExecutorService._NB3_UPPER_FIELDS:
+            if isinstance(val := nb3.get(key), str) and val.strip():
+                body[key] = val.strip().upper()
+        for key in WorkflowsExecutorService._NB3_BOOL_FLAGS:
+            if isinstance(flag := nb3.get(key), bool) and flag:
+                body[key] = True
+        if (val := nb3.get("output_format")) is not None:
+            body["output_format"] = val
+
+    async def _download_url_bytes(self, url: str, err_msg: str) -> bytes:
+        low = url.lower()
+        if low.startswith(
+            (
+                "https://www.youtube.com/",
+                "https://youtube.com/",
+                "https://youtu.be/",
+            )
+        ):
+            raise invalid_input_error("Referenced item must be an image.")
+        limit_err = invalid_input_error(
+            "Referenced image exceeds 50 MiB limit."
+        )
+        try:
+            if isinstance(self.rest_client, httpx.AsyncClient):
+                async with self.rest_client.stream("GET", url) as resp:
+                    if resp.status_code != 200:
+                        txt = (await resp.aread()).decode("utf-8", "replace")
+                        raise backend_error(resp.status_code, txt, err_msg)
+                    cl = resp.headers.get("content-length")
+                    if cl and cl.isdigit() and int(cl) > MAX_INLINE_IMAGE_BYTES:
+                        raise limit_err
+                    chunks, total = [], 0
+                    async for chunk in resp.aiter_bytes(65536):
+                        total += len(chunk)
+                        if total > MAX_INLINE_IMAGE_BYTES:
+                            raise limit_err
+                        chunks.append(chunk)
+                raw = b"".join(chunks)
+                if not raw:
+                    raise backend_error(502, "", err_msg)
+                return raw
+            resp = await self.rest_client.get(url)
+        except StepError:
+            raise
+        except Exception as exc:
+            raise to_step_error(exc) from exc
+        if resp.status_code != 200 or not resp.content:
+            raise backend_error(resp.status_code, resp.text, err_msg)
+        if len(resp.content) > MAX_INLINE_IMAGE_BYTES:
+            raise limit_err
+        return resp.content
+
+    @staticmethod
+    def _inspect_and_pack_image(
+        data: bytes, *, ensure_png: bool = False, encode_b64: bool = False
+    ) -> tuple[int, int, str | None]:
+        w, h, _, fmt = inspect_image_header(
+            data, max_bytes=MAX_INLINE_IMAGE_BYTES
+        )
+        if ensure_png and fmt != "PNG":
+            data, _, w, h, _ = normalize_to_png(
+                data, max_bytes=MAX_INLINE_IMAGE_BYTES
+            )
+            if len(data) > MAX_INLINE_IMAGE_BYTES:
+                raise ValueError("Normalized PNG exceeds 50 MiB limit.")
+        b64 = base64.b64encode(data).decode("ascii") if encode_b64 else None
+        return w, h, b64
+
+    async def _load_gallery_image_url(
+        self,
+        media_item_id: int,
+        media_index: int,
+        headers: dict[str, str],
+        label: str,
+        *,
+        require_url: bool = True,
+    ) -> tuple[dict[str, Any], str | None]:
+        if (
+            not isinstance(media_index, int)
+            or isinstance(media_index, bool)
+            or media_index < 0
+        ):
+            raise invalid_input_error(
+                f"Media index {media_index} out of range for {label}."
+            )
+        record = await self._fetch_media_record(
+            f"{self.backend_url}/api/gallery/item/{media_item_id}",
+            headers,
+            label,
+        )
+        self._validate_image_record(record, label)
+        urls = record.get("presignedUrls") or record.get("presigned_urls") or []
+        if (urls and media_index >= len(urls)) or (
+            (media_index > 0 or require_url) and not urls
+        ):
+            raise invalid_input_error(
+                f"Media index {media_index} out of range for {label}."
+            )
+        url = urls[media_index] if urls else None
+        if require_url and (not isinstance(url, str) or not url):
+            raise invalid_input_error(f"{label} has no downloadable URL.")
+        return record, url if isinstance(url, str) and url else None
+
+    def _base_imagen_body(
+        self,
+        workspace_id: int,
+        prompt: str,
+        model: str | None,
+        aspect_ratio: str | None,
+        brand_guidelines: bool,
+        resolution: str | None,
+        output_folder_id: int | None,
+        nb3_kwargs: dict[str, Any],
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "prompt": prompt,
+            "workspace_id": workspace_id,
+            "generation_model": model,
+            "aspect_ratio": aspect_ratio,
+            "use_brand_guidelines": brand_guidelines,
+            "number_of_media": 1,
+            "resolution": resolution,
+        }
+        self._apply_nb3_image_fields(body, **nb3_kwargs)
+        self._add_output_folder(body, output_folder_id)
+        return body
+
     async def _generate_image(
         self,
         workspace_id: int,
@@ -876,25 +1102,21 @@ class WorkflowsExecutorService:
         authorization: str | None = None,
         guard: StepIdempotencyGuard | None = None,
         output_folder_id: int | None = None,
+        **nb3_kwargs: Any,
     ) -> int:
         logger.info("Generate image execution")
-
-        url = self.backend_url + "/api/images/generate-images"
-
-        body = {
-            "prompt": prompt,
-            "workspace_id": workspace_id,
-            "generation_model": model,
-            "aspect_ratio": aspect_ratio,
-            "use_brand_guidelines": brand_guidelines,
-            "number_of_media": 1,
-            "resolution": resolution,
-        }
-        self._add_output_folder(body, output_folder_id)
-
-        # Creates the job and polls it for completion.
+        body = self._base_imagen_body(
+            workspace_id,
+            prompt,
+            model,
+            aspect_ratio,
+            brand_guidelines,
+            resolution,
+            output_folder_id,
+            nb3_kwargs,
+        )
         return await self._submit_job(
-            url,
+            self.backend_url + "/api/images/generate-images",
             authorization,
             json_body=body,
             missing_id_detail="Couldn't create image",
@@ -913,29 +1135,25 @@ class WorkflowsExecutorService:
         authorization: str | None = None,
         guard: StepIdempotencyGuard | None = None,
         output_folder_id: int | None = None,
+        **nb3_kwargs: Any,
     ) -> int:
         logger.info("Edit image execution")
-
-        url = self.backend_url + "/api/images/generate-images"
-
         media_items, asset_ids = self._normalize_asset_inputs(input_images)
+        body = self._base_imagen_body(
+            workspace_id,
+            prompt,
+            model,
+            aspect_ratio,
+            brand_guidelines,
+            resolution,
+            output_folder_id,
+            nb3_kwargs,
+        )
+        body["source_media_items"] = media_items
+        body["source_asset_ids"] = asset_ids
 
-        body = {
-            "prompt": prompt,
-            "workspace_id": workspace_id,
-            "generation_model": model,
-            "aspect_ratio": aspect_ratio,
-            "use_brand_guidelines": brand_guidelines,
-            "number_of_media": 1,
-            "source_media_items": media_items,
-            "source_asset_ids": asset_ids,
-            "resolution": resolution,
-        }
-        self._add_output_folder(body, output_folder_id)
-
-        # Creates the job and polls it for completion.
         return await self._submit_job(
-            url,
+            self.backend_url + "/api/images/generate-images",
             authorization,
             json_body=body,
             missing_id_detail="Couldn't edit image",
@@ -1427,6 +1645,56 @@ class WorkflowsExecutorService:
 
         return {"generated_audio": audio_id}
 
+    async def _resolve_upscale_source(
+        self,
+        *,
+        media_item_id: int | None,
+        media_index: int = 0,
+        source_asset_id: int | None,
+        authorization: str | None = None,
+        require_inline_b64: bool = False,
+    ) -> tuple[int, int, str | None]:
+        """Loads image dimensions (and optional PNG base64) for upscale."""
+        headers = self._auth_headers(authorization)
+        download_url: str | None = None
+        if media_item_id is not None:
+            _, download_url = await self._load_gallery_image_url(
+                media_item_id,
+                media_index,
+                headers,
+                f"gallery item {media_item_id}",
+                require_url=True,
+            )
+        elif source_asset_id is not None:
+            label = f"source asset {source_asset_id}"
+            record = await self._fetch_media_record(
+                f"{self.backend_url}/api/source_assets/{source_asset_id}",
+                headers,
+                label,
+            )
+            self._validate_image_record(record, label)
+            raw_url = record.get("presignedUrl") or record.get("presigned_url")
+            download_url = (
+                raw_url if isinstance(raw_url, str) and raw_url else None
+            )
+
+        if not download_url:
+            raise invalid_input_error(
+                "Could not determine input image URL for upscale sizing."
+            )
+        raw = await self._download_url_bytes(
+            download_url, "Failed to fetch image bytes for upscale sizing"
+        )
+        try:
+            return await asyncio.to_thread(
+                self._inspect_and_pack_image,
+                raw,
+                ensure_png=require_inline_b64,
+                encode_b64=require_inline_b64,
+            )
+        except ValueError as exc:
+            raise invalid_input_error(str(exc)) from exc
+
     async def _upscale_image(
         self,
         workspace_id: int,
@@ -1437,41 +1705,101 @@ class WorkflowsExecutorService:
         authorization: str | None = None,
         guard: StepIdempotencyGuard | None = None,
         output_folder_id: int | None = None,
+        *,
+        upscale_resolution: str | None = None,
+        migration_meta: dict[str, Any] | None = None,
     ) -> int:
+        _ = (enhance_input_image, image_preservation_factor)
         logger.info("Upscale image execution")
         media_items, asset_ids = self._normalize_asset_inputs(input_image)
 
-        source_asset_id = asset_ids[0] if asset_ids else None
         media_item_id = media_items[0]["media_item_id"] if media_items else None
+        media_index = media_items[0].get("media_index", 0) if media_items else 0
+        source_asset_id = (
+            asset_ids[0] if asset_ids and media_item_id is None else None
+        )
 
-        if not source_asset_id and not media_item_id:
+        if source_asset_id is None and media_item_id is None:
             raise invalid_input_error(
                 "Input image is required for Image Upscaling"
             )
+        if media_item_id is not None and (
+            not isinstance(media_index, int)
+            or isinstance(media_index, bool)
+            or media_index < 0
+        ):
+            raise invalid_input_error(
+                f"Media index {media_index} out of range for gallery item "
+                f"{media_item_id}."
+            )
 
-        url = self.backend_url + "/api/images/upload-upscale"
+        url = self.backend_url + "/api/images/clean-upscale"
 
-        data = {
-            "workspaceId": str(workspace_id),
-        }
-        if source_asset_id:
-            data["id"] = str(source_asset_id)
-        if media_item_id:
-            data["mediaItemId"] = str(media_item_id)
-        if upscale_factor:
-            data["upscaleFactor"] = upscale_factor
-        if enhance_input_image is not None:
-            data["enhance_input_image"] = str(enhance_input_image).lower()
-        if image_preservation_factor is not None:
-            data["image_preservation_factor"] = str(image_preservation_factor)
-        if output_folder_id is not None:
-            data["folderId"] = str(output_folder_id)
+        async def _prepare_body() -> dict[str, Any]:
+            require_inline = media_item_id is not None and media_index > 0
+            explicit_res = (
+                upscale_resolution
+                if isinstance(upscale_resolution, str) and upscale_resolution
+                else None
+            )
+            inline_b64: str | None = None
+            if explicit_res is not None and not require_inline:
+                target_resolution = explicit_res
+            else:
+                width, height, inline_b64 = await self._resolve_upscale_source(
+                    media_item_id=media_item_id,
+                    media_index=media_index,
+                    source_asset_id=source_asset_id,
+                    authorization=authorization,
+                    require_inline_b64=require_inline,
+                )
+                if explicit_res is not None:
+                    target_resolution = explicit_res
+                else:
+                    factor = (
+                        upscale_factor
+                        if isinstance(upscale_factor, str) and upscale_factor
+                        else "x2"
+                    )
+                    try:
+                        target_resolution = map_legacy_upscale_factor_to_tier(
+                            width, height, factor
+                        )
+                    except ValueError as exc:
+                        raise invalid_input_error(str(exc)) from exc
+                    if migration_meta is not None:
+                        migration_meta["legacy_upscale_migrated"] = True
+                        migration_meta["resolved_upscale_tier"] = (
+                            target_resolution
+                        )
+                try:
+                    if is_downscale_or_noop(width, height, target_resolution):
+                        raise invalid_input_error(
+                            f"Image ({width}x{height}) is already at or above "
+                            f"{target_resolution} resolution."
+                        )
+                except ValueError as exc:
+                    raise invalid_input_error(str(exc)) from exc
 
-        # Creates the job and polls it for completion.
+            body: dict[str, Any] = {
+                "workspace_id": workspace_id,
+                "target_resolution": target_resolution,
+            }
+            if media_item_id is not None:
+                if inline_b64 is not None:
+                    body["inline_images_base64"] = [inline_b64]
+                    body["parent_media_item_id"] = media_item_id
+                else:
+                    body["media_item_ids"] = [media_item_id]
+            elif source_asset_id is not None:
+                body["source_asset_ids"] = [source_asset_id]
+            self._add_output_folder(body, output_folder_id)
+            return body
+
         return await self._submit_job(
             url,
             authorization,
-            form_data=data,
+            prepare_json_body=_prepare_body,
             missing_id_detail="Couldn't create upscale job",
             guard=guard,
         )
@@ -1482,19 +1810,52 @@ class WorkflowsExecutorService:
         authorization: str | None = None,
         guard: StepIdempotencyGuard | None = None,
     ):
+        step_inputs = self._image_step_inputs(request)
         return await self._run_step(
             guard,
             functools.partial(
-                self._execute_image, request, authorization, guard
+                self._execute_image,
+                request,
+                authorization,
+                guard,
+                step_inputs=step_inputs,
             ),
-            step_inputs=self._image_step_inputs(request),
+            step_inputs=step_inputs,
         )
+
+    @classmethod
+    def _collect_nb3_step_kwargs(
+        cls,
+        request: ImageStepRequest,
+    ) -> dict[str, Any]:
+        """Collects explicitly set NB3 kwargs from step config."""
+        extras: dict[str, Any] = {}
+        cfg = request.config
+        for k, v in (
+            ("background", cfg.background),
+            ("thinking_level", cfg.thinking_level),
+        ):
+            if isinstance(v, str) and v.strip():
+                extras[k] = v.strip().upper()
+        if fmt := cls._normalize_workflow_output_format(cfg.output_format):
+            extras["output_format"] = fmt
+        for k, v in (
+            ("ultra_high_reference_detail", cfg.ultra_high_reference_detail),
+            ("google_search", cfg.google_search),
+            ("image_search", cfg.image_search),
+            ("url_context", cfg.url_context),
+        ):
+            if isinstance(v, bool) and v:
+                extras[k] = True
+        return extras
 
     async def _execute_image(
         self,
         request: ImageStepRequest,
         authorization: str | None = None,
         guard: StepIdempotencyGuard | None = None,
+        *,
+        step_inputs: dict[str, Any] | None = None,
     ) -> StepOutputs:
         logger.info("Execute unified image step, mode: %s", request.config.mode)
         mode = request.config.mode or "generate_image"
@@ -1508,6 +1869,7 @@ class WorkflowsExecutorService:
             aspect_ratio = request.config.aspect_ratio or "1:1"
             if aspect_ratio == "auto":
                 aspect_ratio = "1:1"
+            nb3_kwargs = self._collect_nb3_step_kwargs(request)
             image_id = await self._generate_image(
                 workspace_id=request.workspace_id,
                 prompt=request.inputs.prompt,
@@ -1518,6 +1880,7 @@ class WorkflowsExecutorService:
                 authorization=authorization,
                 guard=guard,
                 output_folder_id=output_folder_id,
+                **nb3_kwargs,
             )
             return {"generated_image": image_id}
 
@@ -1530,6 +1893,7 @@ class WorkflowsExecutorService:
                 raise invalid_input_error(
                     "Input images are required for Image Editing"
                 )
+            nb3_kwargs = self._collect_nb3_step_kwargs(request)
             image_id = await self._edit_image(
                 workspace_id=request.workspace_id,
                 prompt=request.inputs.prompt,
@@ -1541,6 +1905,7 @@ class WorkflowsExecutorService:
                 authorization=authorization,
                 guard=guard,
                 output_folder_id=output_folder_id,
+                **nb3_kwargs,
             )
             return {"generated_image": image_id}
 
@@ -1549,6 +1914,13 @@ class WorkflowsExecutorService:
                 raise invalid_input_error(
                     "Input image is required for Image Upscaling"
                 )
+            upscale_resolution = (
+                request.config.upscale_resolution
+                if isinstance(request.config.upscale_resolution, str)
+                and request.config.upscale_resolution
+                else None
+            )
+            migration_meta: dict[str, Any] = {}
             image_id = await self._upscale_image(
                 workspace_id=request.workspace_id,
                 input_image=request.inputs.input_image,
@@ -1558,8 +1930,18 @@ class WorkflowsExecutorService:
                 authorization=authorization,
                 guard=guard,
                 output_folder_id=output_folder_id,
+                upscale_resolution=upscale_resolution,
+                migration_meta=migration_meta,
             )
-            return {"generated_image": image_id}
+            outputs: StepOutputs = {"generated_image": image_id}
+            if migration_meta.get("legacy_upscale_migrated"):
+                resolved_tier = migration_meta["resolved_upscale_tier"]
+                outputs["legacy_upscale_migrated"] = True
+                outputs["resolved_upscale_tier"] = resolved_tier
+                if step_inputs is not None:
+                    step_inputs["legacy_upscale_migrated"] = True
+                    step_inputs["resolved_upscale_tier"] = resolved_tier
+            return outputs
 
         elif mode == "virtual_try_on":
             if not request.inputs.model_image:

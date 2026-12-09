@@ -30,6 +30,7 @@ import {
 } from '@angular/core';
 import {
   AudioTrackAnalysis,
+  JobStatus,
   MediaItem,
   SongStructureEntry,
   SongStructureSection,
@@ -101,6 +102,59 @@ export class MediaLightboxComponent
 
   get isImage(): boolean {
     return this.mediaItem?.mimeType?.startsWith('image/') ?? false;
+  }
+
+  resolveSelectedBatchTarget(): {
+    item: MediaItem | GalleryItem;
+    id: number;
+    mediaIndex: number;
+  } | null {
+    const item = this.mediaItem;
+    if (!item) {
+      return null;
+    }
+    const batchItems = (item as MediaItem).batchItems;
+    if (!Array.isArray(batchItems) || batchItems.length === 0) {
+      return {item, id: item.id, mediaIndex: this.selectedIndex};
+    }
+    const parentHasPresigned = Boolean(item.presignedUrls?.length);
+    const completedItems = batchItems.filter(
+      child =>
+        child.status === JobStatus.COMPLETED &&
+        (parentHasPresigned
+          ? Boolean(child.presignedUrls?.length)
+          : Boolean(child.presignedUrls?.length || child.gcsUris?.length)),
+    );
+    let cursor = 0;
+    for (const child of completedItems) {
+      const slideCount = parentHasPresigned
+        ? (child.presignedUrls?.length ?? 0)
+        : child.presignedUrls?.length || child.gcsUris?.length || 0;
+      if (
+        this.selectedIndex >= cursor &&
+        this.selectedIndex < cursor + slideCount
+      ) {
+        return {
+          item: child,
+          id: child.id,
+          mediaIndex: this.selectedIndex - cursor,
+        };
+      }
+      cursor += slideCount;
+    }
+    return {item, id: item.id, mediaIndex: this.selectedIndex};
+  }
+
+  get hasAlphaCheckerboard(): boolean {
+    const item = (this.resolveSelectedBatchTarget()?.item ?? this.mediaItem) as
+      | (GalleryItem & {backgroundMode?: string | null})
+      | undefined;
+    return Boolean(
+      item &&
+        !this.isVideo &&
+        !this.isAudio &&
+        (item.hasAlpha || item.backgroundMode?.toUpperCase() === 'TRANSPARENT'),
+    );
   }
 
   get showEditButton(): boolean {
@@ -256,7 +310,9 @@ export class MediaLightboxComponent
 
   get isInPersonalWorkspace(): boolean {
     return this.workspaceStateService.isPersonalItem(
-      this.mediaItem as GalleryItem | undefined,
+      (this.resolveSelectedBatchTarget()?.item ?? this.mediaItem) as
+        | GalleryItem
+        | undefined,
     );
   }
 
@@ -265,15 +321,27 @@ export class MediaLightboxComponent
   }
 
   openPromoteDialog(): void {
-    if (!this.mediaItem) {
+    const target = this.resolveSelectedBatchTarget();
+    if (!target || !this.mediaItem) {
       return;
     }
-    const item = this.mediaItem as GalleryItem;
+    const targetItem = target.item as GalleryItem;
+    const parentItem = this.mediaItem as GalleryItem;
     this.promoteLauncher
       .openPromoteDialog({
-        sourceWorkspaceId: item.workspaceId,
-        items: [{id: item.id, type: item.itemType || 'media_item'}],
-        itemLabel: item.titles?.[0] || item.prompt || 'Selected item',
+        sourceWorkspaceId: targetItem.workspaceId ?? parentItem.workspaceId,
+        items: [
+          {
+            id: target.id,
+            type: targetItem.itemType || parentItem.itemType || 'media_item',
+          },
+        ],
+        itemLabel:
+          targetItem.titles?.[0] ||
+          targetItem.prompt ||
+          parentItem.titles?.[0] ||
+          parentItem.prompt ||
+          'Selected item',
       })
       .subscribe(result => this.promoted.emit(result));
   }
@@ -287,10 +355,11 @@ export class MediaLightboxComponent
   }
 
   get canEditItemWorkspace(): boolean {
-    if (!this.mediaItem) {
+    const item = this.resolveSelectedBatchTarget()?.item ?? this.mediaItem;
+    if (!item) {
       return false;
     }
-    const wsId = this.mediaItem.workspaceId;
+    const wsId = item.workspaceId ?? this.mediaItem?.workspaceId;
     if (!wsId) {
       return this.workspaceStateService.canEditActiveWorkspace();
     }
@@ -436,17 +505,36 @@ export class MediaLightboxComponent
     this.isShareMenuOpen = !this.isShareMenuOpen;
   }
 
+  private resolveTargetFolderId(target: {
+    item: MediaItem | GalleryItem;
+    id: number;
+  }): number | null | undefined {
+    if (target.item.folderId !== undefined) {
+      return target.item.folderId;
+    }
+    if (
+      this.mediaItem &&
+      (target.item.workspaceId === undefined ||
+        target.item.workspaceId === this.mediaItem.workspaceId)
+    ) {
+      return this.mediaItem.folderId;
+    }
+    return null;
+  }
+
   openBatchMoveDialog(): void {
+    const target = this.resolveSelectedBatchTarget();
     const workspaceId =
+      target?.item.workspaceId ||
       this.mediaItem?.workspaceId ||
       this.workspaceStateService.getActiveWorkspaceId();
-    if (!workspaceId || !this.mediaItem) return;
+    if (!workspaceId || !this.mediaItem || !target) return;
 
     const dialogRef = this.dialog.open(MoveToFolderDialogComponent, {
       data: {
         workspaceId,
         itemCount: 1,
-        currentFolderId: this.mediaItem.folderId,
+        currentFolderId: this.resolveTargetFolderId(target),
       },
     });
 
@@ -459,10 +547,19 @@ export class MediaLightboxComponent
             result.destinationFolderId === null
               ? 'All Media'
               : result.destinationName || 'Folder';
-          this.executeMove(workspaceId, result.destinationFolderId, destName);
+          this.executeMove(
+            workspaceId,
+            result.destinationFolderId,
+            destName,
+            target,
+          );
         } else if (result.destinationWorkspaceId !== undefined) {
           const destName = result.destinationName || 'Workspace';
-          this.executeMoveToWorkspace(result.destinationWorkspaceId, destName);
+          this.executeMoveToWorkspace(
+            result.destinationWorkspaceId,
+            destName,
+            target,
+          );
         }
       });
   }
@@ -470,22 +567,32 @@ export class MediaLightboxComponent
   private executeMoveToWorkspace(
     destinationWorkspaceId: number,
     destinationName: string,
+    target = this.resolveSelectedBatchTarget(),
   ): void {
-    if (!this.mediaItem) return;
+    if (!this.mediaItem || !target) return;
 
-    const assetType = (this.mediaItem as GalleryItem).itemType || 'media_item';
+    const assetType =
+      (target.item as GalleryItem).itemType ||
+      (this.mediaItem as GalleryItem).itemType ||
+      'media_item';
     this.galleryService
-      .bulkMove(
-        [{id: this.mediaItem.id, type: assetType}],
-        destinationWorkspaceId,
-      )
+      .bulkMove([{id: target.id, type: assetType}], destinationWorkspaceId)
       .subscribe({
         next: () => {
           this.snackBar.open(`Moved to "${destinationName}"`, 'Close', {
             duration: 3000,
           });
-          this.mediaItem!.workspaceId = destinationWorkspaceId;
-          this.mediaItem!.folderId = undefined;
+          const destScope = this.workspaceStateService
+            .workspaces()
+            .find(w => w.id === destinationWorkspaceId)?.scope;
+          target.item.workspaceId = destinationWorkspaceId;
+          target.item.folderId = null;
+          (target.item as GalleryItem).workspaceScope = destScope;
+          if (target.id === this.mediaItem?.id) {
+            this.mediaItem.workspaceId = destinationWorkspaceId;
+            this.mediaItem.folderId = null;
+            (this.mediaItem as GalleryItem).workspaceScope = destScope;
+          }
           this.moved.emit(null);
         },
         error: err => {
@@ -498,17 +605,22 @@ export class MediaLightboxComponent
     workspaceId: number,
     destinationFolderId: number | null,
     destinationName: string,
+    target = this.resolveSelectedBatchTarget(),
   ): void {
-    if (!this.mediaItem || this.mediaItem.folderId === destinationFolderId)
-      return;
+    if (!this.mediaItem || !target) return;
+    const currentFolderId = this.resolveTargetFolderId(target);
+    if (currentFolderId === destinationFolderId) return;
 
-    const assetType = (this.mediaItem as any).itemType || 'media_item';
+    const assetType =
+      (target.item as GalleryItem).itemType ||
+      (this.mediaItem as GalleryItem).itemType ||
+      'media_item';
 
     this.folderService
       .moveItems({
         workspaceId,
-        mediaItemIds: assetType === 'media_item' ? [this.mediaItem.id] : [],
-        sourceAssetIds: assetType === 'source_asset' ? [this.mediaItem.id] : [],
+        mediaItemIds: assetType === 'media_item' ? [target.id] : [],
+        sourceAssetIds: assetType === 'source_asset' ? [target.id] : [],
         folderIds: [],
         destinationFolderId,
       })
@@ -519,7 +631,10 @@ export class MediaLightboxComponent
             'Close',
             {duration: 3000},
           );
-          this.mediaItem!.folderId = destinationFolderId;
+          target.item.folderId = destinationFolderId;
+          if (target.id === this.mediaItem?.id) {
+            this.mediaItem.folderId = destinationFolderId;
+          }
           this.moved.emit(destinationFolderId);
         },
         error: err => {
@@ -606,7 +721,8 @@ export class MediaLightboxComponent
   }
 
   copyLink(): void {
-    if (!this.mediaItem?.id) {
+    const target = this.resolveSelectedBatchTarget();
+    if (!target?.id) {
       handleErrorSnackbar(
         this.snackBar,
         {message: 'Cannot generate link: Media item has no ID.'},
@@ -616,9 +732,9 @@ export class MediaLightboxComponent
     }
 
     // Create a URL tree with the path and query parameters for the specific image
-    const urlTree = this.router.createUrlTree(['/gallery', this.mediaItem.id], {
+    const urlTree = this.router.createUrlTree(['/gallery', target.id], {
       queryParams: {
-        img_index: this.selectedIndex > 0 ? this.selectedIndex : null,
+        img_index: target.mediaIndex > 0 ? target.mediaIndex : null,
       },
     });
     // Serialize the tree to a relative path string (e.g., /gallery/123?img_index=2)
@@ -680,11 +796,12 @@ export class MediaLightboxComponent
   }
 
   seeMoreInfo(): void {
-    if (this.mediaItem?.id) {
+    const target = this.resolveSelectedBatchTarget();
+    if (target?.id) {
       const url = this.router.serializeUrl(
-        this.router.createUrlTree(['/gallery', this.mediaItem.id], {
+        this.router.createUrlTree(['/gallery', target.id], {
           queryParams: {
-            img_index: this.selectedIndex > 0 ? this.selectedIndex : null,
+            img_index: target.mediaIndex > 0 ? target.mediaIndex : null,
           },
         }),
       );
@@ -1085,14 +1202,27 @@ export class MediaLightboxComponent
   }
 
   openAssignTagsDialog(): void {
+    const target = this.resolveSelectedBatchTarget();
+    const targetItem = target?.item ?? this.mediaItem;
+    const assetType =
+      (targetItem as any)?.itemType ||
+      (this.mediaItem as any)?.itemType ||
+      'media_item';
+    const isDistinctChild = Boolean(
+      target && this.mediaItem && target.id !== this.mediaItem.id,
+    );
+    const existingRawTags = isDistinctChild
+      ? (targetItem as any)?.tags || []
+      : (targetItem as any)?.tags || (this.mediaItem as any)?.tags || [];
     const dialogRef = this.dialog.open(AssignTagsDialogComponent, {
       data: {
-        assetId: this.mediaItem?.id,
-        assetType: (this.mediaItem as any).itemType || 'media_item',
-        existingTags: ((this.mediaItem as any)?.tags || []).map((t: any) =>
+        assetId: target?.id ?? this.mediaItem?.id,
+        assetType,
+        existingTags: existingRawTags.map((t: any) =>
           typeof t === 'object' ? t.name : t,
         ),
         workspaceId:
+          targetItem?.workspaceId ??
           this.mediaItem?.workspaceId ??
           this.workspaceStateService.getActiveWorkspaceId(),
       },
@@ -1101,21 +1231,36 @@ export class MediaLightboxComponent
 
     dialogRef.afterClosed().subscribe(result => {
       if (result) {
-        if (this.mediaItem) {
+        if (target && this.mediaItem) {
           const workspaceId =
+            targetItem?.workspaceId ??
             this.mediaItem.workspaceId ??
             this.workspaceStateService.getActiveWorkspaceId();
           if (!workspaceId) return;
 
           this.tagsService
-            .bulkAssign(
-              workspaceId,
-              [this.mediaItem.id],
-              (this.mediaItem as any).itemType || 'media_item',
-              result,
-            )
+            .bulkAssign(workspaceId, [target.id], assetType, result)
             .subscribe({
               next: () => {
+                const existingByName = new Map<string, any>();
+                for (const tag of existingRawTags) {
+                  if (
+                    tag &&
+                    typeof tag === 'object' &&
+                    typeof tag.name === 'string'
+                  ) {
+                    existingByName.set(tag.name, tag);
+                  }
+                }
+                const updatedTags = result.map(
+                  (name: string) => existingByName.get(name) ?? {name},
+                );
+                if (targetItem) {
+                  (targetItem as any).tags = [...updatedTags];
+                }
+                if (target.id === this.mediaItem?.id && this.mediaItem) {
+                  (this.mediaItem as any).tags = [...updatedTags];
+                }
                 this.snackBar.open('Tags assigned successfully', 'Close', {
                   duration: 3000,
                 });

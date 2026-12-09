@@ -362,6 +362,47 @@ describe('WorkflowFormService', () => {
       expect(service.stepsArray.at(0).get('collapsed')?.value).toBeTrue();
       expect(service.stepsArray.at(1).get('collapsed')?.value).toBeFalse();
     });
+
+    it('does not mutate the workflow data passed to patchData', () => {
+      const data = {
+        id: 'wf-1',
+        name: 'Test Workflow',
+        description: '',
+        steps: [
+          {
+            stepId: 'user_input',
+            type: NodeTypes.USER_INPUT,
+            status: StepStatusEnum.IDLE,
+            inputs: {},
+            outputs: {},
+            settings: {
+              definitions: [
+                {id: 'def-1', name: 'User_Text_Input', type: 'text'},
+              ],
+            },
+          },
+          {
+            stepId: 'step_1',
+            type: NodeTypes.GENERATE_TEXT,
+            status: StepStatusEnum.IDLE,
+            inputs: {
+              prompt: {step: 'user_input', output: 'User_Text_Input'},
+              extra: [{step: 'user_input', output: 'User_Text_Input'}],
+            },
+            outputs: {},
+            settings: {},
+          },
+        ],
+      };
+      const before = structuredClone(data);
+
+      service.patchData(data);
+
+      expect(data).toEqual(before);
+      const promptRef = service.stepsArray.at(0).get('inputs.prompt')?.value;
+      expect(promptRef.output).toBe('User Text Input');
+      expect(promptRef._definitionId).toBe('def-1');
+    });
   });
 
   describe('Loop source cleanup', () => {
@@ -1010,6 +1051,81 @@ describe('WorkflowFormService', () => {
       expect(legacyTemplate.steps[0].settings['model']).toBe('gemini-2.5-pro');
       expect(legacyTemplate.steps[1].settings['model']).toBe(
         'gemini-2.5-flash',
+      );
+    });
+
+    it('defaults new Image steps to DEFAULT_IMAGE_MODEL_ID + 1K and normalizes mixed-case/padded gemini-nano-banana-3 on patchData', () => {
+      service.addStep(NodeTypes.IMAGE);
+      const created = service.stepsArray.at(0);
+      expect(created.get('settings.model')?.value).toBe('gemini-nano-banana-3');
+      expect(created.get('settings.resolution')?.value).toBe('1K');
+      expect(created.get('settings.upscale_resolution')?.value).toBe('2K');
+
+      service.initForm();
+      service.patchData({
+        name: 'Legacy Image & Upscale',
+        description: '',
+        steps: [
+          {
+            stepId: 'legacy_gen',
+            type: NodeTypes.IMAGE,
+            status: StepStatusEnum.IDLE,
+            position: {x: 0, y: 0},
+            collapsed: false,
+            inputs: {},
+            outputs: {},
+            settings: {
+              mode: 'generate_image',
+              model: 'gemini-3.1-flash-image',
+              aspect_ratio: '1:1',
+              resolution: '1K',
+            },
+          },
+          {
+            stepId: 'legacy_up',
+            type: NodeTypes.IMAGE,
+            status: StepStatusEnum.IDLE,
+            position: {x: 100, y: 0},
+            collapsed: false,
+            inputs: {},
+            outputs: {},
+            settings: {
+              mode: 'upscale_image',
+              upscale_factor: 'x4',
+            },
+          },
+          {
+            stepId: 'nb3_alias',
+            type: NodeTypes.IMAGE,
+            status: StepStatusEnum.IDLE,
+            position: {x: 200, y: 0},
+            collapsed: false,
+            inputs: {},
+            outputs: {},
+            settings: {
+              mode: 'generate_image',
+              model: '  GEMINI-NANO-BANANA-3  ',
+              aspect_ratio: '1:1',
+              resolution: '2K',
+            },
+          },
+        ],
+      });
+
+      expect(service.stepsArray.at(0).get('settings.model')?.value).toBe(
+        'gemini-3.1-flash-image',
+      );
+      expect(service.stepsArray.at(0).get('settings.resolution')?.value).toBe(
+        '1K',
+      );
+      expect(
+        service.stepsArray.at(1).get('settings.upscale_factor')?.value,
+      ).toBe('x4');
+      expect(
+        service.stepsArray.at(1).get('settings.upscale_resolution'),
+      ).toBeNull();
+      expect(service.stepsArray.at(2).get('settings.model')?.value).toBe(
+        'gemini-nano-banana-3',
       );
     });
   });

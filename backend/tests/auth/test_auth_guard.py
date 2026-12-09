@@ -199,6 +199,72 @@ class TestGetCurrentUser:
 
     @pytest.mark.anyio
     @patch("src.auth.auth_guard.auth.verify_id_token")
+    async def test_mixed_case_allowed_email_admits_lowercase_token_email(
+        self, mock_verify, mock_user_service, mock_request
+    ):
+        config_service.ALLOWED_EMAILS_STR = "Test@Example.COM"
+        mock_verify.return_value = {
+            "email": "test@example.com",
+            "name": "Test User",
+        }
+
+        user = await get_current_user(
+            request=mock_request,
+            token="valid_token",
+            user_service=mock_user_service,
+        )
+
+        assert user is not None
+
+    @pytest.mark.anyio
+    @patch("src.auth.auth_guard.auth.verify_id_token")
+    async def test_allowed_org_matches_hd_claim_case_insensitively(
+        self, mock_verify, mock_user_service, mock_request
+    ):
+        config_service.ALLOWED_ORGS_STR = "Example.com"
+        mock_verify.return_value = {
+            "email": "test@example.com",
+            "name": "Test User",
+            "hd": "EXAMPLE.COM",
+        }
+
+        user = await get_current_user(
+            request=mock_request,
+            token="valid_token",
+            user_service=mock_user_service,
+        )
+
+        assert user is not None
+
+    @pytest.mark.anyio
+    @patch("src.auth.auth_guard.auth.verify_id_token")
+    async def test_allowed_orgs_rejects_token_without_hd_claim(
+        self, mock_verify, mock_user_service, mock_request
+    ):
+        config_service.ALLOWED_ORGS_STR = "example.com"
+        mock_verify.return_value = {
+            "email": "test@example.com",
+            "name": "Test User",
+        }
+
+        with pytest.raises(HTTPException) as exc_info:
+            await get_current_user(
+                request=mock_request,
+                token="valid_token",
+                user_service=mock_user_service,
+            )
+
+        assert exc_info.value.status_code == 401
+
+    def test_allowlist_properties_are_lowercased_and_trimmed(self):
+        config_service.ALLOWED_EMAILS_STR = " Bob@X.com , ,alice@y.org"
+        config_service.ALLOWED_ORGS_STR = "Example.COM, other.org ,"
+
+        assert config_service.ALLOWED_EMAILS == {"bob@x.com", "alice@y.org"}
+        assert config_service.ALLOWED_ORGS == {"example.com", "other.org"}
+
+    @pytest.mark.anyio
+    @patch("src.auth.auth_guard.auth.verify_id_token")
     async def test_get_current_user_allowed_emails_fail(
         self, mock_verify, mock_user_service, mock_request, caplog
     ):
@@ -231,6 +297,40 @@ class TestGetCurrentUser:
             for r in caplog.records
             if r.name == "src.auth.auth_guard" and r.levelno == logging.WARNING
         ] == [logging.WARNING]
+
+    @pytest.mark.anyio
+    @patch("src.auth.auth_guard.auth.verify_id_token")
+    async def test_get_current_user_allowed_emails_and_orgs_case_insensitive(
+        self, mock_verify, mock_user_service, mock_request, mock_user
+    ):
+        config_service.ENVIRONMENT = "local"
+        config_service.ALLOWED_EMAILS_STR = "Partner@External.ORG"
+        config_service.ALLOWED_ORGS_STR = "Allowed.COM"
+        mock_user_service.create_user_if_not_exists.return_value = mock_user
+
+        mock_verify.return_value = {
+            "email": "partner@external.org",
+            "name": "Partner User",
+            "hd": "external.org",
+        }
+        result_email = await get_current_user(
+            request=mock_request,
+            token="valid_token",
+            user_service=mock_user_service,
+        )
+        assert result_email == mock_user
+
+        mock_verify.return_value = {
+            "email": "Teammate@Allowed.com",
+            "name": "Teammate User",
+            "hd": "ALLOWED.com",
+        }
+        result_org = await get_current_user(
+            request=mock_request,
+            token="valid_token",
+            user_service=mock_user_service,
+        )
+        assert result_org == mock_user
 
     @pytest.mark.anyio
     @patch("src.auth.auth_guard.id_token.verify_oauth2_token")

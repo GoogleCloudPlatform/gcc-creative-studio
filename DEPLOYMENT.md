@@ -133,7 +133,7 @@ Plan for roughly **20–40 minutes** of wall-clock time: the first `terraform ap
 
 | # | Banner | What happens | What you must do / know |
 | --- | --- | --- | --- |
-| 1 | Step 1 — Checking Prerequisites | Verifies `gcloud`, `git`; offers to install `jq`, `firebase-tools`, `uv`. | Answer `y` to the install prompts if needed. |
+| 1 | Step 1 — Checking Prerequisites | Verifies `gcloud`, `git`; offers to install `jq`, `firebase-tools`, `uv`; warns if the active `firebase` CLI account differs from `gcloud`. | Answer `y` to the install prompts if needed; run `firebase login --reauth` if warned of an account mismatch. |
 | 2 | Step 2 — Selecting Deployment Configuration Profile | Lists `~/.cstudio/profiles/*.cstudio_bootstrap.conf`. With no profiles it creates `default`. With a loaded profile it shows the 11 stored parameters. | `1..n` to load, `N` to create, `D` to delete. On a loaded profile: `Y` accept, `e` edit one property, `n` reject. `--profile <name>` skips the menu. |
 | 3 | Step 2 — Checking Terraform Installation | Installs Terraform 1.14.1 into `~/bin` if missing/older. | If it says "open a new terminal", do so and re-run. |
 | 4 | Step 3 — Configuring Google Cloud Project | Uses the stored project, else offers the active `gcloud` project, else asks for an existing/new project ID (+ billing account for a new one). | — |
@@ -151,7 +151,7 @@ Plan for roughly **20–40 minutes** of wall-clock time: the first `terraform ap
 | 16 | Step 13 — Triggering Initial Builds | Runs `cs-<env>-backend-trigger` and `cs-<env>-frontend-trigger` on the **current branch of the clone**. | Answer `y`. `--force-builds` skips the question, `--skip-builds` skips the builds. Monitor at `https://console.cloud.google.com/cloud-build/builds?project=<project>`. |
 | 17 | Step 14 — Executing Database Migrations & Initial Seeding | Waits for the backend build (≤ 30 min) or for a non-dummy image on the service (≤ 15 min). Creates `temp-db-bootstrap-job` from the live backend image inside the VPC subnet and runs `python -m bootstrap.bootstrap`: Alembic migrations, admin user, default public workspace, VTO assets and media templates. Deletes the job on success. | **The `gcloud` account you run the script with becomes the first ADMIN user** (`ADMIN_USER_EMAIL`). A failed job is **not fatal**: the job is left in place for inspection ([§6.6](#66-database-migrations--seeding-job-failed)). |
 | 18 | Step 15 — Automated Izumi Agent Deployment | Clones `genmedia-izumi-agent` at `v0.2.1` (override with `IZUMI_AGENT_BRANCH=<tag>`), builds and deploys it to Agent Engine in the deploy region through Cloud Build (running as `cs-trig-sa`), resolves the newest engine named `izumi-ads-x-agent`, stores its resource name in `agent_engine_resource_name`, waits for the backend build and **re-deploys the backend on the same image** so the new revision reads the fresh secrets. | A Cloud Build failure here is reported as a warning; re-run the script to retry. |
-| 19 | Step 16 — Deployment Complete | Prints the frontend (`https://<site>.web.app`) and backend URLs. | Builds may still be finishing; wait a few minutes. |
+| 19 | Step 16 — Deployment Complete | Verifies that the frontend Cloud Build finished cleanly (`verify_frontend_build`), then prints the frontend (`https://<site>.web.app`) and backend URLs plus an idle-cost pointer ([§5.5](#55-pausing-and-reducing-idle-costs-non-production-environments)). | Fails with the Cloud Build log URL if the frontend build failed. |
 
 #### Step 6 in detail — the manual items
 
@@ -269,6 +269,33 @@ Schema changes ship as Alembic migrations and are applied by Step 14's Cloud Run
 ### 5.4 Migrating a legacy (V1, public-IP) database
 
 Old deployments used a public-IP instance named `creative-studio-db-<hex>`. The script detects it automatically and offers the **safe migration flow**: export → dummy image → `terraform apply` → drop/recreate `creative_studio` on the new private instance → import → restart the backend. Everything about that flow (triggers, flags, caveats) is documented in [`infrastructure/README.md`](./infrastructure/README.md). The failure mode that bites in practice is covered in [§6.3](#63-migration-terraform-failed-half-way-and-the-source-database-can-no-longer-be-exported).
+
+### 5.5 Pausing and reducing idle costs (non-production environments)
+
+By default, Creative Studio keeps **Cloud SQL PostgreSQL running 24/7** (`activation_policy = "ALWAYS"`, `db-custom-2-7680` ZONAL) and keeps **`scaling_min_instances = 1`** on the backend Cloud Run service (`cs-<env>-backend`, 2 vCPU / 8 GiB in `infrastructure/app.tf`) so users never wait on cold starts and background media workers stay warm.
+
+For development, demo, or sandbox projects that are idle overnight or on weekends:
+
+1. **Pause and resume Cloud SQL compute:**
+   ```bash
+   # Stop Cloud SQL compute billing while idle (storage and backups continue to be billed)
+   gcloud sql instances patch <cs-env-db-hex> --activation-policy=NEVER --project=<project>
+
+   # Resume before using the app again
+   gcloud sql instances patch <cs-env-db-hex> --activation-policy=ALWAYS --project=<project>
+   ```
+   > [!NOTE]
+   > Re-running `terraform apply` resets the Cloud SQL `activation_policy` back to the Terraform default (`ALWAYS`). If your fork manages pause/resume via CLI or Cloud Scheduler and you want `terraform apply` to preserve the current state, add `settings[0].activation_policy` to `lifecycle { ignore_changes = [settings[0].disk_size, settings[0].activation_policy] }` in `infrastructure/modules/database/main.tf` (do not hardcode `activation_policy = "NEVER"`, which would stop the database right before Step 14 migrations).
+
+2. **Scale the backend Cloud Run service to zero (optional):**
+   ```bash
+   # Temporary CLI override (re-running terraform apply restores scaling_min_instances = 1)
+   gcloud run services update cs-<env>-backend \
+     --min-instances=0 --region=<region> --project=<project>
+   ```
+   To make scale-to-zero persistent across Terraform runs in a non-production fork, change `scaling_min_instances = 1` to `0` in `infrastructure/app.tf`. Expect cold starts of at least 30 s on the first request after idle periods (matching `startup_probe.initial_delay_seconds = 30` in `infrastructure/modules/compute/main.tf`), and note that Cloud Run's idle scale-down is not recommended for busy shared workspaces or long-running media/agent jobs.
+
+3. **Automating weekday schedules (optional):** For team sandboxes, pair the two `gcloud sql instances patch` commands above with Cloud Scheduler / Cloud Workflows (or the Cloud SQL Admin API) to stop the instance after business hours and start it before the workday begins.
 
 ---
 
@@ -440,7 +467,7 @@ Never rotate `agent_engine_user_auth_token_key` by hand: both sides must read th
 
 ### 6.10 *"Could not automatically fetch Firebase API Key"*
 
-Firebase is not linked to the project yet (Step 6 (b) not completed), `firebase login` is missing on a workstation, or the web app `cs-<env>-frontend` could not be created. Fix the cause and re-run; the step is idempotent.
+Firebase is not linked to the project yet (Step 6 (b) not completed), `firebase login` is missing on a workstation, the Firebase CLI is signed into a different Google account than `gcloud` (Step 1 checks `firebase login:list` against `gcloud config get-value account` and warns when they differ — fix the global default with `firebase login --reauth`, or `firebase logout <other-email> && firebase login`; note `firebase login:use` only scopes commands run inside `frontend/`), or the web app `cs-<env>-frontend` could not be created. Fix the cause and re-run; the step is idempotent.
 
 ### 6.11 The script picked up the wrong environment / state bucket
 
@@ -449,6 +476,8 @@ Step 5 auto-detects the **first** `<project>-cstudio-*-tfstate` bucket and propo
 ### 6.12 Organisation policy / region errors
 
 Errors mentioning `constraints/gcp.resourceLocations` (or a resource "not available in location") mean the chosen region is not allowed. Change profile property `[9] Deploy Region` and re-run — the script never hardcodes `us-central1`. The Izumi models run on Vertex AI's `global` endpoint; only the Agent Engine resource itself lives in the deploy region.
+
+- **Initial placeholder container (`us-docker.pkg.dev/cloudrun/container/hello`):** `infrastructure/app.tf` uses Google's public Cloud Run sample image only for the very first Cloud Run creation (before Cloud Build deploys the real image from your regional Artifact Registry; Terraform ignores subsequent image changes). Standard `constraints/gcp.resourceLocations` policies restrict where *your* project creates resources and do not block pulling Google's public sample image. If your organisation enforces VPC Service Controls or Binary Authorization that blocks external registries, push an initial placeholder image into your project's regional Artifact Registry (`<region>-docker.pkg.dev/<project>/cs-<env>-repo/...`) and deploy with a pinned `app_version`.
 
 ### 6.13 Export/import fails with an IAM binding error
 
@@ -466,7 +495,7 @@ terraform force-unlock <LOCK_ID>     # the ID is printed in the error message
 
 ### 6.15 Cloud Build pipelines fail or never start
 
-- The triggers fire on pushes to **exactly** the configured branch (`^<branch>$`) and the script runs them on the **current branch of the clone**; if Step 13 said "Could not parse ID", open the Cloud Build history to see why.
+- The triggers fire on pushes to **exactly** the configured branch (`^<branch>$`) and the script runs them on the **current branch of the clone**. Step 13 (`trigger_builds`) surfaces `gcloud builds triggers run` stderr directly if a trigger fails, and `bootstrap.sh` polls `BE_BUILD_ID` before database seeding and `FE_BUILD_ID` before completing Step 16 (printing the Cloud Build log URL if the frontend build fails).
 - The frontend pipeline reads the `FIREBASE_*` / `GOOGLE_CLIENT_ID` secrets at build time — if it fails on *"placeholder"* values, Step 12 did not complete; re-run.
 - The trigger service account is `cs-trig-sa@<project>.iam.gserviceaccount.com`; its IAM roles are managed by Terraform (`ci_cd.tf`). Re-running the script restores any role someone removed.
 - To re-run builds without touching anything else: `./bootstrap.sh --profile <name> --force-builds --skip-seeding`.

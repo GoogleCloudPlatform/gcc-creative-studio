@@ -17,7 +17,7 @@
 import {StepOutputReference} from '../../../workflow.models';
 
 interface Option {
-  value: string | number;
+  value: string | number | null;
   label: string;
   disabled?: boolean;
 }

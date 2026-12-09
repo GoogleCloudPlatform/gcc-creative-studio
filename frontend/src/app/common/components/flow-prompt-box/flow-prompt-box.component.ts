@@ -36,6 +36,8 @@ import {
   GenerationModelConfig,
   getSupportedModelDurations,
   isGeminiOmniModel,
+  isNanoBanana3Model,
+  ResolutionTier,
 } from '../../config/model-config';
 import {MatIconModule} from '@angular/material/icon';
 import {CommonModule} from '@angular/common';
@@ -71,7 +73,16 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   @Input() isLoading = false;
   @Input() prompt = '';
   @Input() aspectRatio = '16:9';
-  @Input() outputs = 1;
+  private _outputs = 1;
+  private outputsSignal = signal<number>(1);
+  @Input() set outputs(val: number) {
+    const normalized = val && val > 0 ? val : 1;
+    this._outputs = normalized;
+    this.outputsSignal.set(normalized);
+  }
+  get outputs(): number {
+    return this._outputs;
+  }
   @Input() aspectRatioOptions: {
     value: string;
     viewValue: string;
@@ -79,8 +90,17 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     icon?: string;
   }[] = [];
   @Input() modes: {value: string; icon: string; label: string}[] = [];
-  @Input() showRewrite = true;
+  @Input() showColorPicker = false;
+  @Input() isLoadingBrandColors = false;
   @Input() canEditReferenceImages = true;
+
+  private brandColorsSignal = signal<string[]>([]);
+  @Input() set brandColors(val: string[]) {
+    this.brandColorsSignal.set(Array.isArray(val) ? val : []);
+  }
+  get brandColors(): string[] {
+    return this.brandColorsSignal();
+  }
 
   private placeholderSignal = signal<string>('');
   @Input() set placeholder(val: string) {
@@ -131,6 +151,7 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     this._selectedGenerationModel = val;
     this.selectedGenerationModelSignal.set(val);
     this.updateSupportedResolutions();
+    this.clearExternalUrlIfUnsupported();
   }
   get selectedGenerationModel(): string {
     return this._selectedGenerationModel;
@@ -150,9 +171,10 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     return this.selectedMode();
   }
 
-  @Input() set resolution(val: '1K' | '2K' | '4K' | undefined) {
+  @Input() set resolution(val: ResolutionTier | undefined) {
     if (val) {
       this.selectedResolution.set(val);
+      this.syncOutputsForResolution();
     }
   }
   @Input() set duration(val: number | undefined) {
@@ -163,10 +185,9 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
 
   // --- outputs ---
   @Output() generateClicked = new EventEmitter<void>();
-  @Output() rewriteClicked = new EventEmitter<void>();
   @Output() modelSelected = new EventEmitter<any>();
   @Output() promptChanged = new EventEmitter<string>();
-  @Output() resolutionChanged = new EventEmitter<'1K' | '2K' | '4K'>();
+  @Output() resolutionChanged = new EventEmitter<ResolutionTier>();
   @Output() durationChanged = new EventEmitter<number>();
   @Output() aspectRatioChanged = new EventEmitter<string>();
   @Output() outputsChanged = new EventEmitter<number>();
@@ -197,6 +218,7 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   @Output() clearReferenceAudio = new EventEmitter<Event>();
   @Output() openVideoUrlInputForReference = new EventEmitter<void>();
   @Output() clearExternalUrl = new EventEmitter<void>();
+  @Output() colorPickerOpened = new EventEmitter<void>();
 
   @Input() image1Preview: string | null = null;
   @Input() image2Preview: string | null = null;
@@ -215,6 +237,12 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   private _externalUrl: string | null = null;
   private externalUrlSignal = signal<string | null>(null);
   @Input() set externalUrl(val: string | null) {
+    if (val && this.isNanoBanana3Selected()) {
+      this._externalUrl = null;
+      this.externalUrlSignal.set(null);
+      this.scheduleClearExternalUrl();
+      return;
+    }
     this._externalUrl = val;
     this.externalUrlSignal.set(val);
   }
@@ -226,9 +254,19 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   @ViewChild('modeMenu') modeMenu!: ElementRef;
   @ViewChild('settingsTrigger') settingsTrigger!: ElementRef;
   @ViewChild('settingsMenu') settingsMenu!: ElementRef;
+  @ViewChild('promptTextarea')
+  promptTextarea?: ElementRef<HTMLTextAreaElement>;
+  @ViewChild('colorPickerTrigger', {read: ElementRef})
+  colorPickerTrigger?: ElementRef<HTMLButtonElement>;
+  @ViewChild('colorPickerMenu')
+  colorPickerMenu?: ElementRef<HTMLDivElement>;
 
   private resolutionTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private durationTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private outputsTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private externalUrlTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private caretTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private isDestroyed = false;
   private hasInitialized = false;
 
   constructor(private eRef: ElementRef) {}
@@ -260,10 +298,29 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     ) {
       this.isSettingsMenuOpen.set(false);
     }
+
+    // Close Color Picker popover if clicked outside trigger and menu
+    if (
+      this.isColorPickerOpen() &&
+      this.colorPickerTrigger &&
+      !this.colorPickerTrigger.nativeElement.contains(event.target) &&
+      (!this.colorPickerMenu ||
+        !this.colorPickerMenu.nativeElement.contains(event.target))
+    ) {
+      this.isColorPickerOpen.set(false);
+    }
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.isColorPickerOpen()) {
+      this.isColorPickerOpen.set(false);
+      this.colorPickerTrigger?.nativeElement?.focus();
+    }
   }
 
   // All possible resolutions
-  readonly ALL_RESOLUTIONS: ('1K' | '2K' | '4K')[] = ['1K', '2K', '4K'];
+  readonly ALL_RESOLUTIONS: ResolutionTier[] = ['1K', '2K', '4K', '8K'];
 
   // --- Logic moved from VideoComponent ---
 
@@ -272,15 +329,18 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   // Menu open/close states
   isModeMenuOpen = signal<boolean>(false);
   isSettingsMenuOpen = signal<boolean>(false);
+  isColorPickerOpen = signal<boolean>(false);
+  isEyeDropperActive = signal<boolean>(false);
+  customColorHex = signal<string>('#4285F4');
   isSettingsDropdownOpen = signal<
     'aspect' | 'outputs' | 'model' | 'resolution' | 'duration' | null
   >(null);
   selectedMode = signal<string>('Text to Video');
   selectedPreset = signal<string>('');
-  selectedResolution = signal<'1K' | '2K' | '4K'>('1K');
+  selectedResolution = signal<ResolutionTier>('1K');
   selectedDuration = signal<number>(4);
 
-  supportedResolutions = signal<('1K' | '2K' | '4K')[]>([]);
+  supportedResolutions = signal<ResolutionTier[]>([]);
 
   // --- Computed Values ---
   isExtendVideo = computed(() => this.selectedMode() === 'Extend Video');
@@ -333,6 +393,23 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
       ),
   );
   hasResolutionOptions = computed(() => this.supportedResolutions().length > 0);
+  visibleResolutions = computed<ResolutionTier[]>(() => {
+    const supported = this.supportedResolutions();
+    return this.ALL_RESOLUTIONS.filter(
+      r => r !== '8K' || supported.includes('8K'),
+    );
+  });
+  is8kResolution = computed(() => this.selectedResolution() === '8K');
+  effectiveOutputs = computed(() =>
+    this.is8kResolution() ? 1 : this.outputsSignal(),
+  );
+  isNanoBanana3Selected = computed(() => {
+    const activeModel = this.getSelectedModelObject();
+    return isNanoBanana3Model(
+      activeModel?.value ?? this.selectedGenerationModelSignal(),
+    );
+  });
+  canUseExternalVideoUrl = computed(() => !this.isNanoBanana3Selected());
   hasDurationOptions = computed(
     () =>
       (this.getSelectedModelObject()?.capabilities?.supportedDurations ?? [])
@@ -347,6 +424,23 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     getYouTubeThumbnailUrl(this.youtubeVideoId()),
   );
 
+  normalizedBrandColors = computed<string[]>(() => {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const raw of this.brandColorsSignal()) {
+      const hex = this.normalizeHexColor(raw);
+      if (hex && !seen.has(hex)) {
+        seen.add(hex);
+        result.push(hex);
+      }
+    }
+    return result;
+  });
+
+  get supportsEyeDropper(): boolean {
+    return typeof window !== 'undefined' && 'EyeDropper' in window;
+  }
+
   // --- Lifecycle Hooks ---
   ngOnInit(): void {
     this.updateSupportedResolutions();
@@ -355,10 +449,18 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
+    if (
+      ('isLoading' in changes && this.isLoading) ||
+      ('showColorPicker' in changes && !this.showColorPicker)
+    ) {
+      this.isColorPickerOpen.set(false);
+    }
+
     const relevantKeys = [
       'mode',
       'selectedGenerationModel',
       'resolution',
+      'outputs',
       'duration',
       'image1Preview',
       'image2Preview',
@@ -372,6 +474,10 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
       this.updateSupportedResolutions();
     }
 
+    if ('resolution' in changes || 'outputs' in changes) {
+      this.syncOutputsForResolution();
+    }
+
     const isInitialChange =
       !this.hasInitialized ||
       changedRelevant.some(key => changes[key].isFirstChange());
@@ -379,11 +485,22 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.isDestroyed = true;
     if (this.resolutionTimeoutId) {
       clearTimeout(this.resolutionTimeoutId);
     }
     if (this.durationTimeoutId) {
       clearTimeout(this.durationTimeoutId);
+    }
+    if (this.outputsTimeoutId) {
+      clearTimeout(this.outputsTimeoutId);
+    }
+    if (this.externalUrlTimeoutId) {
+      clearTimeout(this.externalUrlTimeoutId);
+    }
+    if (this.caretTimeoutId) {
+      clearTimeout(this.caretTimeoutId);
+      this.caretTimeoutId = null;
     }
   }
 
@@ -420,12 +537,170 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   toggleModeMenu() {
     this.isModeMenuOpen.set(!this.isModeMenuOpen());
     this.isSettingsMenuOpen.set(false);
+    this.isColorPickerOpen.set(false);
   }
 
   toggleSettingsMenu() {
     this.isSettingsMenuOpen.set(!this.isSettingsMenuOpen());
     this.isModeMenuOpen.set(false);
+    this.isColorPickerOpen.set(false);
     this.isSettingsDropdownOpen.set(null); // Close inner dropdowns
+  }
+
+  toggleColorPicker(event?: Event): void {
+    event?.stopPropagation();
+    if (!this.showColorPicker || this.isLoading || this.isConcatenateVideo()) {
+      this.isColorPickerOpen.set(false);
+      return;
+    }
+    const nextOpen = !this.isColorPickerOpen();
+    this.isColorPickerOpen.set(nextOpen);
+    if (nextOpen) {
+      this.isModeMenuOpen.set(false);
+      this.isSettingsMenuOpen.set(false);
+      this.isSettingsDropdownOpen.set(null);
+      this.colorPickerOpened.emit();
+    }
+  }
+
+  normalizeHexColor(raw: unknown): string | null {
+    if (typeof raw !== 'string') {
+      return null;
+    }
+    const trimmed = raw.trim();
+    const match = /^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.exec(trimmed);
+    if (!match) {
+      return null;
+    }
+    const digits = match[1].toUpperCase();
+    const expanded =
+      digits.length === 3
+        ? digits
+            .split('')
+            .map(ch => ch + ch)
+            .join('')
+        : digits;
+    return `#${expanded}`;
+  }
+
+  onCustomColorInput(event: Event): void {
+    const target = event.target as HTMLInputElement | null;
+    const normalized = this.normalizeHexColor(target?.value);
+    if (normalized) {
+      this.customColorHex.set(normalized);
+    }
+  }
+
+  insertColorHex(rawHex: string): void {
+    if (this.isDestroyed || this.isLoading || this.isConcatenateVideo()) {
+      return;
+    }
+    const normalized = this.normalizeHexColor(rawHex);
+    if (!normalized) {
+      return;
+    }
+    const textarea = this.promptTextarea?.nativeElement;
+    const currentPrompt = this.prompt ?? '';
+    const start = Math.max(
+      0,
+      Math.min(
+        textarea?.selectionStart ?? currentPrompt.length,
+        currentPrompt.length,
+      ),
+    );
+    const end = Math.max(
+      start,
+      Math.min(textarea?.selectionEnd ?? start, currentPrompt.length),
+    );
+    const before = currentPrompt.slice(0, start);
+    const after = currentPrompt.slice(end);
+    const leadingSpace =
+      before.length > 0 && !/[\s([]$/.test(before) ? ' ' : '';
+    const trailingSpace =
+      after.length > 0 && !/^[\s.,!?;:)\]]/.test(after) ? ' ' : '';
+    const insertion = `${leadingSpace}${normalized}${trailingSpace}`;
+    const nextPrompt = `${before}${insertion}${after}`;
+    const caretPos = before.length + leadingSpace.length + normalized.length;
+
+    this.prompt = nextPrompt;
+    this.isColorPickerOpen.set(false);
+
+    if (textarea) {
+      textarea.value = nextPrompt;
+      textarea.focus();
+      textarea.setSelectionRange(caretPos, caretPos);
+    }
+
+    this.promptChanged.emit(nextPrompt);
+
+    if (textarea) {
+      if (this.caretTimeoutId) {
+        clearTimeout(this.caretTimeoutId);
+      }
+      this.caretTimeoutId = setTimeout(() => {
+        this.caretTimeoutId = null;
+        if (
+          !this.isDestroyed &&
+          textarea.value === nextPrompt &&
+          document.activeElement === textarea
+        ) {
+          textarea.setSelectionRange(caretPos, caretPos);
+        }
+      }, 0);
+    }
+  }
+
+  async openEyeDropper(): Promise<void> {
+    if (
+      !this.supportsEyeDropper ||
+      this.isEyeDropperActive() ||
+      this.isDestroyed ||
+      this.isLoading ||
+      this.isConcatenateVideo()
+    ) {
+      return;
+    }
+    const EyeDropperCtor = (
+      window as unknown as {
+        EyeDropper?: new () => {open: () => Promise<{sRGBHex?: string}>};
+      }
+    ).EyeDropper;
+    if (!EyeDropperCtor) {
+      return;
+    }
+
+    this.isEyeDropperActive.set(true);
+    try {
+      const eyeDropper = new EyeDropperCtor();
+      const result = await eyeDropper.open();
+      if (this.isDestroyed || this.isLoading || this.isConcatenateVideo()) {
+        return;
+      }
+      const normalized = this.normalizeHexColor(result?.sRGBHex);
+      if (normalized) {
+        this.customColorHex.set(normalized);
+        this.insertColorHex(normalized);
+      }
+    } catch (err: unknown) {
+      if (this.isDestroyed) {
+        return;
+      }
+      const errName =
+        err && typeof err === 'object' && 'name' in err
+          ? String((err as {name?: unknown}).name)
+          : '';
+      if (errName !== 'AbortError') {
+        this.snackBar.open(
+          'Unable to sample a color from the screen.',
+          'Close',
+          {duration: 3000},
+        );
+      }
+    } finally {
+      if (!this.isDestroyed) {
+        this.isEyeDropperActive.set(false);
+      }
+    }
   }
 
   // --- Select Handlers ---
@@ -445,12 +720,17 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     this.syncSelectedDuration(oldMode === mode);
   }
 
-  selectResolution(resolution: '1K' | '2K' | '4K', model?: any) {
+  selectResolution(resolution: ResolutionTier, model?: any) {
     if (!this.supportedResolutions().includes(resolution)) return;
 
     this.selectedResolution.set(resolution);
     this.resolutionChanged.emit(resolution);
     this.isSettingsDropdownOpen.set(null);
+
+    if (resolution === '8K' && this.outputs > 1) {
+      this.outputs = 1;
+      this.outputsChanged.emit(1);
+    }
 
     if (resolution !== '1K') {
       const longest = this.getSelectedModelDurations(model).at(-1);
@@ -488,8 +768,18 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   selectOutputs(count: number) {
-    this.outputsChanged.emit(count);
+    const effectiveCount =
+      this.is8kResolution() || this.isOmniModel() ? 1 : count;
+    this.outputs = effectiveCount;
+    this.outputsChanged.emit(effectiveCount);
     this.isSettingsDropdownOpen.set(null);
+  }
+
+  onOpenVideoUrlInputForReference(): void {
+    if (!this.canUseExternalVideoUrl() || this.externalUrl) {
+      return;
+    }
+    this.openVideoUrlInputForReference.emit();
   }
 
   // Triggered from internal dropdown
@@ -498,6 +788,14 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
       return;
     }
     this.isSettingsDropdownOpen.set(null);
+    if (
+      isNanoBanana3Model(model?.value ?? model?.viewValue) &&
+      this._externalUrl
+    ) {
+      this._externalUrl = null;
+      this.externalUrlSignal.set(null);
+      this.clearExternalUrl.emit();
+    }
     this.modelSelected.emit(model);
 
     this.updateSupportedResolutions(model);
@@ -509,8 +807,11 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   getSelectedModelObject(): GenerationModelConfig | undefined {
-    return this.generationModelsSignal().find(
-      m => m.viewValue === this.selectedGenerationModelSignal(),
+    const selected = this.selectedGenerationModelSignal();
+    const models = this.generationModelsSignal();
+    return (
+      models.find(m => m.viewValue === selected) ??
+      models.find(m => m.value === selected)
     );
   }
 
@@ -519,7 +820,7 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
     return isGeminiOmniModel(activeModel?.value || activeModel?.viewValue);
   }
 
-  getSelectedModelResolutions(model?: any): ('1K' | '2K' | '4K')[] {
+  getSelectedModelResolutions(model?: any): ResolutionTier[] {
     const activeModel = model || this.getSelectedModelObject();
     if (this.isExtendVideo()) {
       const smallest = activeModel?.capabilities?.supportedResolutions?.[0];
@@ -626,7 +927,9 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
       supported.length > 0 &&
       !supported.includes(this.selectedResolution())
     ) {
-      const fallbackResolution = supported[0];
+      const preferred = activeModel?.capabilities?.defaultResolution;
+      const fallbackResolution =
+        preferred && supported.includes(preferred) ? preferred : supported[0];
       this.selectedResolution.set(fallbackResolution);
       // Defer event emission to avoid ExpressionChangedAfterItHasBeenCheckedError in parent during change detection
       if (this.resolutionTimeoutId) clearTimeout(this.resolutionTimeoutId);
@@ -634,5 +937,34 @@ export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
         this.resolutionChanged.emit(fallbackResolution),
       );
     }
+  }
+
+  private syncOutputsForResolution(): void {
+    if (this.selectedResolution() === '8K' && this._outputs > 1) {
+      this.outputs = 1;
+      if (this.outputsTimeoutId) {
+        clearTimeout(this.outputsTimeoutId);
+      }
+      this.outputsTimeoutId = setTimeout(() => {
+        this.outputsChanged.emit(1);
+      });
+    }
+  }
+
+  private clearExternalUrlIfUnsupported(): void {
+    if (this.isNanoBanana3Selected() && this._externalUrl) {
+      this._externalUrl = null;
+      this.externalUrlSignal.set(null);
+      this.scheduleClearExternalUrl();
+    }
+  }
+
+  private scheduleClearExternalUrl(): void {
+    if (this.externalUrlTimeoutId) {
+      clearTimeout(this.externalUrlTimeoutId);
+    }
+    this.externalUrlTimeoutId = setTimeout(() => {
+      this.clearExternalUrl.emit();
+    });
   }
 }
