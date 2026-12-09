@@ -252,6 +252,27 @@ CANONICAL_BROWSER_PAYLOADS: list[tuple[str, str, dict]] = [
     ),
     (
         "POST",
+        "/api/images/clean-upscale",
+        {
+            "workspaceId": 1,
+            "targetResolution": "2K",
+            "sourceAssetIds": [5],
+        },
+    ),
+    (
+        "POST",
+        "/api/images/clean-upscale",
+        {
+            "workspaceId": 1,
+            "targetResolution": "4K",
+            "sourceMediaItems": [
+                {"mediaItemId": 9, "mediaIndex": 1, "role": "input"}
+            ],
+            "parentMediaItemId": 9,
+        },
+    ),
+    (
+        "POST",
         "/api/audios/generate",
         {
             "prompt": "Upbeat synth bed",

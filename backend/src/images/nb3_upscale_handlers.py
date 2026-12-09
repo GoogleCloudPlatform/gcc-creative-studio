@@ -74,11 +74,45 @@ class _UpscaleInputSpec:
     source_asset_id: int | None = None
     media_item_id: int | None = None
     media_index: int = 0
+    original_gcs_uri: str | None = None
     titles: list[str] | None = None
     descriptions: list[str] | None = None
 
 
 MAX_UPSCALE_BATCH_BYTES = 180 * 1024 * 1024
+
+_PRESET_ASPECT_RATIOS: tuple[tuple[bd.AspectRatioEnum, float], ...] = tuple(
+    (
+        enum_val,
+        float(enum_val.value.split(":")[0])
+        / float(enum_val.value.split(":")[1]),
+    )
+    for enum_val in bd.AspectRatioEnum
+    if ":" in enum_val.value
+)
+
+
+def _deduce_aspect_ratio(width: int, height: int) -> bd.AspectRatioEnum:
+    """Matches pixel dimensions to a preset AspectRatioEnum within 2%."""
+    if width <= 0 or height <= 0:
+        return bd.AspectRatioEnum.OTHER
+    actual = width / height
+    closest_enum, closest_val = min(
+        _PRESET_ASPECT_RATIOS,
+        key=lambda item: abs(item[1] - actual) / item[1],
+    )
+    if abs(actual - closest_val) / closest_val > 0.02:
+        return bd.AspectRatioEnum.OTHER
+    return closest_enum
+
+
+def _pick_slide_text(values: list[str] | None, idx: int) -> list[str] | None:
+    """Selects the metadata entry matching slide idx for single-image output."""
+    if not values:
+        return values
+    if 0 <= idx < len(values):
+        return [values[idx]]
+    return [values[0]]
 
 
 def decode_b64_bounded(raw: str) -> bytes:
@@ -215,6 +249,7 @@ async def start_clean_upscale_job(
     """Validates 1-14 inputs and queues independent Clean Upscale rows."""
     total_inputs = (
         len(request_dto.media_item_ids)
+        + len(request_dto.source_media_items)
         + len(request_dto.source_asset_ids)
         + len(request_dto.inline_images_base64)
     )
@@ -223,10 +258,14 @@ async def start_clean_upscale_job(
             400, detail="Clean upscale requires between 1 and 14 images."
         )
     db = service.media_repo.db
-    auth_m = list(request_dto.media_item_ids) + (
-        [request_dto.parent_media_item_id]
-        if request_dto.parent_media_item_id
-        else []
+    auth_m = (
+        list(request_dto.media_item_ids)
+        + [link.media_item_id for link in request_dto.source_media_items]
+        + (
+            [request_dto.parent_media_item_id]
+            if request_dto.parent_media_item_id
+            else []
+        )
     )
     await gw.ensure_can_reference_inputs(
         db,
@@ -249,7 +288,13 @@ async def start_clean_upscale_job(
         if request_dto.parent_media_item_id
         else None
     )
-    for mid in request_dto.media_item_ids:
+    media_targets: list[tuple[int, int]] = [
+        (mid, 0) for mid in request_dto.media_item_ids
+    ] + [
+        (link.media_item_id, link.media_index)
+        for link in request_dto.source_media_items
+    ]
+    for mid, m_idx in media_targets:
         it = await req_active_item(service.media_repo, mid)
         if not it.gcs_uris:
             raise HTTPException(
@@ -259,11 +304,19 @@ async def start_clean_upscale_job(
             raise HTTPException(
                 400, detail=f"Media item {mid} must be an image."
             )
+        if m_idx < 0 or m_idx >= len(it.gcs_uris):
+            raise HTTPException(
+                400,
+                detail=(
+                    f"Media index {m_idx} out of range for media item {mid}."
+                ),
+            )
         parent_it = parent_it or it
+        orig_uri = it.gcs_uris[m_idx]
         raw = await asyncio.to_thread(
             gcs_get_bytes,
             service.gcs_service,
-            it.gcs_uris[0],
+            orig_uri,
             f"media item {mid}",
         )
         if batch_bytes + len(raw) > MAX_UPSCALE_BATCH_BYTES:
@@ -273,8 +326,10 @@ async def start_clean_upscale_job(
         sp = _UpscaleInputSpec(
             *(await asyncio.to_thread(normalize_to_png, raw, max_bytes=None)),
             media_item_id=mid,
-            titles=it.titles,
-            descriptions=it.descriptions,
+            media_index=m_idx,
+            original_gcs_uri=orig_uri,
+            titles=_pick_slide_text(it.titles, m_idx),
+            descriptions=_pick_slide_text(it.descriptions, m_idx),
         )
         batch_bytes = _validate_upscale_spec(
             sp, request_dto.target_resolution, batch_bytes
@@ -306,6 +361,7 @@ async def start_clean_upscale_job(
         sp = _UpscaleInputSpec(
             *(await asyncio.to_thread(normalize_to_png, raw, max_bytes=None)),
             source_asset_id=aid,
+            original_gcs_uri=sa.gcs_uri,
             titles=titles,
             descriptions=sa.descriptions,
         )
@@ -323,11 +379,12 @@ async def start_clean_upscale_job(
         specs.append(sp)
 
     single = len(specs) == 1
-    explicit_parent = request_dto.parent_media_item_id or (
-        request_dto.media_item_ids[0]
-        if single and len(request_dto.media_item_ids) == 1
+    single_media_parent = (
+        specs[0].media_item_id
+        if single and specs[0].media_item_id is not None
         else None
     )
+    explicit_parent = request_dto.parent_media_item_id or single_media_parent
     lin = await rl.resolve_revision_lineage(
         db,
         user,
@@ -349,12 +406,15 @@ async def start_clean_upscale_job(
         "mime_type": bd.MimeTypeEnum.IMAGE_PNG,
         "model": bd.GenerationModelEnum.GEMINI_NANO_BANANA_3,
         "original_prompt": f"Clean Upscale ({request_dto.target_resolution})",
-        "aspect_ratio": bd.AspectRatioEnum.OTHER,
         "resolution": request_dto.target_resolution,
         "batch_id": batch_id,
     }
     per_row = [
         {
+            "aspect_ratio": _deduce_aspect_ratio(sp.width, sp.height),
+            "original_gcs_uris": (
+                [sp.original_gcs_uri] if sp.original_gcs_uri else []
+            ),
             "has_alpha": sp.has_alpha,
             "titles": sp.titles,
             "descriptions": sp.descriptions,
@@ -485,6 +545,9 @@ async def _execute_clean_upscale_batch(
                     {
                         "status": mm.JobStatusEnum.COMPLETED,
                         "gcs_uris": [uri],
+                        "original_gcs_uris": (
+                            [sp.original_gcs_uri] if sp.original_gcs_uri else []
+                        ),
                         "thumbnail_uris": [thumb],
                         "generation_time": time.monotonic() - t0,
                         "has_alpha": out_a,
