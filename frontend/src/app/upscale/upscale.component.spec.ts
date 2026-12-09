@@ -5,7 +5,7 @@
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
- * http://www.apache.org/licenses/LICENSE-2.0
+ *     http://www.apache.org/licenses/LICENSE-2.0
  *
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
@@ -17,35 +17,51 @@
 import {CUSTOM_ELEMENTS_SCHEMA, NO_ERRORS_SCHEMA} from '@angular/core';
 import {ComponentFixture, TestBed} from '@angular/core/testing';
 import {FormsModule} from '@angular/forms';
-import {MatCheckboxModule} from '@angular/material/checkbox';
 import {MatDialog} from '@angular/material/dialog';
-import {MatSliderModule} from '@angular/material/slider';
 import {MatSnackBar} from '@angular/material/snack-bar';
 import {NoopAnimationsModule} from '@angular/platform-browser/animations';
 import {Router} from '@angular/router';
-import {BehaviorSubject, of} from 'rxjs';
+import {BehaviorSubject, of, throwError} from 'rxjs';
 import {JobStatus, MediaItem} from '../common/models/media-item.model';
+import {NotificationService} from '../common/services/notification.service';
 import {PromoteLauncherService} from '../common/services/promote-launcher.service';
-import {SourceAssetService} from '../common/services/source-asset.service';
-import {GalleryService} from '../gallery/gallery.service';
+import {SearchService} from '../services/search/search.service';
 import {WorkspaceStateService} from '../services/workspace/workspace-state.service';
+import {useTestBedAppInjector} from '../testing/app-injector.testing';
 import {UpscaleComponent} from './upscale.component';
 
 describe('UpscaleComponent', () => {
   let component: UpscaleComponent;
   let fixture: ComponentFixture<UpscaleComponent>;
-  let mockSourceAssetService: any;
-  let mockWorkspaceStateService: any;
+  let mockSearchService: {
+    activeCleanUpscaleJob$: BehaviorSubject<MediaItem | null>;
+    startCleanUpscaleJob: jasmine.Spy;
+    clearActiveCleanUpscaleJob: jasmine.Spy;
+  };
+  let mockWorkspaceStateService: {
+    getTargetWorkspaceParam: jasmine.Spy;
+    isPersonalItem: jasmine.Spy;
+  };
   let promoteLauncherSpy: jasmine.SpyObj<PromoteLauncherService>;
+  let dialogSpy: jasmine.SpyObj<MatDialog>;
+  let notifySpy: jasmine.Spy;
   let activeUpscaleJobSubject: BehaviorSubject<MediaItem | null>;
 
   beforeEach(async () => {
     activeUpscaleJobSubject = new BehaviorSubject<MediaItem | null>(null);
-    mockSourceAssetService = {
-      activeUpscaleJob$: activeUpscaleJobSubject.asObservable(),
-      upscaleExistingAsset: jasmine
-        .createSpy('upscaleExistingAsset')
-        .and.returnValue(of({id: 901, status: 'processing'})),
+    mockSearchService = {
+      activeCleanUpscaleJob$: activeUpscaleJobSubject,
+      startCleanUpscaleJob: jasmine
+        .createSpy('startCleanUpscaleJob')
+        .and.returnValue(
+          of({
+            batchId: 'b-1',
+            items: [{id: 901, status: JobStatus.PROCESSING, gcsUris: []}],
+          }),
+        ),
+      clearActiveCleanUpscaleJob: jasmine
+        .createSpy('clearActiveCleanUpscaleJob')
+        .and.callFake(() => activeUpscaleJobSubject.next(null)),
     };
     mockWorkspaceStateService = {
       getTargetWorkspaceParam: jasmine
@@ -61,24 +77,16 @@ describe('UpscaleComponent', () => {
     );
     promoteLauncherSpy.getPromoteButtonLabel.and.returnValue('Promote...');
     promoteLauncherSpy.openPromoteDialog.and.returnValue(of());
+    dialogSpy = jasmine.createSpyObj<MatDialog>('MatDialog', ['open']);
 
     await TestBed.configureTestingModule({
       declarations: [UpscaleComponent],
-      imports: [
-        FormsModule,
-        NoopAnimationsModule,
-        MatCheckboxModule,
-        MatSliderModule,
-      ],
+      imports: [FormsModule, NoopAnimationsModule],
       providers: [
-        {provide: SourceAssetService, useValue: mockSourceAssetService},
-        {provide: GalleryService, useValue: {}},
+        {provide: SearchService, useValue: mockSearchService},
         {provide: WorkspaceStateService, useValue: mockWorkspaceStateService},
         {provide: PromoteLauncherService, useValue: promoteLauncherSpy},
-        {
-          provide: MatDialog,
-          useValue: jasmine.createSpyObj('MatDialog', ['open']),
-        },
+        {provide: MatDialog, useValue: dialogSpy},
         {
           provide: MatSnackBar,
           useValue: jasmine.createSpyObj('MatSnackBar', ['open']),
@@ -91,12 +99,15 @@ describe('UpscaleComponent', () => {
       schemas: [CUSTOM_ELEMENTS_SCHEMA, NO_ERRORS_SCHEMA],
     }).compileComponents();
 
+    useTestBedAppInjector();
+    notifySpy = spyOn(TestBed.inject(NotificationService), 'show');
     fixture = TestBed.createComponent(UpscaleComponent);
     component = fixture.componentInstance;
     fixture.detectChanges();
   });
 
-  it('should route upscale jobs to personal workspace while shared workspace is active', () => {
+  it('defaults to 2K target resolution and routes sourceAssetIds to personal workspace', () => {
+    expect(component.targetResolution()).toBe('2K');
     component.selectedAsset = {
       id: 42,
       gcsUri: 'gs://bucket/img.png',
@@ -104,42 +115,81 @@ describe('UpscaleComponent', () => {
       mimeType: 'image/png',
       aspectRatio: '1:1',
     } as any;
-    component.upscaleFactor = 'x2';
 
     component.startUpscale();
 
-    expect(
-      mockSourceAssetService.upscaleExistingAsset,
-    ).toHaveBeenCalledOnceWith(component.selectedAsset, {
-      upscaleFactor: 'x2',
-      enhance_input_image: component.enhanceInputImage,
-      image_preservation_factor: component.imagePreservationFactor,
+    expect(mockSearchService.startCleanUpscaleJob).toHaveBeenCalledOnceWith({
       workspaceId: 11,
+      targetResolution: '2K',
+      sourceAssetIds: [42],
     });
   });
 
-  it('includes parentMediaItemId when upscaling an existing media_item', () => {
+  it('sends sourceMediaItems with selected mediaIndex and parentMediaItemId for gallery items', () => {
+    component.setTargetResolution('4K');
     component.selectedAsset = {
       id: 42,
       itemType: 'media_item',
-      gcsUri: 'gs://bucket/gen.png',
+      mediaIndex: 2,
+      gcsUri: 'gs://bucket/gen-2.png',
       originalFilename: 'gen.png',
       mimeType: 'image/png',
       aspectRatio: '16:9',
     } as any;
-    component.upscaleFactor = 'x4';
 
     component.startUpscale();
 
-    expect(
-      mockSourceAssetService.upscaleExistingAsset,
-    ).toHaveBeenCalledOnceWith(component.selectedAsset, {
-      upscaleFactor: 'x4',
-      enhance_input_image: component.enhanceInputImage,
-      image_preservation_factor: component.imagePreservationFactor,
+    expect(mockSearchService.startCleanUpscaleJob).toHaveBeenCalledOnceWith({
       workspaceId: 11,
+      targetResolution: '4K',
+      sourceMediaItems: [{mediaItemId: 42, mediaIndex: 2, role: 'input'}],
       parentMediaItemId: 42,
     });
+  });
+
+  it('coalesces missing mediaIndex to 0 when selecting a raw MediaItem from dialog', () => {
+    dialogSpy.open.and.returnValue({
+      afterClosed: () =>
+        of({
+          id: 55,
+          gcsUris: ['gs://bucket/raw.png'],
+          presignedUrls: ['https://signed/raw.png'],
+          prompt: 'Raw item',
+          aspectRatio: 'other',
+        }),
+    } as any);
+
+    component.openUploaderDialog();
+    expect(mockSearchService.clearActiveCleanUpscaleJob).toHaveBeenCalled();
+
+    component.setTargetResolution('8K');
+    component.startUpscale();
+
+    expect(mockSearchService.startCleanUpscaleJob).toHaveBeenCalledOnceWith({
+      workspaceId: 11,
+      targetResolution: '8K',
+      sourceMediaItems: [{mediaItemId: 55, mediaIndex: 0, role: 'input'}],
+      parentMediaItemId: 55,
+    });
+  });
+
+  it('fails closed when workspaceId is null without calling startCleanUpscaleJob', () => {
+    mockWorkspaceStateService.getTargetWorkspaceParam.and.returnValue({
+      workspaceId: null,
+    });
+    component.selectedAsset = {
+      id: 42,
+      gcsUri: 'gs://bucket/img.png',
+      originalFilename: 'img.png',
+      mimeType: 'image/png',
+      aspectRatio: '1:1',
+    } as any;
+
+    component.startUpscale();
+
+    expect(mockSearchService.startCleanUpscaleJob).not.toHaveBeenCalled();
+    expect(component.isLoadingUpscale).toBeFalse();
+    expect(notifySpy).toHaveBeenCalled();
   });
 
   it('shows Promote CTA for personal completed upscale and launches dialog', () => {
@@ -169,5 +219,205 @@ describe('UpscaleComponent', () => {
       items: [{id: 888, type: 'media_item'}],
       itemLabel: 'Crisp upscaled banner',
     });
+  });
+
+  it('renders a non-zero height comparison container when completed aspectRatio is "other"', () => {
+    activeUpscaleJobSubject.next({
+      id: 889,
+      workspaceId: 10,
+      status: JobStatus.COMPLETED,
+      aspectRatio: 'other',
+      originalPresignedUrls: ['https://signed/before.png'],
+      presignedUrls: ['https://signed/after.png'],
+    } as MediaItem);
+    fixture.detectChanges();
+
+    const container = fixture.nativeElement.querySelector(
+      '.slider-comparison-container',
+    ) as HTMLElement | null;
+    expect(container).not.toBeNull();
+    const computed = window.getComputedStyle(container!);
+    expect(computed.aspectRatio).not.toBe('auto');
+    expect(container!.getBoundingClientRect().height).toBeGreaterThan(0);
+  });
+
+  it('preserves local original URL fallback and renders single-image fallback when original is absent', () => {
+    component.assetPair.original = {
+      name: 'Local photo',
+      url: 'https://signed/local-before.png',
+    };
+    activeUpscaleJobSubject.next({
+      id: 890,
+      workspaceId: 10,
+      status: JobStatus.COMPLETED,
+      aspectRatio: 'other',
+      gcsUris: [],
+      originalPresignedUrls: [],
+      presignedUrls: ['https://signed/after-1.png'],
+    } as MediaItem);
+    fixture.detectChanges();
+    expect(component.assetPair.original?.url).toBe(
+      'https://signed/local-before.png',
+    );
+    expect(
+      fixture.nativeElement.querySelector('.slider-comparison-container'),
+    ).not.toBeNull();
+
+    // Simulate remount where original is absent and backend returned no original URL.
+    component.assetPair.original = null;
+    activeUpscaleJobSubject.next({
+      id: 891,
+      workspaceId: 10,
+      status: JobStatus.COMPLETED,
+      aspectRatio: 'other',
+      gcsUris: [],
+      originalPresignedUrls: [],
+      presignedUrls: ['https://signed/after-2.png'],
+    } as MediaItem);
+    fixture.detectChanges();
+    const singleBox = fixture.nativeElement.querySelector(
+      '.single-upscaled-container',
+    ) as HTMLElement | null;
+    expect(singleBox).not.toBeNull();
+    expect(singleBox!.getBoundingClientRect().height).toBeGreaterThan(0);
+  });
+
+  it('retains selectedAsset after completion and preserves prior comparison on 400 validation error', () => {
+    const asset = {
+      id: 71,
+      gcsUri: 'gs://bucket/img.png',
+      originalFilename: 'img.png',
+      mimeType: 'image/png',
+      aspectRatio: '4:3',
+    } as any;
+    component.selectedAsset = asset;
+    activeUpscaleJobSubject.next({
+      id: 902,
+      workspaceId: 10,
+      status: JobStatus.COMPLETED,
+      originalPresignedUrls: ['https://signed/before.png'],
+      presignedUrls: ['https://signed/after-2k.png'],
+    } as MediaItem);
+    fixture.detectChanges();
+
+    expect(component.selectedAsset).toBe(asset);
+
+    mockSearchService.startCleanUpscaleJob.and.returnValue(
+      throwError(() => ({
+        error: {
+          detail:
+            'Image (1024x1024) is under 2K and cannot be upscaled directly to 8K; upscale to 2K or 4K first.',
+        },
+      })),
+    );
+    component.setTargetResolution('8K');
+    component.startUpscale();
+
+    expect(component.isLoadingUpscale).toBeFalse();
+    expect(component.assetPair.upscaled?.url).toBe(
+      'https://signed/after-2k.png',
+    );
+    expect(notifySpy).toHaveBeenCalled();
+  });
+
+  it('clears stale upscaled result on FAILED, STOPPED, null, and clearImage', () => {
+    activeUpscaleJobSubject.next({
+      id: 903,
+      workspaceId: 10,
+      status: JobStatus.COMPLETED,
+      originalPresignedUrls: ['https://signed/before.png'],
+      presignedUrls: ['https://signed/after.png'],
+    } as MediaItem);
+    fixture.detectChanges();
+    expect(component.assetPair.upscaled).not.toBeNull();
+
+    activeUpscaleJobSubject.next({
+      id: 904,
+      workspaceId: 10,
+      status: JobStatus.FAILED,
+      errorMessage: 'Upscale error',
+    } as MediaItem);
+    fixture.detectChanges();
+    expect(component.assetPair.upscaled).toBeNull();
+    expect(component.completedJobId).toBeNull();
+    expect(component.isLoadingUpscale).toBeFalse();
+
+    activeUpscaleJobSubject.next({
+      id: 905,
+      workspaceId: 10,
+      status: JobStatus.PROCESSING,
+    } as MediaItem);
+    expect(component.isLoadingUpscale).toBeTrue();
+
+    activeUpscaleJobSubject.next({
+      id: 905,
+      workspaceId: 10,
+      status: JobStatus.STOPPED,
+    } as MediaItem);
+    expect(component.isLoadingUpscale).toBeFalse();
+    expect(component.assetPair.upscaled).toBeNull();
+
+    component.isLoadingUpscale = true;
+    activeUpscaleJobSubject.next(null);
+    expect(component.isLoadingUpscale).toBeFalse();
+
+    component.clearImage(new MouseEvent('click'));
+    expect(mockSearchService.clearActiveCleanUpscaleJob).toHaveBeenCalled();
+  });
+
+  it('tracks upscaled natural dimensions separately from original and opens/destroys PhotoSwipe', () => {
+    activeUpscaleJobSubject.next({
+      id: 906,
+      workspaceId: 10,
+      status: JobStatus.COMPLETED,
+      prompt: 'Clean Upscale (4K)',
+      originalPresignedUrls: ['https://signed/before.png'],
+      presignedUrls: ['https://signed/after-4k.png'],
+    } as MediaItem);
+    fixture.detectChanges();
+
+    component.onUpscaledImageLoad({
+      target: {naturalWidth: 4096, naturalHeight: 2048},
+    } as unknown as Event);
+    // Smaller original image finishing afterward must NOT overwrite upscaledDimensions.
+    component.onPreviewOrOriginalImageLoad({
+      target: {naturalWidth: 1024, naturalHeight: 512},
+    } as unknown as Event);
+
+    expect(component.upscaledDimensions()).toEqual({width: 4096, height: 2048});
+    expect(component.aspectRatioValue).toBeCloseTo(2, 4);
+
+    const fakeLightbox = jasmine.createSpyObj('PhotoSwipeLightbox', [
+      'init',
+      'loadAndOpen',
+      'destroy',
+    ]);
+    const createSpy = spyOn(
+      component as unknown as {
+        createLightbox: (
+          src: string,
+          dims: {width: number; height: number},
+          alt: string,
+        ) => typeof fakeLightbox;
+      },
+      'createLightbox',
+    ).and.returnValue(fakeLightbox);
+
+    const zoomBtn = fixture.nativeElement.querySelector(
+      '#upscale-fullscreen-btn',
+    ) as HTMLButtonElement | null;
+    expect(zoomBtn).not.toBeNull();
+    zoomBtn!.click();
+
+    expect(createSpy).toHaveBeenCalledOnceWith(
+      'https://signed/after-4k.png',
+      {width: 4096, height: 2048},
+      'Clean Upscale (4K)',
+    );
+    expect(fakeLightbox.init).toHaveBeenCalledOnceWith();
+    expect(fakeLightbox.loadAndOpen).toHaveBeenCalledOnceWith(0);
+
+    component.ngOnDestroy();
+    expect(fakeLightbox.destroy).toHaveBeenCalledOnceWith();
   });
 });

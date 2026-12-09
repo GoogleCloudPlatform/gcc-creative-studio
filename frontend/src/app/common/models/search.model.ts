@@ -21,6 +21,7 @@ export interface CleanUpscaleRequest {
   workspaceId: number;
   targetResolution: '2K' | '4K' | '8K';
   mediaItemIds?: number[];
+  sourceMediaItems?: SourceMediaItemLink[];
   sourceAssetIds?: number[];
   inlineImagesBase64?: string[];
   folderId?: number | null;

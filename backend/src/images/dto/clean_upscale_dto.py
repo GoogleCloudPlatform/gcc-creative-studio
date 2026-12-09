@@ -18,6 +18,7 @@ from typing import Literal
 from pydantic import Field, PositiveInt, field_validator, model_validator
 
 from src.common.base_dto import BaseDto
+from src.common.schema.media_item_model import SourceMediaItemLink
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
 
 
@@ -27,10 +28,23 @@ class CleanUpscaleDto(BaseDto):
     workspace_id: PositiveInt
     target_resolution: Literal["2K", "4K", "8K"]
     media_item_ids: list[PositiveInt] = Field(default_factory=list)
+    source_media_items: list[SourceMediaItemLink] = Field(default_factory=list)
     source_asset_ids: list[PositiveInt] = Field(default_factory=list)
     inline_images_base64: list[str] = Field(default_factory=list)
     folder_id: PositiveInt | None = None
     parent_media_item_id: PositiveInt | None = None
+
+    @field_validator("source_media_items")
+    @classmethod
+    def validate_source_media_items(
+        cls, values: list[SourceMediaItemLink]
+    ) -> list[SourceMediaItemLink]:
+        for idx, link in enumerate(values):
+            if link.media_item_id <= 0:
+                raise ValueError(
+                    f"source_media_items[{idx}].media_item_id must be positive."
+                )
+        return values
 
     @field_validator("inline_images_base64")
     @classmethod
@@ -49,6 +63,7 @@ class CleanUpscaleDto(BaseDto):
     def validate_image_count(self) -> "CleanUpscaleDto":
         total = (
             len(self.media_item_ids)
+            + len(self.source_media_items)
             + len(self.source_asset_ids)
             + len(self.inline_images_base64)
         )

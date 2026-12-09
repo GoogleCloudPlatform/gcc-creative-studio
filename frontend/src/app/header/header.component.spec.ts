@@ -290,6 +290,27 @@ describe('HeaderComponent', () => {
       expect(component.generationMenuHovered).toBeTrue();
       expect(component.toolsMenuHovered).toBeTrue();
     }));
+
+    it('renders Image Upscaler in the Tools flyout and highlights Tools when /imagen-upscale is active', () => {
+      routerSpy.isActive.and.callFake(
+        (url: string) => url === '/imagen-upscale',
+      );
+      component.isDesktop = false;
+      component.onToolsEnter();
+      fixture.detectChanges();
+
+      const host: HTMLElement = fixture.nativeElement;
+      const upscaleTile = host.querySelector(
+        '[routerLink="/imagen-upscale"]',
+      ) as HTMLElement | null;
+      expect(upscaleTile).not.toBeNull();
+      expect(upscaleTile?.textContent).toContain('Image Upscaler');
+      expect(upscaleTile?.querySelector('.bg-gradient-to-r')).not.toBeNull();
+
+      const toolsButton = host.querySelector('button[aria-label="Tools"]');
+      const toolsPill = toolsButton?.closest('.rounded-\\[48px\\]');
+      expect(toolsPill?.querySelector('.bg-gradient-to-r')).not.toBeNull();
+    });
   });
 
   describe('desktop menu geometry (expanded)', () => {

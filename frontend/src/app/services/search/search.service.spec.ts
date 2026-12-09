@@ -238,6 +238,7 @@ describe('SearchService', () => {
           workspaceId: 7,
           targetResolution: '4K',
           mediaItemIds: [101],
+          sourceMediaItems: [{mediaItemId: 101, mediaIndex: 2, role: 'input'}],
           sourceAssetIds: [],
           folderId: null,
           parentMediaItemId: 101,
@@ -255,10 +256,209 @@ describe('SearchService', () => {
         workspaceId: 7,
         targetResolution: '4K',
         mediaItemIds: [101],
+        sourceMediaItems: [{mediaItemId: 101, mediaIndex: 2, role: 'input'}],
         parentMediaItemId: 101,
       });
       httpReq.flush({batchId: 'batch-1', items: [{id: 501, gcsUris: []}]});
     });
+
+    it('polls startCleanUpscaleJob until COMPLETED and supports clearActiveCleanUpscaleJob', fakeAsync(() => {
+      const emissions: Array<MediaItem | null> = [];
+      const sub = service.activeCleanUpscaleJob$.subscribe(item =>
+        emissions.push(item),
+      );
+
+      service
+        .startCleanUpscaleJob({
+          workspaceId: 7,
+          targetResolution: '2K',
+          sourceAssetIds: [55],
+        })
+        .subscribe();
+
+      const postReq = httpMock.expectOne(
+        `${environment.backendURL}/images/clean-upscale`,
+      );
+      postReq.flush({
+        batchId: 'batch-2',
+        items: [{id: 601, status: JobStatus.PROCESSING, gcsUris: []}],
+      });
+      expect(emissions[emissions.length - 1]?.status).toBe(
+        JobStatus.PROCESSING,
+      );
+
+      tick(2000);
+      const poll1 = httpMock.expectOne(
+        `${environment.backendURL}/gallery/item/601`,
+      );
+      poll1.flush({
+        id: 601,
+        status: JobStatus.COMPLETED,
+        gcsUris: ['gs://b/up.png'],
+        presignedUrls: ['https://signed/up.png'],
+        originalPresignedUrls: ['https://signed/orig.png'],
+      });
+
+      expect(emissions[emissions.length - 1]?.status).toBe(JobStatus.COMPLETED);
+      expect(notifySpy).toHaveBeenCalled();
+
+      tick(10000);
+      httpMock.expectNone(`${environment.backendURL}/gallery/item/601`);
+
+      service.clearActiveCleanUpscaleJob();
+      expect(emissions[emissions.length - 1]).toBeNull();
+      sub.unsubscribe();
+    }));
+
+    it('emits FAILED immediately when POST returns empty items', () => {
+      const emissions: Array<MediaItem | null> = [];
+      const sub = service.activeCleanUpscaleJob$.subscribe(item =>
+        emissions.push(item),
+      );
+
+      service
+        .startCleanUpscaleJob({
+          workspaceId: 7,
+          targetResolution: '2K',
+          sourceAssetIds: [55],
+        })
+        .subscribe();
+
+      const postReq = httpMock.expectOne(
+        `${environment.backendURL}/images/clean-upscale`,
+      );
+      postReq.flush({batchId: 'empty', items: []});
+
+      const last = emissions[emissions.length - 1];
+      expect(last?.status).toBe(JobStatus.FAILED);
+      expect(last?.errorMessage).toContain('without an output item');
+      expect(notifySpy).toHaveBeenCalled();
+      sub.unsubscribe();
+    });
+
+    it('stops polling cleanly on STOPPED status', fakeAsync(() => {
+      const emissions: Array<MediaItem | null> = [];
+      const sub = service.activeCleanUpscaleJob$.subscribe(item =>
+        emissions.push(item),
+      );
+
+      service
+        .startCleanUpscaleJob({
+          workspaceId: 7,
+          targetResolution: '4K',
+          sourceAssetIds: [55],
+        })
+        .subscribe();
+
+      httpMock
+        .expectOne(`${environment.backendURL}/images/clean-upscale`)
+        .flush({
+          batchId: 'batch-stop',
+          items: [{id: 602, status: JobStatus.PROCESSING, gcsUris: []}],
+        });
+
+      tick(2000);
+      httpMock
+        .expectOne(`${environment.backendURL}/gallery/item/602`)
+        .flush({id: 602, status: JobStatus.STOPPED, gcsUris: []});
+
+      expect(emissions[emissions.length - 1]?.status).toBe(JobStatus.STOPPED);
+      tick(10000);
+      httpMock.expectNone(`${environment.backendURL}/gallery/item/602`);
+      sub.unsubscribe();
+    }));
+
+    it('retries transient 503 poll errors up to 3 times before failing closed', fakeAsync(() => {
+      const emissions: Array<MediaItem | null> = [];
+      const sub = service.activeCleanUpscaleJob$.subscribe(item =>
+        emissions.push(item),
+      );
+
+      service
+        .startCleanUpscaleJob({
+          workspaceId: 7,
+          targetResolution: '2K',
+          sourceAssetIds: [55],
+        })
+        .subscribe();
+
+      httpMock
+        .expectOne(`${environment.backendURL}/images/clean-upscale`)
+        .flush({
+          batchId: 'batch-503',
+          items: [{id: 603, status: JobStatus.PROCESSING, gcsUris: []}],
+        });
+
+      tick(2000);
+      httpMock
+        .expectOne(`${environment.backendURL}/gallery/item/603`)
+        .flush(
+          {detail: 'Service unavailable'},
+          {status: 503, statusText: 'Service Unavailable'},
+        );
+      expect(emissions[emissions.length - 1]?.status).toBe(
+        JobStatus.PROCESSING,
+      );
+
+      tick(5000);
+      httpMock
+        .expectOne(`${environment.backendURL}/gallery/item/603`)
+        .flush(
+          {detail: 'Service unavailable'},
+          {status: 503, statusText: 'Service Unavailable'},
+        );
+      expect(emissions[emissions.length - 1]?.status).toBe(
+        JobStatus.PROCESSING,
+      );
+
+      tick(5000);
+      httpMock
+        .expectOne(`${environment.backendURL}/gallery/item/603`)
+        .flush(
+          {detail: 'Service unavailable'},
+          {status: 503, statusText: 'Service Unavailable'},
+        );
+      expect(emissions[emissions.length - 1]?.status).toBe(JobStatus.FAILED);
+      expect(emissions[emissions.length - 1]?.errorMessage).toBe(
+        'Service unavailable',
+      );
+      tick(10000);
+      httpMock.expectNone(`${environment.backendURL}/gallery/item/603`);
+      sub.unsubscribe();
+    }));
+
+    it('fails closed immediately on non-retryable 403 poll errors', fakeAsync(() => {
+      const emissions: Array<MediaItem | null> = [];
+      const sub = service.activeCleanUpscaleJob$.subscribe(item =>
+        emissions.push(item),
+      );
+
+      service
+        .startCleanUpscaleJob({
+          workspaceId: 7,
+          targetResolution: '2K',
+          sourceAssetIds: [55],
+        })
+        .subscribe();
+
+      httpMock
+        .expectOne(`${environment.backendURL}/images/clean-upscale`)
+        .flush({
+          batchId: 'batch-403',
+          items: [{id: 604, status: JobStatus.PROCESSING, gcsUris: []}],
+        });
+
+      tick(2000);
+      httpMock
+        .expectOne(`${environment.backendURL}/gallery/item/604`)
+        .flush({detail: 'Forbidden'}, {status: 403, statusText: 'Forbidden'});
+
+      expect(emissions[emissions.length - 1]?.status).toBe(JobStatus.FAILED);
+      expect(emissions[emissions.length - 1]?.errorMessage).toBe('Forbidden');
+      tick(10000);
+      httpMock.expectNone(`${environment.backendURL}/gallery/item/604`);
+      sub.unsubscribe();
+    }));
   });
 
   describe('startImagenPolling', () => {

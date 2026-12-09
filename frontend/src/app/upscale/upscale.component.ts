@@ -5,7 +5,7 @@
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
- * http://www.apache.org/licenses/LICENSE-2.0
+ *     http://www.apache.org/licenses/LICENSE-2.0
  *
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
@@ -14,30 +14,48 @@
  * limitations under the License.
  */
 
-import {Component, ChangeDetectorRef, OnInit, OnDestroy} from '@angular/core';
+import {
+  ChangeDetectorRef,
+  Component,
+  OnDestroy,
+  OnInit,
+  signal,
+} from '@angular/core';
 import {MatDialog} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
-import {Subject, Observable} from 'rxjs';
-import {takeUntil, distinctUntilChanged} from 'rxjs/operators';
-import {Router} from '@angular/router'; // Added Router
-import {ImageSelectorComponent} from '../common/components/image-selector/image-selector.component';
-import {
-  SourceAssetService,
-  SourceAssetResponseDto,
-} from '../common/services/source-asset.service';
-import {GalleryService} from '../gallery/gallery.service';
+import {Router} from '@angular/router';
+import PhotoSwipeLightbox from 'photoswipe/lightbox';
+import {Observable, Subject} from 'rxjs';
+import {distinctUntilChanged, takeUntil} from 'rxjs/operators';
 import {AssetTypeEnum} from '../admin/source-assets-management/source-asset.model';
-import {MediaItem, JobStatus} from '../common/models/media-item.model';
-import {handleErrorSnackbar} from '../utils/handleMessageSnackbar';
-import {WorkspaceStateService} from '../services/workspace/workspace-state.service';
+import {ImageSelectorComponent} from '../common/components/image-selector/image-selector.component';
+import {JobStatus, MediaItem} from '../common/models/media-item.model';
+import {CleanUpscaleRequest} from '../common/models/search.model';
 import {PromoteLauncherService} from '../common/services/promote-launcher.service';
-import {MatIconRegistry} from '@angular/material/icon';
-import {DomSanitizer, SafeResourceUrl} from '@angular/platform-browser';
+import {SourceAssetResponseDto} from '../common/services/source-asset.service';
+import {SearchService} from '../services/search/search.service';
+import {WorkspaceStateService} from '../services/workspace/workspace-state.service';
+import {handleErrorSnackbar} from '../utils/handleMessageSnackbar';
+import {
+  computeLightboxFallbackDimensions,
+  formatCssAspectRatio,
+  ImageDimensions,
+  resolveComparisonAspectRatio,
+} from './upscale.utils';
+
+export type UpscaleResolutionTier = '2K' | '4K' | '8K';
+
+export interface SelectedUpscaleAsset extends SourceAssetResponseDto {
+  itemType?: 'media_item' | 'source_asset';
+  isMediaItem?: boolean;
+  mediaIndex?: number;
+}
 
 interface UploadedAsset {
   name: string;
   url: string;
 }
+
 interface AssetPair {
   original: UploadedAsset | null;
   upscaled: UploadedAsset | null;
@@ -53,38 +71,38 @@ export class UpscaleComponent implements OnInit, OnDestroy {
   assetPair: AssetPair = {original: null, upscaled: null};
   isLoadingUpscale = false;
   sliderValue = 50;
-  showErrorOverlay = true; // Controls visibility of the error overlay
+  showErrorOverlay = true;
   readonly assetType = AssetTypeEnum.GENERIC_IMAGE;
   public readonly JobStatus = JobStatus;
 
-  // New properties for selection
-  upscaleFactor = '2x';
-  upscaleFactors: string[] = ['2x', '3x', '4x'];
+  readonly resolutionTiers: ReadonlyArray<UpscaleResolutionTier> = [
+    '2K',
+    '4K',
+    '8K',
+  ];
+  readonly targetResolution = signal<UpscaleResolutionTier>('2K');
+  readonly measuredAspectRatio = signal<number | null>(null);
+  readonly upscaledDimensions = signal<ImageDimensions | null>(null);
 
-  enhanceInputImage = false;
-  imagePreservationFactor: number | null = null;
-
-  selectedAsset: SourceAssetResponseDto | null = null;
-  completedJobId: number | null = null; // Track completed job ID
+  selectedAsset: SelectedUpscaleAsset | null = null;
+  completedJobId: number | null = null;
   completedJob: MediaItem | null = null;
 
-  private destroy$ = new Subject<void>();
+  private readonly destroy$ = new Subject<void>();
+  private lightbox: PhotoSwipeLightbox | null = null;
 
-  // 1. Unified job stream for the full-screen overlay
   activeUpscaleJob$: Observable<MediaItem | null>;
 
   constructor(
     private dialog: MatDialog,
     private cdr: ChangeDetectorRef,
-    private sourceAssetService: SourceAssetService,
-    private galleryService: GalleryService,
+    private searchService: SearchService,
     private _snackBar: MatSnackBar,
     private router: Router,
     private workspaceStateService: WorkspaceStateService,
     private promoteLauncher: PromoteLauncherService,
   ) {
-    // Initialize the combined job stream
-    this.activeUpscaleJob$ = this.sourceAssetService.activeUpscaleJob$;
+    this.activeUpscaleJob$ = this.searchService.activeCleanUpscaleJob$;
   }
 
   get isCompletedInPersonalWorkspace(): boolean {
@@ -93,6 +111,17 @@ export class UpscaleComponent implements OnInit, OnDestroy {
 
   get promoteButtonLabel(): string {
     return this.promoteLauncher.getPromoteButtonLabel();
+  }
+
+  get aspectRatioValue(): number {
+    return resolveComparisonAspectRatio(
+      this.measuredAspectRatio(),
+      this.assetPair.aspectRatio,
+    );
+  }
+
+  get comparisonAspectRatioCss(): string {
+    return formatCssAspectRatio(this.aspectRatioValue);
   }
 
   openPromoteDialog(): void {
@@ -110,73 +139,72 @@ export class UpscaleComponent implements OnInit, OnDestroy {
   }
 
   ngOnInit(): void {
-    /**
-     * 2. Subscribe to job changes to update the local component state
-     * This handles the image comparison view logic.
-     */
     this.activeUpscaleJob$
       .pipe(
         takeUntil(this.destroy$),
         distinctUntilChanged(
           (prev, curr) =>
-            prev?.id === curr?.id && prev?.status === curr?.status,
+            prev?.id === curr?.id &&
+            prev?.status === curr?.status &&
+            prev?.presignedUrls?.[0] === curr?.presignedUrls?.[0] &&
+            prev?.originalPresignedUrls?.[0] ===
+              curr?.originalPresignedUrls?.[0],
         ),
       )
       .subscribe(activeJob => {
-        if (activeJob) {
-          // Sync local loading state
-          this.isLoadingUpscale = activeJob.status === JobStatus.PROCESSING;
-
-          if (activeJob.status === JobStatus.COMPLETED) {
-            // Reset error overlay for future jobs
-            this.showErrorOverlay = true;
-            this.completedJobId = activeJob.id; // Store job ID
-            this.completedJob = activeJob;
-
-            const originalUrl =
-              activeJob.originalPresignedUrls &&
-              activeJob.originalPresignedUrls.length > 0
-                ? activeJob.originalPresignedUrls[0]
-                : (activeJob as any).url; // Fallback if needed
-
-            const upscaledUrl =
-              activeJob.presignedUrls && activeJob.presignedUrls.length > 0
-                ? activeJob.presignedUrls[0]
-                : (activeJob as any).url;
-
-            this.assetPair.original = {
-              name: 'Original Image',
-              url: originalUrl,
-            };
-            this.assetPair.upscaled = {
-              name: 'Upscaled Image',
-              url: upscaledUrl,
-            };
-            this.assetPair.aspectRatio = activeJob.aspectRatio;
-
-            // Clear selected asset as we now have the result
-            this.selectedAsset = null;
-          } else if (activeJob.status === JobStatus.FAILED) {
-            this.isLoadingUpscale = false;
-            this.showErrorOverlay = false;
-            this.completedJobId = null;
-            this.completedJob = null;
-
-            if (activeJob.errorMessage) {
-              handleErrorSnackbar(
-                this._snackBar,
-                {message: activeJob.errorMessage},
-                'Upscale Failed',
-              );
-            }
-          }
-
+        if (!activeJob) {
+          this.isLoadingUpscale = false;
           this.cdr.detectChanges();
+          return;
         }
+
+        this.isLoadingUpscale = activeJob.status === JobStatus.PROCESSING;
+
+        if (activeJob.status === JobStatus.COMPLETED) {
+          this.showErrorOverlay = true;
+          this.completedJobId = activeJob.id;
+          this.completedJob = activeJob;
+          this.destroyLightbox();
+
+          const originalUrl =
+            activeJob.originalPresignedUrls?.[0] ||
+            this.assetPair.original?.url ||
+            '';
+          const upscaledUrl = activeJob.presignedUrls?.[0] || '';
+
+          this.assetPair.original = originalUrl
+            ? {
+                name: this.assetPair.original?.name || 'Original Image',
+                url: originalUrl,
+              }
+            : null;
+          this.assetPair.upscaled = upscaledUrl
+            ? {
+                name: 'Upscaled Image',
+                url: upscaledUrl,
+              }
+            : null;
+          this.assetPair.aspectRatio =
+            activeJob.aspectRatio || this.assetPair.aspectRatio;
+        } else if (
+          activeJob.status === JobStatus.FAILED ||
+          activeJob.status === JobStatus.STOPPED
+        ) {
+          this.isLoadingUpscale = false;
+          this.showErrorOverlay = activeJob.status === JobStatus.FAILED;
+          this.completedJobId = null;
+          this.completedJob = null;
+          this.assetPair.upscaled = null;
+          this.upscaledDimensions.set(null);
+          this.destroyLightbox();
+        }
+
+        this.cdr.detectChanges();
       });
   }
 
   ngOnDestroy(): void {
+    this.destroyLightbox();
     this.destroy$.next();
     this.destroy$.complete();
   }
@@ -186,8 +214,66 @@ export class UpscaleComponent implements OnInit, OnDestroy {
     this.isLoadingUpscale = false;
   }
 
-  setUpscaleFactor(factor: string): void {
-    this.upscaleFactor = factor;
+  setTargetResolution(tier: UpscaleResolutionTier): void {
+    this.targetResolution.set(tier);
+  }
+
+  onPreviewOrOriginalImageLoad(event: Event): void {
+    const img = event.target as HTMLImageElement | null;
+    if (!img || !img.naturalWidth || !img.naturalHeight) {
+      return;
+    }
+    this.measuredAspectRatio.set(img.naturalWidth / img.naturalHeight);
+    this.cdr.markForCheck();
+  }
+
+  onUpscaledImageLoad(event: Event): void {
+    const img = event.target as HTMLImageElement | null;
+    if (!img || !img.naturalWidth || !img.naturalHeight) {
+      return;
+    }
+    this.upscaledDimensions.set({
+      width: img.naturalWidth,
+      height: img.naturalHeight,
+    });
+    this.measuredAspectRatio.set(img.naturalWidth / img.naturalHeight);
+    this.cdr.markForCheck();
+  }
+
+  openFullSizeView(): void {
+    const upscaledUrl = this.assetPair.upscaled?.url;
+    if (!upscaledUrl) {
+      return;
+    }
+    this.destroyLightbox();
+    const dims =
+      this.upscaledDimensions() ??
+      computeLightboxFallbackDimensions(this.aspectRatioValue);
+    this.lightbox = this.createLightbox(
+      upscaledUrl,
+      dims,
+      this.completedJob?.prompt || 'Upscaled image',
+    );
+    this.lightbox.init();
+    this.lightbox.loadAndOpen(0);
+  }
+
+  protected createLightbox(
+    src: string,
+    dims: ImageDimensions,
+    alt: string,
+  ): PhotoSwipeLightbox {
+    return new PhotoSwipeLightbox({
+      dataSource: [{src, width: dims.width, height: dims.height, alt}],
+      pswpModule: () => import('photoswipe'),
+    });
+  }
+
+  private destroyLightbox(): void {
+    if (this.lightbox) {
+      this.lightbox.destroy();
+      this.lightbox = null;
+    }
   }
 
   openUploaderDialog(event?: MouseEvent): void {
@@ -207,120 +293,141 @@ export class UpscaleComponent implements OnInit, OnDestroy {
     });
 
     dialogRef.afterClosed().subscribe(result => {
-      if (result) {
-        // Handle the result which could be a SourceAssetResponseDto, MediaItemSelection, or object wrapper
-        let asset: SourceAssetResponseDto | null = null;
-
-        // Check if it's the object wrapper from ImageCropperDialogComponent
-        if (result.asset) {
-          asset = result.asset;
-        } else if (result.mediaItem) {
-          const mediaItem: MediaItem = result.mediaItem;
-          const index = result.selectedIndex || 0;
-          const gcsUri = mediaItem.gcsUris?.[index] || '';
-          const presignedUrl = mediaItem.presignedUrls?.[index] || gcsUri;
-          const presignedThumb =
-            mediaItem.presignedThumbnailUrls?.[index] || presignedUrl;
-
-          asset = {
-            id: mediaItem.id,
-            userId: mediaItem.userEmail || '',
-            gcsUri: gcsUri,
-            originalFilename:
-              mediaItem.titles?.[index] ||
-              mediaItem.prompt ||
-              'Generated Image',
-            mimeType: mediaItem.mimeType || 'image/png',
-            aspectRatio: mediaItem.aspectRatio || '1:1',
-            fileHash: '',
-            createdAt: mediaItem.createdAt || '',
-            updatedAt: mediaItem.updatedAt || '',
-            presignedUrl: presignedUrl,
-            presignedThumbnailUrl: presignedThumb,
-            presignedOriginalUrl:
-              mediaItem.originalPresignedUrls?.[index] || presignedUrl,
-          };
-          (asset as any).itemType = 'media_item';
-          (asset as any).mediaIndex = index;
-        } else if (result.gcsUris && result.gcsUris.length > 0) {
-          const mediaItem: MediaItem = result;
-          const index = 0;
-          const gcsUri = mediaItem.gcsUris?.[index] || '';
-          const presignedUrl = mediaItem.presignedUrls?.[index] || gcsUri;
-
-          asset = {
-            id: mediaItem.id,
-            userId: mediaItem.userEmail || '',
-            gcsUri: gcsUri,
-            originalFilename:
-              mediaItem.titles?.[index] ||
-              mediaItem.prompt ||
-              'Generated Image',
-            mimeType: mediaItem.mimeType || 'image/png',
-            aspectRatio: mediaItem.aspectRatio || '1:1',
-            fileHash: '',
-            createdAt: mediaItem.createdAt || '',
-            updatedAt: mediaItem.updatedAt || '',
-            presignedUrl: presignedUrl,
-            presignedThumbnailUrl:
-              mediaItem.presignedThumbnailUrls?.[index] || presignedUrl,
-            presignedOriginalUrl:
-              mediaItem.originalPresignedUrls?.[index] || presignedUrl,
-          };
-          (asset as any).itemType = 'media_item';
-        } else if (result.id) {
-          // It's likely the SourceAssetResponseDto directly
-          asset = result as SourceAssetResponseDto;
-        }
-
-        if (asset) {
-          this.selectedAsset = asset;
-          this.assetPair.original = {
-            name: asset.originalFilename || 'Original Image',
-            url: asset.presignedUrl || asset.gcsUri,
-          };
-          this.assetPair.aspectRatio = asset.aspectRatio;
-          this.assetPair.upscaled = null; // Reset upscaled
-          this.completedJobId = null; // Reset previous job ID
-          this.completedJob = null;
-          this.cdr.detectChanges();
-        }
+      if (!result) {
+        return;
       }
+
+      const asset = this.extractSelectedAsset(result);
+      if (!asset) {
+        return;
+      }
+
+      this.searchService.clearActiveCleanUpscaleJob();
+      this.destroyLightbox();
+      this.measuredAspectRatio.set(null);
+      this.upscaledDimensions.set(null);
+      this.selectedAsset = asset;
+      this.assetPair = {
+        original: {
+          name: asset.originalFilename || 'Original Image',
+          url: asset.presignedUrl || asset.gcsUri,
+        },
+        upscaled: null,
+        aspectRatio: asset.aspectRatio,
+      };
+      this.sliderValue = 50;
+      this.completedJobId = null;
+      this.completedJob = null;
+      this.cdr.detectChanges();
     });
   }
 
+  private extractSelectedAsset(result: {
+    asset?: SelectedUpscaleAsset;
+    mediaItem?: MediaItem;
+    selectedIndex?: number;
+    gcsUris?: string[];
+    id?: number;
+  }): SelectedUpscaleAsset | null {
+    if (result.asset) {
+      return result.asset;
+    }
+    if (result.mediaItem) {
+      return this.mediaItemToSelectedAsset(
+        result.mediaItem,
+        result.selectedIndex ?? 0,
+      );
+    }
+    if (result.gcsUris && result.gcsUris.length > 0) {
+      return this.mediaItemToSelectedAsset(result as unknown as MediaItem, 0);
+    }
+    if (result.id) {
+      return result as unknown as SelectedUpscaleAsset;
+    }
+    return null;
+  }
+
+  private mediaItemToSelectedAsset(
+    mediaItem: MediaItem,
+    index: number,
+  ): SelectedUpscaleAsset {
+    const safeIndex = Math.max(0, index);
+    const gcsUri = mediaItem.gcsUris?.[safeIndex] || '';
+    const presignedUrl = mediaItem.presignedUrls?.[safeIndex] || gcsUri;
+    const presignedThumb =
+      mediaItem.presignedThumbnailUrls?.[safeIndex] || presignedUrl;
+
+    return {
+      id: mediaItem.id,
+      userId: mediaItem.userEmail || '',
+      gcsUri,
+      originalFilename:
+        mediaItem.titles?.[safeIndex] || mediaItem.prompt || 'Generated Image',
+      mimeType: mediaItem.mimeType || 'image/png',
+      aspectRatio: mediaItem.aspectRatio || '1:1',
+      fileHash: '',
+      createdAt: mediaItem.createdAt || '',
+      updatedAt: mediaItem.updatedAt || '',
+      presignedUrl,
+      presignedThumbnailUrl: presignedThumb,
+      presignedOriginalUrl:
+        mediaItem.originalPresignedUrls?.[safeIndex] || presignedUrl,
+      itemType: 'media_item',
+      mediaIndex: safeIndex,
+    };
+  }
+
   startUpscale(): void {
-    if (!this.selectedAsset) return;
+    if (!this.selectedAsset || this.isLoadingUpscale) {
+      return;
+    }
 
     const {workspaceId} = this.workspaceStateService.getTargetWorkspaceParam();
-    const assetMeta = this.selectedAsset as SourceAssetResponseDto & {
-      itemType?: string;
-      isMediaItem?: boolean;
+    if (workspaceId === null || workspaceId === undefined) {
+      handleErrorSnackbar(
+        this._snackBar,
+        {message: 'No active workspace is available for upscaling.'},
+        'Upscale Start Failed',
+      );
+      return;
+    }
+
+    const isMediaItem =
+      this.selectedAsset.itemType === 'media_item' ||
+      this.selectedAsset.isMediaItem === true;
+
+    const req: CleanUpscaleRequest = {
+      workspaceId,
+      targetResolution: this.targetResolution(),
+      ...(isMediaItem
+        ? {
+            sourceMediaItems: [
+              {
+                mediaItemId: this.selectedAsset.id,
+                mediaIndex: this.selectedAsset.mediaIndex ?? 0,
+                role: 'input',
+              },
+            ],
+            parentMediaItemId: this.selectedAsset.id,
+          }
+        : {
+            sourceAssetIds: [this.selectedAsset.id],
+          }),
     };
-    const parentMediaItemId =
-      assetMeta.itemType === 'media_item' || assetMeta.isMediaItem === true
-        ? assetMeta.id
-        : undefined;
+
+    this.upscaledDimensions.set(null);
     this.isLoadingUpscale = true;
-    // Use the service to start the upscale job
-    this.sourceAssetService
-      .upscaleExistingAsset(this.selectedAsset, {
-        upscaleFactor: 'x' + this.upscaleFactor.replace('x', ''), // Ensure format "x2", "x4"
-        enhance_input_image: this.enhanceInputImage,
-        image_preservation_factor: this.imagePreservationFactor,
-        ...(workspaceId !== null ? {workspaceId} : {}),
-        ...(parentMediaItemId !== undefined ? {parentMediaItemId} : {}),
-      })
-      .subscribe({
-        next: () => {
-          // The subscription to activeUpscaleJob$ will handle the rest
-        },
-        error: err => {
-          console.error('Failed to start upscale:', err);
-          this.isLoadingUpscale = false;
-          handleErrorSnackbar(this._snackBar, err, 'Upscale Start Failed');
-        },
-      });
+    this.searchService.startCleanUpscaleJob(req).subscribe({
+      next: () => {
+        // State updates are driven by activeUpscaleJob$.
+      },
+      error: err => {
+        console.error('Failed to start clean upscale:', err);
+        this.isLoadingUpscale = false;
+        handleErrorSnackbar(this._snackBar, err, 'Upscale Start Failed');
+        this.cdr.detectChanges();
+      },
+    });
   }
 
   async downloadUpscaled(): Promise<void> {
@@ -334,7 +441,7 @@ export class UpscaleComponent implements OnInit, OnDestroy {
 
       const link = document.createElement('a');
       link.href = blobUrl;
-      link.download = `upscaled-image-${Date.now()}.png`;
+      link.download = `upscaled-${this.targetResolution().toLowerCase()}-${Date.now()}.png`;
 
       document.body.appendChild(link);
       link.click();
@@ -357,13 +464,16 @@ export class UpscaleComponent implements OnInit, OnDestroy {
 
   clearImage(event: MouseEvent): void {
     event.stopPropagation();
+    this.destroyLightbox();
     this.assetPair = {original: null, upscaled: null};
     this.isLoadingUpscale = false;
     this.selectedAsset = null;
     this.completedJobId = null;
     this.completedJob = null;
-    // Notify services to clear status to allow new uploads
-    (this.sourceAssetService as any).activeUpscaleJob.next(null);
+    this.sliderValue = 50;
+    this.measuredAspectRatio.set(null);
+    this.upscaledDimensions.set(null);
+    this.searchService.clearActiveCleanUpscaleJob();
   }
 
   onDragOver(event: DragEvent): void {
@@ -375,12 +485,5 @@ export class UpscaleComponent implements OnInit, OnDestroy {
     event.preventDefault();
     event.stopPropagation();
     this.openUploaderDialog();
-  }
-
-  get aspectRatioValue(): number {
-    if (!this.assetPair.aspectRatio) return 1;
-    const parts = this.assetPair.aspectRatio.split(':');
-    if (parts.length !== 2) return 1;
-    return parseFloat(parts[0]) / parseFloat(parts[1]);
   }
 }

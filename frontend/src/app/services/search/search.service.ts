@@ -94,6 +94,10 @@ export class SearchService implements OnDestroy {
   public activeVtoJob$ = this.activeVtoJob.asObservable();
   private vtoPollingSubscription: Subscription | null = null;
 
+  private activeCleanUpscaleJob = new BehaviorSubject<MediaItem | null>(null);
+  public activeCleanUpscaleJob$ = this.activeCleanUpscaleJob.asObservable();
+  private cleanUpscalePollingSubscription: Subscription | null = null;
+
   constructor(
     private http: HttpClient,
     private _snackBar: MatSnackBar,
@@ -104,6 +108,7 @@ export class SearchService implements OnDestroy {
     this.stopVeoPolling();
     this.stopVtoPolling();
     this.stopAudioPolling();
+    this.stopCleanUpscalePolling();
   }
 
   sanitizeImagenRequest(searchRequest: ImagenRequest): ImagenRequest {
@@ -221,6 +226,9 @@ export class SearchService implements OnDestroy {
       workspaceId: req.workspaceId,
       targetResolution: req.targetResolution,
       ...(req.mediaItemIds?.length ? {mediaItemIds: req.mediaItemIds} : {}),
+      ...(req.sourceMediaItems?.length
+        ? {sourceMediaItems: req.sourceMediaItems}
+        : {}),
       ...(req.sourceAssetIds?.length
         ? {sourceAssetIds: req.sourceAssetIds}
         : {}),
@@ -238,6 +246,114 @@ export class SearchService implements OnDestroy {
       `${environment.backendURL}/images/clean-upscale`,
       body,
     );
+  }
+
+  startCleanUpscaleJob(
+    req: CleanUpscaleRequest,
+  ): Observable<CleanUpscaleResponse> {
+    return this.startCleanUpscale(req).pipe(
+      tap(response => {
+        const initialItem = response.items?.[0];
+        if (!initialItem) {
+          this.stopCleanUpscalePolling();
+          const msg = 'Upscale job started without an output item.';
+          const failedItem = {
+            id: 0,
+            gcsUris: [],
+            status: JobStatus.FAILED,
+            errorMessage: msg,
+            error_message: msg,
+          } as MediaItem;
+          this.activeCleanUpscaleJob.next(failedItem);
+          this.notifyCleanUpscaleCompletion(failedItem);
+          return;
+        }
+        this.activeCleanUpscaleJob.next(initialItem);
+        this.startCleanUpscalePolling(initialItem);
+      }),
+    );
+  }
+
+  clearActiveCleanUpscaleJob(): void {
+    this.stopCleanUpscalePolling();
+    this.activeCleanUpscaleJob.next(null);
+  }
+
+  private notifyCleanUpscaleCompletion(item: MediaItem): void {
+    if (item.status === JobStatus.COMPLETED) {
+      handleSuccessSnackbar(this._snackBar, 'Your upscaled image is ready!');
+    } else if (item.status === JobStatus.FAILED) {
+      const errorMsg =
+        item.errorMessage || item.error_message || 'Upscale failed';
+      handleErrorSnackbar(
+        this._snackBar,
+        {message: errorMsg},
+        `Upscale failed: ${errorMsg}`,
+      );
+    } else if (item.status === JobStatus.STOPPED) {
+      const stopMsg =
+        item.errorMessage || item.error_message || 'Upscale job was stopped.';
+      handleErrorSnackbar(this._snackBar, {message: stopMsg}, stopMsg);
+    }
+  }
+
+  private startCleanUpscalePolling(initialItem: MediaItem): void {
+    this.stopCleanUpscalePolling();
+
+    if (this.isTerminalJobStatus(initialItem.status)) {
+      this.notifyCleanUpscaleCompletion(initialItem);
+      return;
+    }
+
+    let consecutiveErrors = 0;
+    this.cleanUpscalePollingSubscription = timer(2000, 5000)
+      .pipe(
+        switchMap(() =>
+          this.getImagenMediaItem(initialItem.id).pipe(
+            tap(() => {
+              consecutiveErrors = 0;
+            }),
+            catchError(err => {
+              console.error('Clean upscale polling failed', err);
+              consecutiveErrors += 1;
+              if (
+                this.isRetryablePollError(err) &&
+                consecutiveErrors < SearchService.MAX_TRANSIENT_POLL_ERRORS
+              ) {
+                return EMPTY;
+              }
+              const fallbackMsg = this.extractPollingErrorMessage(err);
+              const latest = this.activeCleanUpscaleJob.value ?? initialItem;
+              const failedSnapshot: MediaItem = {
+                ...latest,
+                id: initialItem.id,
+                status: JobStatus.FAILED,
+                errorMessage: fallbackMsg,
+                error_message: fallbackMsg,
+              };
+              return of(failedSnapshot);
+            }),
+          ),
+        ),
+        tap(latestItem => {
+          this.activeCleanUpscaleJob.next(latestItem);
+          if (this.isTerminalJobStatus(latestItem.status)) {
+            this.stopCleanUpscalePolling();
+            this.notifyCleanUpscaleCompletion(latestItem);
+          }
+        }),
+        catchError(err => {
+          console.error('Clean upscale polling failed', err);
+          this.stopCleanUpscalePolling();
+          return EMPTY;
+        }),
+      )
+      .subscribe();
+  }
+
+  private stopCleanUpscalePolling(): void {
+    this.cleanUpscalePollingSubscription?.unsubscribe();
+    this.cleanUpscalePollingSubscription = null;
   }
 
   /**
