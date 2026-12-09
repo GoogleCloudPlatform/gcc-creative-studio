@@ -420,4 +420,153 @@ describe('UpscaleComponent', () => {
     component.ngOnDestroy();
     expect(fakeLightbox.destroy).toHaveBeenCalledOnceWith();
   });
+
+  it('clears active job on closeErrorOverlay so repeated empty-item failures unblock loading', () => {
+    component.selectedAsset = {
+      id: 42,
+      gcsUri: 'gs://bucket/img.png',
+      originalFilename: 'img.png',
+      mimeType: 'image/png',
+      aspectRatio: '1:1',
+    } as any;
+    activeUpscaleJobSubject.next({
+      id: 0,
+      gcsUris: [],
+      status: JobStatus.FAILED,
+      errorMessage: 'Upscale job started without an output item.',
+    } as MediaItem);
+    fixture.detectChanges();
+    expect(component.showErrorOverlay).toBeTrue();
+
+    component.closeErrorOverlay();
+    expect(mockSearchService.clearActiveCleanUpscaleJob).toHaveBeenCalled();
+    expect(component.showErrorOverlay).toBeFalse();
+    expect(component.isLoadingUpscale).toBeFalse();
+
+    // Retrying after dismissal with another {id: 0, status: FAILED} must not wedge isLoadingUpscale.
+    mockSearchService.startCleanUpscaleJob.and.callFake(() => {
+      activeUpscaleJobSubject.next({
+        id: 0,
+        gcsUris: [],
+        status: JobStatus.FAILED,
+        errorMessage: 'Upscale job started without an output item.',
+      } as MediaItem);
+      return of({batchId: 'empty', items: []});
+    });
+    component.startUpscale();
+    expect(component.isLoadingUpscale).toBeFalse();
+  });
+
+  it('blocks uploader dialog and drop while loading and tears down afterClosed on destroy', () => {
+    component.isLoadingUpscale = true;
+    component.openUploaderDialog();
+    component.onDrop(new DragEvent('drop'));
+    expect(dialogSpy.open).not.toHaveBeenCalled();
+
+    component.isLoadingUpscale = false;
+    const afterClosed$ = new BehaviorSubject<any>(null);
+    dialogSpy.open.and.returnValue({
+      afterClosed: () => afterClosed$.asObservable(),
+    } as any);
+    component.openUploaderDialog();
+    component.ngOnDestroy();
+
+    mockSearchService.clearActiveCleanUpscaleJob.calls.reset();
+    afterClosed$.next({
+      mediaItem: {
+        id: 99,
+        gcsUris: [
+          'gs://bucket/img0.png',
+          'gs://bucket/img1.png',
+          'gs://bucket/img2.png',
+        ],
+        presignedUrls: [
+          'https://signed/img0',
+          'https://signed/img1',
+          'https://signed/img2',
+        ],
+      },
+      selectedIndex: 2,
+    });
+    expect(mockSearchService.clearActiveCleanUpscaleJob).not.toHaveBeenCalled();
+  });
+
+  it('handles MediaItemSelection {mediaItem, selectedIndex} wrapper from ImageSelectorComponent', () => {
+    dialogSpy.open.and.returnValue({
+      afterClosed: () =>
+        of({
+          mediaItem: {
+            id: 77,
+            gcsUris: [
+              'gs://bucket/img0.png',
+              'gs://bucket/img1.png',
+              'gs://bucket/img2.png',
+            ],
+            presignedUrls: [
+              'https://signed/img0',
+              'https://signed/img1',
+              'https://signed/img2',
+            ],
+            titles: ['First', 'Second', 'Third'],
+            aspectRatio: '16:9',
+          },
+          selectedIndex: 2,
+        }),
+    } as any);
+
+    component.openUploaderDialog();
+    component.setTargetResolution('4K');
+    component.startUpscale();
+
+    expect(mockSearchService.startCleanUpscaleJob).toHaveBeenCalledOnceWith({
+      workspaceId: 11,
+      targetResolution: '4K',
+      sourceMediaItems: [{mediaItemId: 77, mediaIndex: 2, role: 'input'}],
+      parentMediaItemId: 77,
+    });
+  });
+
+  it('uses completedJob.resolution for download filename and originalPrompt for labels', async () => {
+    mockWorkspaceStateService.isPersonalItem.and.returnValue(true);
+    activeUpscaleJobSubject.next({
+      id: 910,
+      workspaceId: 10,
+      status: JobStatus.COMPLETED,
+      gcsUris: ['gs://b/after.png'],
+      resolution: '4K',
+      originalPrompt: 'Clean Upscale (4K)',
+      originalPresignedUrls: ['https://signed/before.png'],
+      presignedUrls: ['https://signed/after.png'],
+    } as MediaItem);
+    fixture.detectChanges();
+
+    // Mutate picker away from completed job's resolution (4K -> 8K).
+    component.setTargetResolution('8K');
+    component.openPromoteDialog();
+    expect(promoteLauncherSpy.openPromoteDialog).toHaveBeenCalledWith({
+      sourceWorkspaceId: 10,
+      items: [{id: 910, type: 'media_item'}],
+      itemLabel: 'Clean Upscale (4K)',
+    });
+
+    const createdLinks: HTMLAnchorElement[] = [];
+    const origCreateElement = document.createElement.bind(document);
+    spyOn(document, 'createElement').and.callFake((tag: string) => {
+      const el = origCreateElement(tag);
+      if (tag === 'a') {
+        spyOn(el as HTMLAnchorElement, 'click');
+        createdLinks.push(el as HTMLAnchorElement);
+      }
+      return el;
+    });
+    spyOn(window, 'fetch').and.resolveTo(
+      new Response(new Blob(['png'], {type: 'image/png'})),
+    );
+    spyOn(window.URL, 'createObjectURL').and.returnValue('blob:mock');
+    spyOn(window.URL, 'revokeObjectURL');
+
+    await component.downloadUpscaled();
+    expect(createdLinks.length).toBe(1);
+    expect(createdLinks[0].download).toMatch(/^upscaled-4k-\d+\.png$/);
+  });
 });

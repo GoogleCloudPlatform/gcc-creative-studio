@@ -73,7 +73,9 @@
         class="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black bg-opacity-70 text-center p-4">
         <mat-icon class="text-red-500 !w-16 !h-16 !text-6xl">error_outline</mat-icon>
         <p class="mt-4 text-white text-lg font-bold">Upscale Generation Failed</p>
-        <p class="text-gray-400 text-sm max-w-md">{{ job.errorMessage || 'An error occurred' }}</p>
+        <p class="text-gray-400 text-sm max-w-md">
+          {{ job.errorMessage || job.error_message || 'An error occurred' }}
+        </p>
         <button mat-raised-button color="primary" type="button" (click)="closeErrorOverlay()" class="mt-4 !min-h-[40px]">
           Close
         </button>
@@ -111,9 +113,24 @@
                  <img [src]="assetPair.original.url" alt="Selected source image" class="max-w-full max-h-[350px] object-contain"
                    (load)="onPreviewOrOriginalImageLoad($event)" />
 
-                 <div class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex justify-center items-center gap-4">
-                    <button mat-raised-button type="button" class="!min-h-[40px]" (click)="openUploaderDialog($event)">Change</button>
-                    <button mat-icon-button type="button" color="warn" aria-label="Clear image" class="!min-w-[40px] !min-h-[40px]" (click)="clearImage($event)"><mat-icon>delete</mat-icon></button>
+                 <div
+                   class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex justify-center items-center gap-4">
+                    <button
+                      mat-raised-button
+                      type="button"
+                      class="!min-h-[40px]"
+                      (click)="openUploaderDialog($event)">
+                      Change
+                    </button>
+                    <button
+                      mat-icon-button
+                      type="button"
+                      color="warn"
+                      aria-label="Clear image"
+                      class="!min-w-[40px] !min-h-[40px]"
+                      (click)="clearImage($event)">
+                      <mat-icon>delete</mat-icon>
+                    </button>
                  </div>
             </div>
 

@@ -1586,7 +1586,8 @@ async def test_clean_upscale_source_media_items_original_uri_and_aspect_ratio() 
                 "gs://test-bucket/slide0.png",
                 "gs://test-bucket/slide1.png",
             ],
-            "titles": ["Slide Title"],
+            "titles": ["Slide 0 Title", "Slide 1 Title"],
+            "descriptions": ["Slide 0 Desc", "Slide 1 Desc"],
         }
     )
     created_rows: list[MediaItemModel] = []
@@ -1603,18 +1604,23 @@ async def test_clean_upscale_source_media_items_original_uri_and_aspect_ratio() 
 
     gcs = MagicMock(bucket_name="test-bucket")
     gcs.download_bytes_from_gcs.return_value = _png_bytes((640, 360))
+    sa_repo = AsyncMock()
     svc = ImagenService(
         iam_signer_credentials=MagicMock(),
         media_repo=media_repo,
         gemini_service=AsyncMock(),
         gcs_service=gcs,
-        source_asset_repo=AsyncMock(),
+        source_asset_repo=sa_repo,
     )
     executor = MagicMock()
 
-    # Unauthorized source_media_items fails closed (403) BEFORE any GCS read.
+    # Unauthorized source_media_items fails closed (403) via real ensure_can_reference_inputs
+    # BEFORE any GCS read.
+    db_res_403 = MagicMock()
+    db_res_403.all.return_value = [(999,)]
+    media_repo.db.execute = AsyncMock(return_value=db_res_403)
     with patch(
-        "src.images.nb3_upscale_handlers.gw.ensure_can_reference_inputs",
+        "src.workspaces.generation_workspace.WorkspaceAuth.authorize",
         new=AsyncMock(side_effect=HTTPException(403, detail="Forbidden")),
     ):
         with pytest.raises(HTTPException) as exc_403:
@@ -1624,7 +1630,7 @@ async def test_clean_upscale_source_media_items_original_uri_and_aspect_ratio() 
                     target_resolution="2K",
                     source_media_items=[
                         SourceMediaItemLink(
-                            media_item_id=77,
+                            media_item_id=78,
                             media_index=1,
                             role=AssetRoleEnum.INPUT,
                         )
@@ -1636,13 +1642,10 @@ async def test_clean_upscale_source_media_items_original_uri_and_aspect_ratio() 
     assert exc_403.value.status_code == 403
     gcs.download_bytes_from_gcs.assert_not_called()
 
-    # Valid media_index=1 downloads slide1, preserves original_gcs_uris, deduces 16:9,
-    # inherits folder_id=44 via parent_it, and sets explicit_parent=77.
+    # Valid media_index=1 downloads slide1, slices slide1 title/description, preserves
+    # original_gcs_uris, deduces 16:9, inherits folder_id=44 via parent_it, and sets
+    # explicit_parent=77.
     with (
-        patch(
-            "src.workspaces.generation_workspace.WorkspaceAuth.authorize",
-            new=AsyncMock(return_value=personal_ws),
-        ),
         patch(
             "src.images.nb3_upscale_handlers.gw.ensure_can_reference_inputs",
             new=AsyncMock(),
@@ -1679,12 +1682,100 @@ async def test_clean_upscale_source_media_items_original_uri_and_aspect_ratio() 
     )
     assert created_rows[0].aspect_ratio == AspectRatioEnum.RATIO_16_9
     assert created_rows[0].original_gcs_uris == ["gs://test-bucket/slide1.png"]
+    assert created_rows[0].titles == ["Slide 1 Title"]
+    assert created_rows[0].descriptions == ["Slide 1 Desc"]
     assert created_rows[0].folder_id == 44
     submitted_specs = executor.submit.call_args.kwargs["specs"]
     assert submitted_specs[0].media_index == 1
     assert submitted_specs[0].original_gcs_uri == "gs://test-bucket/slide1.png"
 
+    # Cross-workspace source_media_items must NOT inherit shared workspace folder_id.
+    shared_item = _media_item(item_id=79, workspace_id=55).model_copy(
+        update={
+            "folder_id": 88,
+            "gcs_uris": ["gs://test-bucket/shared0.png"],
+        }
+    )
+    media_repo.get_by_id = AsyncMock(return_value=shared_item)
+    with (
+        patch(
+            "src.images.nb3_upscale_handlers.gw.ensure_can_reference_inputs",
+            new=AsyncMock(),
+        ),
+        patch(
+            "src.images.nb3_upscale_handlers.gw.resolve_generation_context",
+            new=AsyncMock(
+                return_value=GenerationContext(
+                    output_workspace_id=1,
+                    brand_workspace_id=55,
+                    resolved_folder_id=None,
+                )
+            ),
+        ),
+        patch(
+            "src.galleries.revision_lineage.resolve_revision_lineage",
+            new=AsyncMock(return_value=RevisionLineage(None, None, 1, None)),
+        ),
+    ):
+        await svc.start_clean_upscale_job(
+            CleanUpscaleDto(
+                workspace_id=55,
+                target_resolution="2K",
+                source_media_items=[
+                    SourceMediaItemLink(
+                        media_item_id=79,
+                        media_index=0,
+                        role=AssetRoleEnum.INPUT,
+                    )
+                ],
+            ),
+            user,
+            executor,
+        )
+    assert created_rows[-1].folder_id is None
+
+    # source_asset_ids preserves original_gcs_uris on placeholder and worker update.
+    sa_obj = MagicMock(
+        id=91,
+        gcs_uri="gs://test-bucket/source-asset.png",
+        mime_type=MimeTypeEnum.IMAGE_PNG,
+        titles=["Asset Title"],
+        descriptions=["Asset Desc"],
+        original_filename="source-asset.png",
+        deleted_at=None,
+    )
+    sa_repo.get_by_id = AsyncMock(return_value=sa_obj)
+    with (
+        patch(
+            "src.images.nb3_upscale_handlers.gw.ensure_can_reference_inputs",
+            new=AsyncMock(),
+        ),
+        patch(
+            "src.images.nb3_upscale_handlers.gw.resolve_generation_context",
+            new=AsyncMock(return_value=GenerationContext(1, 1, None)),
+        ),
+        patch(
+            "src.galleries.revision_lineage.resolve_revision_lineage",
+            new=AsyncMock(return_value=RevisionLineage(None, None, 1, None)),
+        ),
+    ):
+        await svc.start_clean_upscale_job(
+            CleanUpscaleDto(
+                workspace_id=1,
+                target_resolution="2K",
+                source_asset_ids=[91],
+            ),
+            user,
+            executor,
+        )
+    assert created_rows[-1].original_gcs_uris == [
+        "gs://test-bucket/source-asset.png"
+    ]
+    sa_specs = executor.submit.call_args.kwargs["specs"]
+    assert sa_specs[0].original_gcs_uri == "gs://test-bucket/source-asset.png"
+
     # Out-of-range media_index fails closed with 400 BEFORE downloading.
+    media_repo.get_by_id = AsyncMock(return_value=multi_item)
     gcs.download_bytes_from_gcs.reset_mock()
     with (
         patch(

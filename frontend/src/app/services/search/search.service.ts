@@ -44,6 +44,7 @@ import {
   VeoRequest,
 } from '../../common/models/search.model';
 import {clampResolutionForModel} from '../image-state.service';
+import {isSessionHandledError} from '../../common/services/auth-token.utils';
 import {
   handleErrorSnackbar,
   handleSuccessSnackbar,
@@ -97,6 +98,7 @@ export class SearchService implements OnDestroy {
   private activeCleanUpscaleJob = new BehaviorSubject<MediaItem | null>(null);
   public activeCleanUpscaleJob$ = this.activeCleanUpscaleJob.asObservable();
   private cleanUpscalePollingSubscription: Subscription | null = null;
+  private cleanUpscaleRunSeq = 0;
 
   constructor(
     private http: HttpClient,
@@ -104,6 +106,7 @@ export class SearchService implements OnDestroy {
   ) {}
 
   ngOnDestroy(): void {
+    this.cleanUpscaleRunSeq += 1;
     this.stopImagenPolling();
     this.stopVeoPolling();
     this.stopVtoPolling();
@@ -251,8 +254,12 @@ export class SearchService implements OnDestroy {
   startCleanUpscaleJob(
     req: CleanUpscaleRequest,
   ): Observable<CleanUpscaleResponse> {
+    const runSeq = ++this.cleanUpscaleRunSeq;
     return this.startCleanUpscale(req).pipe(
       tap(response => {
+        if (runSeq !== this.cleanUpscaleRunSeq) {
+          return;
+        }
         const initialItem = response.items?.[0];
         if (!initialItem) {
           this.stopCleanUpscalePolling();
@@ -275,6 +282,7 @@ export class SearchService implements OnDestroy {
   }
 
   clearActiveCleanUpscaleJob(): void {
+    this.cleanUpscaleRunSeq += 1;
     this.stopCleanUpscalePolling();
     this.activeCleanUpscaleJob.next(null);
   }
@@ -299,56 +307,13 @@ export class SearchService implements OnDestroy {
 
   private startCleanUpscalePolling(initialItem: MediaItem): void {
     this.stopCleanUpscalePolling();
-
-    if (this.isTerminalJobStatus(initialItem.status)) {
-      this.notifyCleanUpscaleCompletion(initialItem);
-      return;
-    }
-
-    let consecutiveErrors = 0;
-    this.cleanUpscalePollingSubscription = timer(2000, 5000)
-      .pipe(
-        switchMap(() =>
-          this.getImagenMediaItem(initialItem.id).pipe(
-            tap(() => {
-              consecutiveErrors = 0;
-            }),
-            catchError(err => {
-              console.error('Clean upscale polling failed', err);
-              consecutiveErrors += 1;
-              if (
-                this.isRetryablePollError(err) &&
-                consecutiveErrors < SearchService.MAX_TRANSIENT_POLL_ERRORS
-              ) {
-                return EMPTY;
-              }
-              const fallbackMsg = this.extractPollingErrorMessage(err);
-              const latest = this.activeCleanUpscaleJob.value ?? initialItem;
-              const failedSnapshot: MediaItem = {
-                ...latest,
-                id: initialItem.id,
-                status: JobStatus.FAILED,
-                errorMessage: fallbackMsg,
-                error_message: fallbackMsg,
-              };
-              return of(failedSnapshot);
-            }),
-          ),
-        ),
-        tap(latestItem => {
-          this.activeCleanUpscaleJob.next(latestItem);
-          if (this.isTerminalJobStatus(latestItem.status)) {
-            this.stopCleanUpscalePolling();
-            this.notifyCleanUpscaleCompletion(latestItem);
-          }
-        }),
-        catchError(err => {
-          console.error('Clean upscale polling failed', err);
-          this.stopCleanUpscalePolling();
-          return EMPTY;
-        }),
-      )
-      .subscribe();
+    this.cleanUpscalePollingSubscription = this.startSingleItemPolling({
+      initialItem,
+      subject: this.activeCleanUpscaleJob,
+      stop: () => this.stopCleanUpscalePolling(),
+      notify: item => this.notifyCleanUpscaleCompletion(item),
+      logLabel: 'Clean upscale polling failed',
+    });
   }
 
   private stopCleanUpscalePolling(): void {
@@ -580,13 +545,30 @@ export class SearchService implements OnDestroy {
       return;
     }
 
+    this.imagePollingSubscription = this.startSingleItemPolling({
+      initialItem,
+      subject: this.activeImageJob,
+      stop: () => this.stopImagenPolling(),
+      notify: item => this.notifySingleImagenCompletion(item),
+      logLabel: 'Polling failed',
+    });
+  }
+
+  private startSingleItemPolling(opts: {
+    initialItem: MediaItem;
+    subject: BehaviorSubject<MediaItem | null>;
+    stop: () => void;
+    notify: (item: MediaItem) => void;
+    logLabel: string;
+  }): Subscription | null {
+    const {initialItem, subject, stop, notify, logLabel} = opts;
     if (this.isTerminalJobStatus(initialItem.status)) {
-      this.notifySingleImagenCompletion(initialItem);
-      return;
+      notify(initialItem);
+      return null;
     }
 
     let consecutiveErrors = 0;
-    this.imagePollingSubscription = timer(2000, 5000) // Start after 2s, then every 5s
+    return timer(2000, 5000) // Start after 2s, then every 5s
       .pipe(
         switchMap(() =>
           this.getImagenMediaItem(initialItem.id).pipe(
@@ -594,7 +576,12 @@ export class SearchService implements OnDestroy {
               consecutiveErrors = 0;
             }),
             catchError(err => {
-              console.error('Polling failed', err);
+              console.error(logLabel, err);
+              if (isSessionHandledError(err)) {
+                stop();
+                subject.next(null);
+                return EMPTY;
+              }
               consecutiveErrors += 1;
               if (
                 this.isRetryablePollError(err) &&
@@ -603,7 +590,7 @@ export class SearchService implements OnDestroy {
                 return EMPTY;
               }
               const fallbackMsg = this.extractPollingErrorMessage(err);
-              const latest = this.activeImageJob.value ?? initialItem;
+              const latest = subject.value ?? initialItem;
               const failedSnapshot: MediaItem = {
                 ...latest,
                 id: initialItem.id,
@@ -616,15 +603,15 @@ export class SearchService implements OnDestroy {
           ),
         ),
         tap(latestItem => {
-          this.activeImageJob.next(latestItem);
+          subject.next(latestItem);
           if (this.isTerminalJobStatus(latestItem.status)) {
-            this.stopImagenPolling();
-            this.notifySingleImagenCompletion(latestItem);
+            stop();
+            notify(latestItem);
           }
         }),
         catchError(err => {
-          console.error('Polling failed', err);
-          this.stopImagenPolling();
+          console.error(logLabel, err);
+          stop();
           return EMPTY;
         }),
       )
@@ -634,6 +621,9 @@ export class SearchService implements OnDestroy {
   private static readonly MAX_TRANSIENT_POLL_ERRORS = 3;
 
   private isRetryablePollError(err: unknown): boolean {
+    if (isSessionHandledError(err)) {
+      return false;
+    }
     if (err && typeof err === 'object' && 'status' in err) {
       const status = Number((err as {status?: unknown}).status);
       if (Number.isFinite(status)) {

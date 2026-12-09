@@ -106,6 +106,15 @@ def _deduce_aspect_ratio(width: int, height: int) -> bd.AspectRatioEnum:
     return closest_enum
 
 
+def _pick_slide_text(values: list[str] | None, idx: int) -> list[str] | None:
+    """Selects the metadata entry matching slide idx for single-image output."""
+    if not values:
+        return values
+    if 0 <= idx < len(values):
+        return [values[idx]]
+    return [values[0]]
+
+
 def decode_b64_bounded(raw: str) -> bytes:
     """Decodes base64 image payload while enforcing strict 50MB byte limit."""
     txt = raw.strip()
@@ -319,8 +328,8 @@ async def start_clean_upscale_job(
             media_item_id=mid,
             media_index=m_idx,
             original_gcs_uri=orig_uri,
-            titles=it.titles,
-            descriptions=it.descriptions,
+            titles=_pick_slide_text(it.titles, m_idx),
+            descriptions=_pick_slide_text(it.descriptions, m_idx),
         )
         batch_bytes = _validate_upscale_spec(
             sp, request_dto.target_resolution, batch_bytes

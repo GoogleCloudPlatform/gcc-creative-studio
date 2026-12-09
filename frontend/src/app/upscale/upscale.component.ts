@@ -133,7 +133,10 @@ export class UpscaleComponent implements OnInit, OnDestroy {
       .openPromoteDialog({
         sourceWorkspaceId: this.completedJob?.workspaceId,
         items: [{id: jobId, type: 'media_item'}],
-        itemLabel: this.completedJob?.prompt || 'Upscaled image',
+        itemLabel:
+          this.completedJob?.originalPrompt ||
+          this.completedJob?.prompt ||
+          'Upscaled image',
       })
       .subscribe();
   }
@@ -160,8 +163,13 @@ export class UpscaleComponent implements OnInit, OnDestroy {
 
         this.isLoadingUpscale = activeJob.status === JobStatus.PROCESSING;
 
-        if (activeJob.status === JobStatus.COMPLETED) {
+        if (activeJob.status === JobStatus.PROCESSING) {
+          this.upscaledDimensions.set(null);
+        } else if (activeJob.status === JobStatus.COMPLETED) {
           this.showErrorOverlay = true;
+          if (this.completedJobId !== activeJob.id) {
+            this.upscaledDimensions.set(null);
+          }
           this.completedJobId = activeJob.id;
           this.completedJob = activeJob;
           this.destroyLightbox();
@@ -212,6 +220,7 @@ export class UpscaleComponent implements OnInit, OnDestroy {
   closeErrorOverlay(): void {
     this.showErrorOverlay = false;
     this.isLoadingUpscale = false;
+    this.searchService.clearActiveCleanUpscaleJob();
   }
 
   setTargetResolution(tier: UpscaleResolutionTier): void {
@@ -252,7 +261,9 @@ export class UpscaleComponent implements OnInit, OnDestroy {
     this.lightbox = this.createLightbox(
       upscaledUrl,
       dims,
-      this.completedJob?.prompt || 'Upscaled image',
+      this.completedJob?.originalPrompt ||
+        this.completedJob?.prompt ||
+        'Upscaled image',
     );
     this.lightbox.init();
     this.lightbox.loadAndOpen(0);
@@ -278,6 +289,9 @@ export class UpscaleComponent implements OnInit, OnDestroy {
 
   openUploaderDialog(event?: MouseEvent): void {
     if (event) event.stopPropagation();
+    if (this.isLoadingUpscale) {
+      return;
+    }
 
     const dialogRef = this.dialog.open(ImageSelectorComponent, {
       width: '90vw',
@@ -292,34 +306,37 @@ export class UpscaleComponent implements OnInit, OnDestroy {
       },
     });
 
-    dialogRef.afterClosed().subscribe(result => {
-      if (!result) {
-        return;
-      }
+    dialogRef
+      .afterClosed()
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(result => {
+        if (!result) {
+          return;
+        }
 
-      const asset = this.extractSelectedAsset(result);
-      if (!asset) {
-        return;
-      }
+        const asset = this.extractSelectedAsset(result);
+        if (!asset) {
+          return;
+        }
 
-      this.searchService.clearActiveCleanUpscaleJob();
-      this.destroyLightbox();
-      this.measuredAspectRatio.set(null);
-      this.upscaledDimensions.set(null);
-      this.selectedAsset = asset;
-      this.assetPair = {
-        original: {
-          name: asset.originalFilename || 'Original Image',
-          url: asset.presignedUrl || asset.gcsUri,
-        },
-        upscaled: null,
-        aspectRatio: asset.aspectRatio,
-      };
-      this.sliderValue = 50;
-      this.completedJobId = null;
-      this.completedJob = null;
-      this.cdr.detectChanges();
-    });
+        this.searchService.clearActiveCleanUpscaleJob();
+        this.destroyLightbox();
+        this.measuredAspectRatio.set(null);
+        this.upscaledDimensions.set(null);
+        this.selectedAsset = asset;
+        this.assetPair = {
+          original: {
+            name: asset.originalFilename || 'Original Image',
+            url: asset.presignedUrl || asset.gcsUri,
+          },
+          upscaled: null,
+          aspectRatio: asset.aspectRatio,
+        };
+        this.sliderValue = 50;
+        this.completedJobId = null;
+        this.completedJob = null;
+        this.cdr.detectChanges();
+      });
   }
 
   private extractSelectedAsset(result: {
@@ -415,7 +432,6 @@ export class UpscaleComponent implements OnInit, OnDestroy {
           }),
     };
 
-    this.upscaledDimensions.set(null);
     this.isLoadingUpscale = true;
     this.searchService.startCleanUpscaleJob(req).subscribe({
       next: () => {
@@ -441,7 +457,10 @@ export class UpscaleComponent implements OnInit, OnDestroy {
 
       const link = document.createElement('a');
       link.href = blobUrl;
-      link.download = `upscaled-${this.targetResolution().toLowerCase()}-${Date.now()}.png`;
+      const resolutionTag = (
+        this.completedJob?.resolution || this.targetResolution()
+      ).toLowerCase();
+      link.download = `upscaled-${resolutionTag}-${Date.now()}.png`;
 
       document.body.appendChild(link);
       link.click();
@@ -484,6 +503,9 @@ export class UpscaleComponent implements OnInit, OnDestroy {
   onDrop(event: DragEvent): void {
     event.preventDefault();
     event.stopPropagation();
+    if (this.isLoadingUpscale) {
+      return;
+    }
     this.openUploaderDialog();
   }
 }
