@@ -300,7 +300,11 @@ describe('UpscaleComponent', () => {
     } as MediaItem);
     fixture.detectChanges();
 
+    component.onUpscaledImageLoad({
+      target: {naturalWidth: 2048, naturalHeight: 1536},
+    } as unknown as Event);
     expect(component.selectedAsset).toBe(asset);
+    expect(component.upscaledDimensions()).toEqual({width: 2048, height: 1536});
 
     mockSearchService.startCleanUpscaleJob.and.returnValue(
       throwError(() => ({
@@ -317,6 +321,7 @@ describe('UpscaleComponent', () => {
     expect(component.assetPair.upscaled?.url).toBe(
       'https://signed/after-2k.png',
     );
+    expect(component.upscaledDimensions()).toEqual({width: 2048, height: 1536});
     expect(notifySpy).toHaveBeenCalled();
   });
 
@@ -568,5 +573,27 @@ describe('UpscaleComponent', () => {
     await component.downloadUpscaled();
     expect(createdLinks.length).toBe(1);
     expect(createdLinks[0].download).toMatch(/^upscaled-4k-\d+\.png$/);
+
+    const fakeLightbox = jasmine.createSpyObj('PhotoSwipeLightbox', [
+      'init',
+      'loadAndOpen',
+      'destroy',
+    ]);
+    const createSpy = spyOn(
+      component as unknown as {
+        createLightbox: (
+          src: string,
+          dims: {width: number; height: number},
+          alt: string,
+        ) => typeof fakeLightbox;
+      },
+      'createLightbox',
+    ).and.returnValue(fakeLightbox);
+    component.openFullSizeView();
+    expect(createSpy).toHaveBeenCalledWith(
+      'https://signed/after.png',
+      jasmine.any(Object),
+      'Clean Upscale (4K)',
+    );
   });
 });

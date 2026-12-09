@@ -20,7 +20,7 @@ import {
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
 import {fakeAsync, TestBed, tick} from '@angular/core/testing';
-import {throwError} from 'rxjs';
+import {of, throwError} from 'rxjs';
 import {environment} from '../../../environments/environment';
 import {NANO_BANANA_3_MODEL_ID} from '../../common/config/model-config';
 import {JobStatus, MediaItem} from '../../common/models/media-item.model';
@@ -603,9 +603,9 @@ describe('SearchService', () => {
       );
 
       const renewalErr = markSessionHandled(
-        new AuthRenewalError('session_expired', 'Session expired'),
+        new AuthRenewalError('Session expired'),
       );
-      spyOn(
+      const getItemSpy = spyOn(
         service as unknown as {getImagenMediaItem: () => unknown},
         'getImagenMediaItem',
       ).and.returnValues(
@@ -635,6 +635,8 @@ describe('SearchService', () => {
       expect(emissions[emissions.length - 1]).toBeNull();
       expect(notifySpy).not.toHaveBeenCalled();
       tick(15000);
+      expect(getItemSpy).toHaveBeenCalledTimes(1);
+      expect(notifySpy).not.toHaveBeenCalled();
 
       service
         .startCleanUpscaleJob({
@@ -654,6 +656,8 @@ describe('SearchService', () => {
       expect(emissions[emissions.length - 1]).toBeNull();
       expect(notifySpy).not.toHaveBeenCalled();
       tick(15000);
+      expect(getItemSpy).toHaveBeenCalledTimes(2);
+      expect(notifySpy).not.toHaveBeenCalled();
       sub.unsubscribe();
     }));
 
@@ -853,6 +857,75 @@ describe('SearchService', () => {
       httpMock.expectNone(`${environment.backendURL}/gallery/item/201`);
       httpMock.expectNone(`${environment.backendURL}/gallery/item/202`);
       httpMock.expectNone(`${environment.backendURL}/gallery/item/203`);
+      sub.unsubscribe();
+    }));
+
+    it('stops batch polling immediately without FAILED snapshot or duplicate toasts on session-handled auth errors', fakeAsync(() => {
+      spyOn(console, 'error');
+      const emissions: Array<MediaItem | null> = [];
+      const sub = service.activeImageJob$.subscribe(item =>
+        emissions.push(item),
+      );
+
+      // Tick 1: child 211 completes, child 212 still processing;
+      // Tick 2: child 212 fails with a session-handled AuthRenewalError.
+      const getItemSpy = spyOn(
+        service as unknown as {
+          getImagenMediaItem: (id: number) => unknown;
+        },
+        'getImagenMediaItem',
+      ).and.returnValues(
+        of({
+          id: 211,
+          status: JobStatus.COMPLETED,
+          gcsUris: ['gs://bucket/211.png'],
+          presignedUrls: ['https://signed/211.png'],
+        }),
+        of({
+          id: 212,
+          status: JobStatus.PROCESSING,
+          gcsUris: [],
+        }),
+        throwError(() =>
+          markSessionHandled(new AuthRenewalError('Session expired')),
+        ),
+      );
+
+      service
+        .startImagenGeneration(baseNb3Request({numberOfMedia: 2}))
+        .subscribe();
+
+      httpMock
+        .expectOne(`${environment.backendURL}/images/generate-images`)
+        .flush({
+          id: 211,
+          batchId: 'batch-auth-err',
+          status: JobStatus.PROCESSING,
+          gcsUris: [],
+          presignedUrls: [],
+          batchItems: [
+            {id: 211, status: JobStatus.PROCESSING, gcsUris: []},
+            {id: 212, status: JobStatus.PROCESSING, gcsUris: []},
+          ],
+        });
+
+      // Tick 1: 211 completes, 212 remains processing.
+      tick(2000);
+      expect(getItemSpy).toHaveBeenCalledTimes(2);
+      expect(emissions[emissions.length - 1]?.status).toBe(
+        JobStatus.PROCESSING,
+      );
+
+      // Tick 2: 212 hits session-handled AuthRenewalError -> emits null, stops polling, zero toasts.
+      tick(5000);
+      expect(getItemSpy).toHaveBeenCalledTimes(3);
+      expect(emissions[emissions.length - 1]).toBeNull();
+      expect(emissions.some(e => e?.status === JobStatus.FAILED)).toBeFalse();
+      expect(notifySpy).not.toHaveBeenCalled();
+
+      tick(15000);
+      expect(getItemSpy).toHaveBeenCalledTimes(3);
+      expect(notifySpy).not.toHaveBeenCalled();
       sub.unsubscribe();
     }));
 

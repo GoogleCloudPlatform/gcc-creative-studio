@@ -1619,10 +1619,16 @@ async def test_clean_upscale_source_media_items_original_uri_and_aspect_ratio() 
     db_res_403 = MagicMock()
     db_res_403.all.return_value = [(999,)]
     media_repo.db.execute = AsyncMock(return_value=db_res_403)
+
+    async def _authorize_ws(ws_id: int, _caller: UserModel) -> WorkspaceModel:
+        if ws_id == 1:
+            return personal_ws
+        raise HTTPException(403, detail="Forbidden")
+
     with patch(
         "src.workspaces.generation_workspace.WorkspaceAuth.authorize",
-        new=AsyncMock(side_effect=HTTPException(403, detail="Forbidden")),
-    ):
+        new=AsyncMock(side_effect=_authorize_ws),
+    ) as mock_ws_auth:
         with pytest.raises(HTTPException) as exc_403:
             await svc.start_clean_upscale_job(
                 CleanUpscaleDto(
@@ -1640,6 +1646,8 @@ async def test_clean_upscale_source_media_items_original_uri_and_aspect_ratio() 
                 executor,
             )
     assert exc_403.value.status_code == 403
+    media_repo.db.execute.assert_awaited_once()
+    mock_ws_auth.assert_awaited_once_with(999, user)
     gcs.download_bytes_from_gcs.assert_not_called()
 
     # Valid media_index=1 downloads slide1, slices slide1 title/description, preserves

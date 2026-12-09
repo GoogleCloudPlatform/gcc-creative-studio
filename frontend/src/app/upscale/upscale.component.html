@@ -109,7 +109,9 @@
               <span class="text-white mt-4 text-center">Drop your photo or click to select</span>
             </div>
 
-            <div *ngIf="!isLoadingUpscale && assetPair.original" class="relative w-full h-full flex justify-center items-center overflow-hidden rounded-lg group">
+            <div
+              *ngIf="!isLoadingUpscale && assetPair.original"
+              class="relative w-full h-full flex justify-center items-center overflow-hidden rounded-lg group">
                  <img [src]="assetPair.original.url" alt="Selected source image" class="max-w-full max-h-[350px] object-contain"
                    (load)="onPreviewOrOriginalImageLoad($event)" />
 
@@ -161,7 +163,9 @@
                 </button>
               </div>
               <p class="text-xs text-gray-300 mt-3 leading-relaxed">
-                Powered by Nano Banana 3 Clean Upscale. Direct 8K requires an input image of at least 2K. Upscale smaller images to 2K or 4K first.
+                Powered by Nano Banana 3 Clean Upscale. Direct 8K requires an
+                input image of at least 2K. Upscale smaller images to 2K or 4K
+                first.
               </p>
             </div>
 
@@ -198,7 +202,13 @@
               <img [src]="assetPair.upscaled.url" alt="Upscaled" class="comparison-image upscaled-img"
                 [style.clipPath]="'inset(0 0 0 ' + sliderValue + '%)'"
                 (load)="onUpscaledImageLoad($event)" />
-              <input type="range" min="0" max="100" aria-label="Compare before and after" [(ngModel)]="sliderValue" class="comparison-slider" />
+              <input
+                type="range"
+                min="0"
+                max="100"
+                aria-label="Compare before and after"
+                [(ngModel)]="sliderValue"
+                class="comparison-slider" />
               <div class="slider-handle" [style.left.%]="sliderValue"><mat-icon
                   class="handle-icon">compare_arrows</mat-icon></div>
               <div class="slider-label before-label" *ngIf="sliderValue > 10">Before</div>

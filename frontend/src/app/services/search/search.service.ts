@@ -666,6 +666,11 @@ export class SearchService implements OnDestroy {
                     `Polling failed for batch media item ${id}`,
                     err,
                   );
+                  if (isSessionHandledError(err)) {
+                    this.stopImagenPolling();
+                    this.activeImageJob.next(null);
+                    return EMPTY;
+                  }
                   const errCount = (consecutiveErrorsById.get(id) ?? 0) + 1;
                   consecutiveErrorsById.set(id, errCount);
                   if (
