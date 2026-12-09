@@ -19,6 +19,7 @@ import {
   AfterViewInit,
   Component,
   HostListener,
+  inject,
   Inject,
   OnDestroy,
   OnInit,
@@ -45,6 +46,16 @@ import {
   MODEL_CONFIGS,
 } from '../common/config/model-config';
 import {JobStatus, MediaItem} from '../common/models/media-item.model';
+import {
+  BrandGuidelineAssetModel,
+  BrandGuidelineModel,
+  getEffectiveBrandVisualAssetCount,
+  getEffectiveBrandVisualAssets,
+  resolveActiveBrandGuideline,
+} from '../common/models/brand-guideline.model';
+import {BrandAssetSelectionChange} from '../common/components/brand-asset-selector/brand-asset-selector.component';
+import {BrandGuidelineService} from '../common/services/brand-guideline/brand-guideline.service';
+import {WorkspaceScope} from '../common/models/workspace.model';
 import {
   AssetReferenceDto,
   ReferenceImage,
@@ -139,6 +150,10 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
   private pendingRemixState: any = null;
   private pendingSourceAssets: EnrichedSourceAsset[] | null = null;
 
+  private readonly brandGuidelineService = inject(BrandGuidelineService, {
+    optional: true,
+  });
+
   searchRequest: VeoRequest = {
     prompt: '',
     generationModel: DEFAULT_VIDEO_MODEL,
@@ -153,6 +168,8 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     durationSeconds: 8,
     useBrandGuidelines: false,
     brandGuidelineId: null,
+    includeBrandReferenceAssets: false,
+    brandAssetIds: null,
     enhancePrompt: false,
     referenceImages: [],
     resolution: '1K',
@@ -307,6 +324,9 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
       negativePrompt: this.searchRequest.negativePrompt || '',
       useBrandGuidelines: this.searchRequest.useBrandGuidelines,
       brandGuidelineId: this.searchRequest.brandGuidelineId ?? null,
+      includeBrandReferenceAssets:
+        !!this.searchRequest.includeBrandReferenceAssets,
+      brandAssetIds: this.searchRequest.brandAssetIds ?? null,
       enhancePrompt: this.searchRequest.enhancePrompt || false,
       mode: this.currentMode,
       referenceImages: this.referenceImages,
@@ -337,6 +357,9 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     this.searchRequest.negativePrompt = state.negativePrompt;
     this.searchRequest.useBrandGuidelines = state.useBrandGuidelines;
     this.searchRequest.brandGuidelineId = state.brandGuidelineId ?? null;
+    this.searchRequest.includeBrandReferenceAssets =
+      state.includeBrandReferenceAssets ?? false;
+    this.searchRequest.brandAssetIds = state.brandAssetIds ?? null;
     this.searchRequest.enhancePrompt = state.enhancePrompt;
     this.currentMode = state.mode || 'Text to Video';
     this.selectedMode.set(this.currentMode);
@@ -605,12 +628,108 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
     this.clearReferenceImage(data.index, data.event as MouseEvent);
   }
 
+  get activeBrandGuideline(): BrandGuidelineModel | null {
+    if (
+      this.workspaceStateService.isPersonalWorkspaceActive() ||
+      !this.searchRequest.useBrandGuidelines
+    ) {
+      return null;
+    }
+    const ws = this.workspaceStateService.activeWorkspace?.();
+    if (!ws || ws.scope === WorkspaceScope.PERSONAL) {
+      return null;
+    }
+    const list =
+      this.brandGuidelineService?.catalogueByWorkspace?.()?.[ws.id] ?? [];
+    return resolveActiveBrandGuideline(
+      list,
+      this.searchRequest.useBrandGuidelines,
+      this.searchRequest.brandGuidelineId,
+    );
+  }
+
+  get activeBrandVisualAssets(): BrandGuidelineAssetModel[] {
+    const kit = this.activeBrandGuideline;
+    return kit ? getEffectiveBrandVisualAssets(kit) : [];
+  }
+
+  get activeBrandVisualAssetCount(): number {
+    return getEffectiveBrandVisualAssetCount(this.activeBrandGuideline);
+  }
+
+  get showBrandVisualAssetsSelector(): boolean {
+    return this.activeBrandVisualAssetCount > 0;
+  }
+
+  get brandAssetModelCap(): number {
+    const model = this.generationModels.find(
+      m => m.value === this.searchRequest.generationModel,
+    );
+    return model?.capabilities?.maxReferenceImages ?? 0;
+  }
+
+  get brandAssetUserRefCount(): number {
+    return this.currentMode === 'Ingredients to Video'
+      ? this.referenceImages.length
+      : 0;
+  }
+
+  get isBrandVisualAssetsIncompatibleMode(): boolean {
+    return (
+      this.currentMode === 'Frames to Video' ||
+      this.currentMode === 'Extend Video' ||
+      this.currentMode === 'Concatenate'
+    );
+  }
+
+  get isBrandVisualAssetsDisabled(): boolean {
+    return (
+      this.isBrandVisualAssetsIncompatibleMode ||
+      this.brandAssetModelCap <= 0 ||
+      this.brandAssetUserRefCount >= this.brandAssetModelCap
+    );
+  }
+
+  get brandVisualAssetsDisabledReason(): string | null {
+    if (this.currentMode === 'Frames to Video') {
+      return 'Visual brand references are unavailable in Frames to Video mode.';
+    }
+    if (this.currentMode === 'Extend Video') {
+      return 'Visual brand references are unavailable in Extend Video mode.';
+    }
+    if (this.currentMode === 'Concatenate') {
+      return 'Visual brand references are unavailable in Concatenate mode.';
+    }
+    if (this.brandAssetModelCap <= 0) {
+      return 'The selected video model does not support visual reference images.';
+    }
+    if (this.brandAssetUserRefCount >= this.brandAssetModelCap) {
+      return `All ${this.brandAssetModelCap} reference image slots are used by your inputs.`;
+    }
+    return null;
+  }
+
+  onBrandAssetSelectionChange(change: BrandAssetSelectionChange): void {
+    this.searchRequest.includeBrandReferenceAssets =
+      change.includeBrandReferenceAssets;
+    this.searchRequest.brandAssetIds = change.brandAssetIds;
+    this.saveState();
+  }
+
   onBrandGuidelineSelectionChange(selection: {
     useBrandGuidelines: boolean;
     brandGuidelineId: number | null;
   }): void {
+    const kitChanged =
+      this.searchRequest.brandGuidelineId !== selection.brandGuidelineId;
     this.searchRequest.useBrandGuidelines = selection.useBrandGuidelines;
     this.searchRequest.brandGuidelineId = selection.brandGuidelineId;
+    if (!selection.useBrandGuidelines) {
+      this.searchRequest.includeBrandReferenceAssets = false;
+      this.searchRequest.brandAssetIds = null;
+    } else if (kitChanged) {
+      this.searchRequest.brandAssetIds = null;
+    }
     this.saveState();
   }
 
@@ -786,11 +905,22 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
       effectiveUseBrandGuidelines && this.searchRequest.brandGuidelineId
         ? this.searchRequest.brandGuidelineId
         : undefined;
+    const effectiveIncludeBrandReferenceAssets =
+      effectiveUseBrandGuidelines &&
+      !this.isBrandVisualAssetsDisabled &&
+      !!this.searchRequest.includeBrandReferenceAssets;
+    const effectiveBrandAssetIds =
+      effectiveIncludeBrandReferenceAssets &&
+      Array.isArray(this.searchRequest.brandAssetIds)
+        ? this.searchRequest.brandAssetIds
+        : undefined;
 
     const payload: VeoRequest = {
       ...this.searchRequest,
       useBrandGuidelines: effectiveUseBrandGuidelines,
       brandGuidelineId: effectiveBrandGuidelineId,
+      includeBrandReferenceAssets: effectiveIncludeBrandReferenceAssets,
+      brandAssetIds: effectiveBrandAssetIds,
       startImageAssetId:
         this.currentMode === 'Frames to Video' &&
         !this._input1IsVideo &&
@@ -918,6 +1048,8 @@ export class VideoComponent implements OnInit, AfterViewInit, OnDestroy {
       durationSeconds: 8,
       useBrandGuidelines: false,
       brandGuidelineId: null,
+      includeBrandReferenceAssets: false,
+      brandAssetIds: null,
       enhancePrompt: false,
     };
     this.referenceImages = [];

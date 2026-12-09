@@ -15,20 +15,41 @@
  */
 
 import {Clipboard} from '@angular/cdk/clipboard';
-import {Component, Inject, computed, signal} from '@angular/core';
+import {Component, Inject, Optional, computed, signal} from '@angular/core';
 import {FormBuilder, FormGroup, Validators} from '@angular/forms';
-import {MAT_DIALOG_DATA, MatDialogRef} from '@angular/material/dialog';
+import {
+  MAT_DIALOG_DATA,
+  MatDialog,
+  MatDialogRef,
+} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
+import {finalize} from 'rxjs';
+import {AssetTypeEnum} from '../../../admin/source-assets-management/source-asset.model';
 import {
   BRAND_GUIDELINE_CATEGORIES,
+  BrandAssetRole,
   BrandFieldSource,
+  BrandGuidelineAssetModel,
   BrandGuidelineModel,
   BrandInheritableField,
   BrandInheritanceMode,
   CreateManualBrandGuidelinePayload,
+  MAX_BRAND_ASSETS_PER_KIT,
+  MAX_PINNED_BRAND_ASSETS,
   UpdateBrandGuidelinePayload,
+  getBrandAssetRoleLabel,
+  getEffectiveBrandPrimaryLogo,
+  getEffectiveBrandVisualAssetCount,
+  getEffectiveBrandVisualAssets,
+  sortBrandVisualAssets,
 } from '../../models/brand-guideline.model';
 import {JobStatus} from '../../models/media-item.model';
+import {BrandGuidelineService} from '../../services/brand-guideline/brand-guideline.service';
+import {SourceAssetResponseDto} from '../../services/source-asset.service';
+import {
+  ImageSelectorComponent,
+  MediaItemSelection,
+} from '../image-selector/image-selector.component';
 import {
   handleErrorSnackbar,
   handleSuccessSnackbar,
@@ -106,8 +127,37 @@ export class BrandGuidelineDialogComponent {
   readonly maxBrandDonts = MAX_BRAND_DONTS;
   readonly maxBrandDontLength = MAX_BRAND_DONT_LENGTH;
   readonly maxMediumGuidanceLength = MAX_MEDIUM_GUIDANCE_LENGTH;
+  readonly maxBrandAssets = MAX_BRAND_ASSETS_PER_KIT;
+  readonly maxPinnedAssets = MAX_PINNED_BRAND_ASSETS;
+  readonly assetRoleOptions: ReadonlyArray<{
+    value: BrandAssetRole;
+    label: string;
+  }> = [
+    {value: 'logo', label: 'Logo'},
+    {value: 'product', label: 'Product'},
+    {value: 'style_reference', label: 'Style Reference'},
+  ];
 
   readonly dialogMode = signal<BrandGuidelineDialogMode>('upload');
+  readonly activeDialogTab = signal<'overview' | 'assets'>('overview');
+  readonly assetViewMode = signal<'grid' | 'table'>('grid');
+  readonly assetRoleFilter = signal<'all' | BrandAssetRole>('all');
+  readonly assetSearchQuery = signal<string>('');
+  readonly selectedAssetIds = signal<Set<number>>(new Set());
+  readonly uploadProgress = signal<{current: number; total: number} | null>(
+    null,
+  );
+  readonly pdfExtractStatus = signal<{filename: string} | null>(null);
+  readonly recentPdfExtraction = signal<{
+    filename: string;
+    assetIds: number[];
+    skippedDueToLimit: number;
+  } | null>(null);
+  readonly guidelineState = signal<BrandGuidelineModel | null>(null);
+  readonly ownVisualAssets = signal<BrandGuidelineAssetModel[]>([]);
+  readonly isAssetBusy = signal<boolean>(false);
+  readonly isAssetDragging = signal<boolean>(false);
+  readonly assetError = signal<string | null>(null);
   readonly paletteColors = signal<string[]>([]);
   readonly colorPickerValue = signal<string>('#1A73E8');
   readonly hexInput = signal<string>('');
@@ -133,7 +183,10 @@ export class BrandGuidelineDialogComponent {
   readonly mediumFieldConfigs: ReadonlyArray<{
     field: Exclude<
       BrandInheritableField,
-      'color_palette' | 'visual_style_summary' | 'tone_of_voice_summary'
+      | 'color_palette'
+      | 'visual_assets'
+      | 'visual_style_summary'
+      | 'tone_of_voice_summary'
     >;
     controlName: string;
     label: string;
@@ -201,6 +254,102 @@ export class BrandGuidelineDialogComponent {
     return this.useEffectiveView()
       ? (kit.effective?.colorPalette ?? [])
       : (kit.colorPalette ?? []);
+  });
+
+  readonly displayVisualAssets = computed<BrandGuidelineAssetModel[]>(() => {
+    const kit = this.guidelineState() ?? this.data.guideline;
+    if (!kit) return [];
+    if (this.useEffectiveView()) {
+      return getEffectiveBrandVisualAssets(kit);
+    }
+    return this.ownVisualAssets();
+  });
+
+  readonly displayVisualAssetCount = computed<number>(() => {
+    const kit = this.guidelineState() ?? this.data.guideline;
+    if (!kit) return 0;
+    if (this.useEffectiveView()) {
+      return Math.max(
+        getEffectiveBrandVisualAssetCount(kit),
+        this.displayVisualAssets().length,
+      );
+    }
+    return Math.max(kit.visualAssetCount ?? 0, this.ownVisualAssets().length);
+  });
+
+  readonly displayPrimaryLogo = computed<BrandGuidelineAssetModel | null>(
+    () => {
+      const kit = this.guidelineState() ?? this.data.guideline;
+      if (!kit) return null;
+      if (this.useEffectiveView()) {
+        return getEffectiveBrandPrimaryLogo(kit);
+      }
+      return this.ownVisualAssets().find(a => a.isPrimaryLogo) ?? null;
+    },
+  );
+
+  readonly activeAssetLibrary = computed<BrandGuidelineAssetModel[]>(() =>
+    this.dialogMode() === 'edit'
+      ? this.ownVisualAssets()
+      : this.displayVisualAssets(),
+  );
+
+  readonly assetCountsByRole = computed<Record<BrandAssetRole, number>>(() => {
+    const counts: Record<BrandAssetRole, number> = {
+      logo: 0,
+      product: 0,
+      style_reference: 0,
+    };
+    for (const asset of this.activeAssetLibrary()) {
+      counts[asset.role] = (counts[asset.role] ?? 0) + 1;
+    }
+    return counts;
+  });
+
+  readonly filteredDialogAssets = computed<BrandGuidelineAssetModel[]>(() => {
+    const role = this.assetRoleFilter();
+    const q = this.assetSearchQuery().trim().toLowerCase();
+    let list = this.activeAssetLibrary();
+    if (role !== 'all') {
+      list = list.filter(a => a.role === role);
+    }
+    if (q) {
+      list = list.filter(
+        a =>
+          a.originalFilename.toLowerCase().includes(q) ||
+          (a.notes ?? '').toLowerCase().includes(q),
+      );
+    }
+    return list;
+  });
+
+  readonly pinnedOwnAssetCount = computed<number>(
+    () =>
+      this.ownVisualAssets().filter(
+        a => Boolean(a.isPinned) && !a.isPrimaryLogo,
+      ).length,
+  );
+
+  readonly selectedAssetCount = computed<number>(
+    () => this.selectedAssetIds().size,
+  );
+
+  readonly allFilteredAssetsSelected = computed<boolean>(() => {
+    const visible = this.filteredDialogAssets();
+    if (!visible.length) return false;
+    const selected = this.selectedAssetIds();
+    return visible.every(a => selected.has(a.id));
+  });
+
+  readonly parentVisualAssets = computed<BrandGuidelineAssetModel[]>(() => {
+    const fromParentProp = this.data.parentGuideline?.visualAssets;
+    if (fromParentProp?.length) {
+      return fromParentProp;
+    }
+    const kit = this.guidelineState() ?? this.data.guideline;
+    return (
+      kit?.effective?.visualAssets?.filter(a => a.inheritedFromParent) ?? []
+    );
   });
 
   readonly displayBrandDonts = computed<string[]>(() => {
@@ -358,7 +507,11 @@ export class BrandGuidelineDialogComponent {
     private fb: FormBuilder,
     private snackBar: MatSnackBar,
     private clipboard: Clipboard,
+    @Optional() private brandGuidelineService?: BrandGuidelineService,
+    @Optional() private dialog?: MatDialog,
   ) {
+    this.guidelineState.set(this.data.guideline);
+    this.ownVisualAssets.set([...(this.data.guideline?.visualAssets ?? [])]);
     this.toneOfVoicePreview = this.getCollapsedPreview(
       this.data.guideline?.toneOfVoiceSummary,
     );
@@ -417,11 +570,64 @@ export class BrandGuidelineDialogComponent {
       } else {
         this.dialogMode.set('view');
       }
+      this.hydrateFullGuidelineIfPreviewOnly(this.data.guideline);
     } else if (this.data.initialMode === 'manual' && this.data.canEdit) {
       this.dialogMode.set('manual');
     } else {
       this.dialogMode.set('upload');
     }
+  }
+
+  private hydrateFullGuidelineIfPreviewOnly(kit: BrandGuidelineModel): void {
+    if (!kit.id || !this.brandGuidelineService) {
+      return;
+    }
+    const ownTruncated =
+      (kit.visualAssetCount ?? 0) > (kit.visualAssets?.length ?? 0);
+    const effectiveTruncated =
+      (kit.effective?.visualAssetCount ?? 0) >
+      (kit.effective?.visualAssets?.length ?? 0);
+    if (!ownTruncated && !effectiveTruncated) {
+      return;
+    }
+    this.brandGuidelineService.getBrandGuidelineById(kit.id).subscribe({
+      next: full => {
+        this.data.guideline = full;
+        this.guidelineState.set(full);
+        this.ownVisualAssets.set([...(full.visualAssets ?? [])]);
+      },
+      error: () => {
+        // Keep preview assets if hydration fails.
+      },
+    });
+  }
+
+  setActiveDialogTab(tab: 'overview' | 'assets'): void {
+    this.activeDialogTab.set(tab);
+    if (tab !== 'assets') {
+      this.clearSelectedAssets();
+    }
+  }
+
+  setAssetViewMode(mode: 'grid' | 'table'): void {
+    this.assetViewMode.set(mode);
+  }
+
+  setAssetRoleFilter(role: 'all' | BrandAssetRole): void {
+    this.assetRoleFilter.set(role);
+  }
+
+  onAssetSearchInput(value: string): void {
+    this.assetSearchQuery.set(value);
+  }
+
+  clearAssetSearch(): void {
+    this.assetSearchQuery.set('');
+  }
+
+  openAssetsManagerInEditMode(): void {
+    this.startInlineEdit();
+    this.activeDialogTab.set('assets');
   }
 
   selectMediumTab(key: BrandMediumTabKey): void {
@@ -569,6 +775,695 @@ export class BrandGuidelineDialogComponent {
   removeBrandDont(rule: string): void {
     this.brandDonts.update(list => list.filter(item => item !== rule));
     this.dontError.set(null);
+  }
+
+  // --- Dedicated Visual Brand Assets (Edit Mode) ---
+
+  getAssetRoleLabel(role: BrandAssetRole): string {
+    return getBrandAssetRoleLabel(role);
+  }
+
+  onBrandAssetFileInput(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const files = input.files ? Array.from(input.files) : [];
+    input.value = '';
+    if (files.length) {
+      this.uploadBrandAssetFiles(files);
+    }
+  }
+
+  onBrandAssetDragOver(event: DragEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.isAssetDragging.set(true);
+  }
+
+  onBrandAssetDragLeave(event: DragEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.isAssetDragging.set(false);
+  }
+
+  onBrandAssetDrop(event: DragEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.isAssetDragging.set(false);
+    const files = event.dataTransfer?.files
+      ? Array.from(event.dataTransfer.files)
+      : [];
+    if (!files.length) {
+      return;
+    }
+    const pdfFile = files.find(
+      f =>
+        f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
+    );
+    if (pdfFile && files.length === 1) {
+      this.extractAssetsFromPdfFile(pdfFile);
+      return;
+    }
+    const imageFiles = files.filter(
+      f =>
+        f.type !== 'application/pdf' && !f.name.toLowerCase().endsWith('.pdf'),
+    );
+    if (imageFiles.length) {
+      this.uploadBrandAssetFiles(imageFiles);
+    } else if (pdfFile) {
+      this.extractAssetsFromPdfFile(pdfFile);
+    }
+  }
+
+  onBrandAssetPdfInput(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (file) {
+      this.extractAssetsFromPdfFile(file);
+    }
+  }
+
+  extractAssetsFromPdfFile(file: File): void {
+    const kit = this.data.guideline;
+    if (!kit?.id || !this.brandGuidelineService || this.isAssetBusy()) {
+      return;
+    }
+    if (this.ownVisualAssets().length >= this.maxBrandAssets) {
+      this.assetError.set(
+        `Maximum of ${this.maxBrandAssets} visual assets per brand kit.`,
+      );
+      return;
+    }
+    const maxPdfSize = 50 * 1024 * 1024;
+    if (file.size <= 0 || file.size > maxPdfSize) {
+      this.assetError.set(
+        'PDF file must be non-empty and under 50MB for visual asset extraction.',
+      );
+      return;
+    }
+
+    this.assetError.set(null);
+    this.recentPdfExtraction.set(null);
+    this.isAssetBusy.set(true);
+    this.pdfExtractStatus.set({filename: file.name});
+
+    this.brandGuidelineService
+      .extractBrandAssetsFromPdf(kit.id, file)
+      .pipe(
+        finalize(() => {
+          this.pdfExtractStatus.set(null);
+          this.isAssetBusy.set(false);
+        }),
+      )
+      .subscribe({
+        next: response => {
+          const added = response.addedAssets ?? [];
+          if (added.length > 0) {
+            this.ownVisualAssets.update(list => {
+              const addedHasPrimary = added.some(a => a.isPrimaryLogo);
+              const existing = addedHasPrimary
+                ? list.map(item => ({...item, isPrimaryLogo: false}))
+                : [...list];
+              return [...existing, ...added];
+            });
+            this.recentPdfExtraction.set({
+              filename: file.name,
+              assetIds: added.map(a => a.id),
+              skippedDueToLimit: response.skippedDueToLimit ?? 0,
+            });
+            this.syncGuidelineAfterAssetMutation(kit.id);
+            handleSuccessSnackbar(
+              this.snackBar,
+              `Extracted ${added.length} visual ${
+                added.length === 1 ? 'asset' : 'assets'
+              } from "${file.name}"`,
+            );
+          } else {
+            this.recentPdfExtraction.set({
+              filename: file.name,
+              assetIds: [],
+              skippedDueToLimit: 0,
+            });
+          }
+        },
+        error: err => {
+          const msg =
+            err?.error?.detail ||
+            `Failed to extract visual assets from "${file.name}".`;
+          this.assetError.set(msg);
+          handleErrorSnackbar(this.snackBar, err, msg);
+        },
+      });
+  }
+
+  selectRecentlyExtractedAssets(): void {
+    const recent = this.recentPdfExtraction();
+    if (!recent?.assetIds.length) {
+      return;
+    }
+    const existingIds = new Set(this.ownVisualAssets().map(a => a.id));
+    const validIds = recent.assetIds.filter(id => existingIds.has(id));
+    if (!validIds.length) {
+      return;
+    }
+    this.assetRoleFilter.set('all');
+    this.assetSearchQuery.set('');
+    this.selectedAssetIds.set(new Set(validIds));
+  }
+
+  dismissRecentPdfExtraction(): void {
+    this.recentPdfExtraction.set(null);
+  }
+
+  uploadBrandAssetFiles(files: File[]): void {
+    const kit = this.data.guideline;
+    if (
+      !kit?.id ||
+      !this.brandGuidelineService ||
+      this.isAssetBusy() ||
+      !files.length
+    ) {
+      return;
+    }
+    const remainingCapacity = Math.max(
+      0,
+      this.maxBrandAssets - this.ownVisualAssets().length,
+    );
+    if (remainingCapacity <= 0) {
+      this.assetError.set(
+        `Maximum of ${this.maxBrandAssets} visual assets per brand kit.`,
+      );
+      return;
+    }
+    const queue = files.slice(0, remainingCapacity);
+    const skippedCount = files.length - queue.length;
+    this.assetError.set(
+      skippedCount > 0
+        ? `Only uploading ${queue.length} of ${files.length} files to stay within the ${this.maxBrandAssets}-asset limit.`
+        : null,
+    );
+    this.isAssetBusy.set(true);
+    let uploadedCount = 0;
+
+    const uploadNext = (index: number) => {
+      if (index >= queue.length) {
+        this.uploadProgress.set(null);
+        this.isAssetBusy.set(false);
+        if (uploadedCount > 0) {
+          this.syncGuidelineAfterAssetMutation(kit.id);
+          handleSuccessSnackbar(
+            this.snackBar,
+            uploadedCount === 1
+              ? `Added "${queue[0].name}"`
+              : `Uploaded ${uploadedCount} brand visual assets`,
+          );
+        }
+        return;
+      }
+
+      const file = queue[index];
+      this.uploadProgress.set({current: index + 1, total: queue.length});
+      const hasLogo = this.ownVisualAssets().some(a => a.isPrimaryLogo);
+      const guessLogo = /logo|wordmark|monogram|mark/i.test(file.name);
+      const role: BrandAssetRole = guessLogo ? 'logo' : 'style_reference';
+      const isPrimaryLogo = guessLogo && !hasLogo;
+
+      this.brandGuidelineService!.uploadBrandAsset(kit.id, file, {
+        role,
+        isPrimaryLogo,
+      }).subscribe({
+        next: created => {
+          uploadedCount += 1;
+          this.ownVisualAssets.update(list => {
+            const next = created.isPrimaryLogo
+              ? list.map(item => ({...item, isPrimaryLogo: false}))
+              : [...list];
+            return [...next, created];
+          });
+          uploadNext(index + 1);
+        },
+        error: err => {
+          const msg = err?.error?.detail || `Failed to upload "${file.name}".`;
+          this.assetError.set(msg);
+          handleErrorSnackbar(this.snackBar, err, msg);
+          uploadNext(index + 1);
+        },
+      });
+    };
+
+    uploadNext(0);
+  }
+
+  openImportFromGallery(): void {
+    const kit = this.data.guideline;
+    if (
+      !kit?.id ||
+      !this.dialog ||
+      !this.brandGuidelineService ||
+      this.isAssetBusy()
+    ) {
+      return;
+    }
+    if (this.ownVisualAssets().length >= this.maxBrandAssets) {
+      this.assetError.set(
+        `Maximum of ${this.maxBrandAssets} visual assets per brand kit.`,
+      );
+      return;
+    }
+
+    const selectorRef = this.dialog.open(ImageSelectorComponent, {
+      width: '90vw',
+      height: '80vh',
+      maxWidth: '1200px',
+      data: {
+        mimeType: 'image/*',
+        assetType: AssetTypeEnum.GENERIC_IMAGE,
+        maxSelection: 1,
+        showFooter: true,
+        defaultSourceMode: 'active',
+        titleOverride: 'Import Visual Brand Asset from Gallery',
+      },
+      panelClass: 'image-selector-dialog',
+    });
+
+    selectorRef
+      .afterClosed()
+      .subscribe(
+        (
+          result:
+            | SourceAssetResponseDto
+            | MediaItemSelection
+            | MediaItemSelection[]
+            | undefined,
+        ) => {
+          if (!result) return;
+          const picked = Array.isArray(result) ? result[0] : result;
+          if (!picked) return;
+
+          let payload:
+            | {
+                sourceType: 'source_asset' | 'media_item';
+                sourceId: number;
+                mediaIndex?: number;
+              }
+            | undefined;
+
+          if ('mediaItem' in picked && picked.mediaItem) {
+            const rawItem = picked.mediaItem as unknown as {
+              id: number;
+              itemType?: string;
+            };
+            payload = {
+              sourceType:
+                rawItem.itemType === 'source_asset'
+                  ? 'source_asset'
+                  : 'media_item',
+              sourceId: rawItem.id,
+              mediaIndex: picked.selectedIndex ?? 0,
+            };
+          } else if ('id' in picked && typeof picked.id === 'number') {
+            payload = {
+              sourceType: 'source_asset',
+              sourceId: picked.id,
+            };
+          }
+
+          if (!payload) return;
+
+          this.assetError.set(null);
+          this.isAssetBusy.set(true);
+          this.brandGuidelineService!.importBrandAsset(kit.id, {
+            ...payload,
+            role: 'style_reference',
+          })
+            .pipe(finalize(() => this.isAssetBusy.set(false)))
+            .subscribe({
+              next: created => {
+                this.ownVisualAssets.update(list => [...list, created]);
+                this.syncGuidelineAfterAssetMutation(kit.id);
+                handleSuccessSnackbar(
+                  this.snackBar,
+                  `Imported "${created.originalFilename}"`,
+                );
+              },
+              error: err => {
+                const msg =
+                  err?.error?.detail ||
+                  'Failed to import image into brand kit.';
+                this.assetError.set(msg);
+                handleErrorSnackbar(this.snackBar, err, msg);
+              },
+            });
+        },
+      );
+  }
+
+  onAssetRoleChange(
+    asset: BrandGuidelineAssetModel,
+    role: BrandAssetRole,
+  ): void {
+    const kit = this.data.guideline;
+    if (!kit?.id || !this.brandGuidelineService || asset.role === role) {
+      return;
+    }
+    this.isAssetBusy.set(true);
+    this.brandGuidelineService
+      .updateBrandAsset(kit.id, asset.id, {
+        role,
+        ...(role !== 'logo' && asset.isPrimaryLogo
+          ? {isPrimaryLogo: false}
+          : {}),
+      })
+      .pipe(finalize(() => this.isAssetBusy.set(false)))
+      .subscribe({
+        next: updated => {
+          this.applyUpdatedAsset(updated);
+          this.syncGuidelineAfterAssetMutation(kit.id);
+        },
+        error: err =>
+          handleErrorSnackbar(this.snackBar, err, 'Failed to update role.'),
+      });
+  }
+
+  onTogglePrimaryLogo(asset: BrandGuidelineAssetModel): void {
+    const kit = this.data.guideline;
+    if (!kit?.id || !this.brandGuidelineService || asset.role !== 'logo') {
+      return;
+    }
+    const nextPrimary = !asset.isPrimaryLogo;
+    this.isAssetBusy.set(true);
+    this.brandGuidelineService
+      .updateBrandAsset(kit.id, asset.id, {isPrimaryLogo: nextPrimary})
+      .pipe(finalize(() => this.isAssetBusy.set(false)))
+      .subscribe({
+        next: updated => {
+          this.applyUpdatedAsset(updated);
+          this.syncGuidelineAfterAssetMutation(kit.id);
+        },
+        error: err =>
+          handleErrorSnackbar(
+            this.snackBar,
+            err,
+            'Failed to update primary logo.',
+          ),
+      });
+  }
+
+  onAssetNotesBlur(asset: BrandGuidelineAssetModel, rawNotes: string): void {
+    const kit = this.data.guideline;
+    const cleaned = rawNotes.trim() || null;
+    if (
+      !kit?.id ||
+      !this.brandGuidelineService ||
+      (asset.notes ?? null) === cleaned
+    ) {
+      return;
+    }
+    this.brandGuidelineService
+      .updateBrandAsset(kit.id, asset.id, {notes: cleaned})
+      .subscribe({
+        next: updated => {
+          this.applyUpdatedAsset(updated);
+          this.syncGuidelineAfterAssetMutation(kit.id);
+        },
+        error: err =>
+          handleErrorSnackbar(this.snackBar, err, 'Failed to save notes.'),
+      });
+  }
+
+  onTogglePinned(asset: BrandGuidelineAssetModel): void {
+    const kit = this.data.guideline;
+    if (
+      !kit?.id ||
+      !this.brandGuidelineService ||
+      this.isAssetBusy() ||
+      asset.isPrimaryLogo
+    ) {
+      return;
+    }
+    const nextPinned = !asset.isPinned;
+    if (nextPinned && this.pinnedOwnAssetCount() >= this.maxPinnedAssets) {
+      this.assetError.set(
+        `Maximum of ${this.maxPinnedAssets} pinned assets per kit. Unpin one first.`,
+      );
+      return;
+    }
+    this.assetError.set(null);
+    this.isAssetBusy.set(true);
+    this.brandGuidelineService
+      .updateBrandAsset(kit.id, asset.id, {isPinned: nextPinned})
+      .pipe(finalize(() => this.isAssetBusy.set(false)))
+      .subscribe({
+        next: updated => {
+          this.applyUpdatedAsset(updated);
+          this.syncGuidelineAfterAssetMutation(kit.id);
+        },
+        error: err => {
+          const msg = err?.error?.detail || 'Failed to update pinned status.';
+          this.assetError.set(msg);
+          handleErrorSnackbar(this.snackBar, err, msg);
+        },
+      });
+  }
+
+  toggleAssetSelection(assetId: number): void {
+    this.selectedAssetIds.update(current => {
+      const next = new Set(current);
+      if (next.has(assetId)) {
+        next.delete(assetId);
+      } else {
+        next.add(assetId);
+      }
+      return next;
+    });
+  }
+
+  toggleSelectAllFilteredAssets(): void {
+    const visible = this.filteredDialogAssets();
+    if (!visible.length) return;
+    if (this.allFilteredAssetsSelected()) {
+      this.selectedAssetIds.update(current => {
+        const next = new Set(current);
+        for (const asset of visible) {
+          next.delete(asset.id);
+        }
+        return next;
+      });
+    } else {
+      this.selectedAssetIds.update(current => {
+        const next = new Set(current);
+        for (const asset of visible) {
+          next.add(asset.id);
+        }
+        return next;
+      });
+    }
+  }
+
+  clearSelectedAssets(): void {
+    if (this.selectedAssetIds().size > 0) {
+      this.selectedAssetIds.set(new Set());
+    }
+  }
+
+  bulkSetRole(role: BrandAssetRole): void {
+    const kit = this.data.guideline;
+    const ids = Array.from(this.selectedAssetIds());
+    if (
+      !kit?.id ||
+      !this.brandGuidelineService ||
+      !ids.length ||
+      this.isAssetBusy()
+    ) {
+      return;
+    }
+    this.assetError.set(null);
+    this.isAssetBusy.set(true);
+    this.brandGuidelineService
+      .bulkUpdateBrandAssets(kit.id, {assetIds: ids, role})
+      .pipe(finalize(() => this.isAssetBusy.set(false)))
+      .subscribe({
+        next: updatedList => {
+          const updatedById = new Map(updatedList.map(a => [a.id, a]));
+          this.ownVisualAssets.update(list =>
+            list.map(item => updatedById.get(item.id) ?? item),
+          );
+          this.clearSelectedAssets();
+          this.syncGuidelineAfterAssetMutation(kit.id);
+          handleSuccessSnackbar(
+            this.snackBar,
+            `Updated ${ids.length} assets to ${this.getAssetRoleLabel(role)}`,
+          );
+        },
+        error: err => {
+          const msg = err?.error?.detail || 'Failed to update selected assets.';
+          this.assetError.set(msg);
+          handleErrorSnackbar(this.snackBar, err, msg);
+        },
+      });
+  }
+
+  bulkSetPinned(isPinned: boolean): void {
+    const kit = this.data.guideline;
+    const ids = Array.from(this.selectedAssetIds());
+    if (
+      !kit?.id ||
+      !this.brandGuidelineService ||
+      !ids.length ||
+      this.isAssetBusy()
+    ) {
+      return;
+    }
+    this.assetError.set(null);
+    this.isAssetBusy.set(true);
+    this.brandGuidelineService
+      .bulkUpdateBrandAssets(kit.id, {assetIds: ids, isPinned})
+      .pipe(finalize(() => this.isAssetBusy.set(false)))
+      .subscribe({
+        next: updatedList => {
+          const updatedById = new Map(updatedList.map(a => [a.id, a]));
+          this.ownVisualAssets.update(list =>
+            list.map(item => updatedById.get(item.id) ?? item),
+          );
+          this.clearSelectedAssets();
+          this.syncGuidelineAfterAssetMutation(kit.id);
+          handleSuccessSnackbar(
+            this.snackBar,
+            isPinned
+              ? `Pinned ${ids.length} assets for Auto priority`
+              : `Unpinned ${ids.length} assets`,
+          );
+        },
+        error: err => {
+          const msg = err?.error?.detail || 'Failed to update pinned state.';
+          this.assetError.set(msg);
+          handleErrorSnackbar(this.snackBar, err, msg);
+        },
+      });
+  }
+
+  bulkDeleteSelectedAssets(): void {
+    const kit = this.data.guideline;
+    const ids = Array.from(this.selectedAssetIds());
+    if (
+      !kit?.id ||
+      !this.brandGuidelineService ||
+      !ids.length ||
+      this.isAssetBusy()
+    ) {
+      return;
+    }
+    this.assetError.set(null);
+    this.isAssetBusy.set(true);
+    this.brandGuidelineService
+      .bulkDeleteBrandAssets(kit.id, ids)
+      .pipe(finalize(() => this.isAssetBusy.set(false)))
+      .subscribe({
+        next: response => {
+          const deletedSet = new Set(ids);
+          this.ownVisualAssets.update(list =>
+            list.filter(item => !deletedSet.has(item.id)),
+          );
+          this.clearSelectedAssets();
+          this.syncGuidelineAfterAssetMutation(kit.id);
+          handleSuccessSnackbar(
+            this.snackBar,
+            `Deleted ${response.deletedCount ?? ids.length} visual assets`,
+          );
+        },
+        error: err => {
+          const msg = err?.error?.detail || 'Failed to delete selected assets.';
+          this.assetError.set(msg);
+          handleErrorSnackbar(this.snackBar, err, msg);
+        },
+      });
+  }
+
+  removeBrandAsset(asset: BrandGuidelineAssetModel): void {
+    const kit = this.data.guideline;
+    if (!kit?.id || !this.brandGuidelineService || this.isAssetBusy()) {
+      return;
+    }
+    this.isAssetBusy.set(true);
+    this.brandGuidelineService
+      .deleteBrandAsset(kit.id, asset.id)
+      .pipe(finalize(() => this.isAssetBusy.set(false)))
+      .subscribe({
+        next: () => {
+          this.ownVisualAssets.update(list =>
+            list.filter(item => item.id !== asset.id),
+          );
+          this.selectedAssetIds.update(current => {
+            const next = new Set(current);
+            next.delete(asset.id);
+            return next;
+          });
+          this.syncGuidelineAfterAssetMutation(kit.id);
+        },
+        error: err =>
+          handleErrorSnackbar(this.snackBar, err, 'Failed to delete asset.'),
+      });
+  }
+
+  private applyUpdatedAsset(updated: BrandGuidelineAssetModel): void {
+    this.ownVisualAssets.update(list =>
+      list.map(item => {
+        if (item.id === updated.id) {
+          return updated;
+        }
+        if (updated.isPrimaryLogo && item.isPrimaryLogo) {
+          return {...item, isPrimaryLogo: false};
+        }
+        return item;
+      }),
+    );
+  }
+
+  private syncGuidelineAfterAssetMutation(guidelineId: number): void {
+    if (!this.brandGuidelineService) return;
+    const kit = this.guidelineState() ?? this.data.guideline;
+
+    if (!this.isSubGuideline() && kit) {
+      const sorted = sortBrandVisualAssets(this.ownVisualAssets());
+      const primaryLogo = sorted.find(a => a.isPrimaryLogo) ?? null;
+      const updatedKit: BrandGuidelineModel = {
+        ...kit,
+        visualAssets: sorted,
+        visualAssetCount: sorted.length,
+        primaryLogo,
+      };
+      this.ownVisualAssets.set(sorted);
+      this.data.guideline = updatedKit;
+      this.guidelineState.set(updatedKit);
+      this.brandGuidelineService.syncGuidelineVisualAssetsCache(
+        guidelineId,
+        kit.workspaceId,
+        sorted,
+      );
+      if (kit.workspaceId && (kit.childCount ?? 0) > 0) {
+        this.brandGuidelineService
+          .listBrandGuidelinesForWorkspace(kit.workspaceId, {limit: 100})
+          .subscribe();
+      }
+      return;
+    }
+
+    this.brandGuidelineService.getBrandGuidelineById(guidelineId).subscribe({
+      next: refreshed => {
+        this.data.guideline = refreshed;
+        this.guidelineState.set(refreshed);
+        this.ownVisualAssets.set([...(refreshed.visualAssets ?? [])]);
+        if (refreshed.workspaceId && (refreshed.childCount ?? 0) > 0) {
+          this.brandGuidelineService
+            ?.listBrandGuidelinesForWorkspace(refreshed.workspaceId, {
+              limit: 100,
+            })
+            .subscribe();
+        }
+      },
+      error: () => {
+        // Local signal state already reflects the mutation.
+      },
+    });
   }
 
   private normalizeHex(raw: string): string | null {
@@ -863,12 +1758,12 @@ export class BrandGuidelineDialogComponent {
   }
 
   getParentFieldPreview(
-    field: Exclude<BrandInheritableField, 'color_palette'>,
+    field: Exclude<BrandInheritableField, 'color_palette' | 'visual_assets'>,
   ): string {
     const parent = this.data.parentGuideline;
     if (!parent) return '';
     const map: Record<
-      Exclude<BrandInheritableField, 'color_palette'>,
+      Exclude<BrandInheritableField, 'color_palette' | 'visual_assets'>,
       string | null | undefined
     > = {
       visual_style_summary: parent.visualStyleSummary,

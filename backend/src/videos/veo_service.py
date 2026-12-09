@@ -80,6 +80,7 @@ from src.videos.dto.create_veo_dto import (
 from src.workspaces.generation_workspace import (
     WorkerReferenceAuthorizer,
     ensure_can_reference_inputs,
+    ensure_can_use_brand_assets,
     ensure_can_use_brand_guideline,
     get_active_media_item as _get_active_media_item,
     is_asset_deleted as _is_asset_deleted,
@@ -624,6 +625,50 @@ def _process_video_in_background(
                                         video_asset.mime_type or "video/mp4",
                                     )
                                 )
+
+                        if (
+                            request_dto.include_brand_reference_assets
+                            and request_dto.use_brand_guidelines
+                            and request_dto.generation_model.max_reference_images
+                            > 0
+                            and not start_image_for_api
+                            and not end_image_for_api
+                            and not source_video_for_api
+                        ):
+                            brand_ws_id = (
+                                request_dto.context_workspace_id
+                                or request_dto.workspace_id
+                            )
+                            remaining_slots = max(
+                                0,
+                                request_dto.generation_model.max_reference_images
+                                - len(reference_images_for_api),
+                            )
+                            if remaining_slots > 0:
+                                brand_assets = await GeminiService.resolve_brand_visual_assets_for_workspace(
+                                    brand_guideline_repo,
+                                    brand_ws_id,
+                                    request_dto.brand_guideline_id,
+                                    brand_asset_ids=request_dto.brand_asset_ids,
+                                    max_assets=remaining_slots,
+                                )
+                                if brand_assets:
+                                    for brand_asset in brand_assets:
+                                        reference_images_for_api.append(
+                                            types.VideoGenerationReferenceImage(
+                                                image=types.Image(
+                                                    gcs_uri=brand_asset.gcs_uri,
+                                                    mime_type=brand_asset.mime_type,
+                                                ),
+                                                reference_type=types.VideoGenerationReferenceType.ASSET,
+                                            )
+                                        )
+                                    asset_note = GeminiService.build_brand_assets_prompt_note(
+                                        brand_assets
+                                    )
+                                    if asset_note:
+                                        request_dto.prompt = f"{request_dto.prompt}\n\n{asset_note}"
+                                        rewritten_prompt = request_dto.prompt
 
                         # Validation to prevent conflicting inputs
                         if (
@@ -1893,6 +1938,34 @@ class VeoService:
             request_dto.brand_guideline_id,
             ctx.brand_workspace_id,
         )
+        if (
+            request_dto.include_brand_reference_assets
+            and request_dto.brand_asset_ids
+        ):
+            user_ref_image_count = len(
+                request_dto.reference_images or []
+            ) + sum(
+                1
+                for item in (request_dto.source_media_items or [])
+                if item.role
+                in {
+                    AssetRoleEnum.IMAGE_REFERENCE_ASSET,
+                    AssetRoleEnum.IMAGE_REFERENCE_STYLE,
+                }
+            )
+            remaining_slots = max(
+                0,
+                request_dto.generation_model.max_reference_images
+                - user_ref_image_count,
+            )
+            await ensure_can_use_brand_assets(
+                self.media_repo.db,
+                user,
+                brand_workspace_id=ctx.brand_workspace_id,
+                brand_guideline_id=request_dto.brand_guideline_id,
+                brand_asset_ids=request_dto.brand_asset_ids,
+                max_remaining_slots=remaining_slots,
+            )
         lineage = await resolve_revision_lineage(
             self.media_repo.db,
             user,

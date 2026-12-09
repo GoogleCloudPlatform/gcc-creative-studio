@@ -928,6 +928,8 @@ class WorkflowsExecutorService:
         aspect_ratio: str | None = None,
         brand_guidelines: bool = False,
         brand_guideline_id: int | None = None,
+        include_brand_reference_assets: bool = False,
+        brand_asset_ids: list[int] | None = None,
         resolution: str | None = None,
         authorization: str | None = None,
         guard: StepIdempotencyGuard | None = None,
@@ -948,6 +950,10 @@ class WorkflowsExecutorService:
         }
         if brand_guidelines and brand_guideline_id is not None:
             body["brand_guideline_id"] = brand_guideline_id
+        if brand_guidelines and include_brand_reference_assets:
+            body["include_brand_reference_assets"] = True
+            if brand_asset_ids is not None:
+                body["brand_asset_ids"] = brand_asset_ids
         self._add_output_folder(body, output_folder_id)
 
         # Creates the job and polls it for completion.
@@ -969,6 +975,8 @@ class WorkflowsExecutorService:
         brand_guidelines: bool = False,
         brand_guideline_id: int | None = None,
         apply_brand_style_on_edit: bool = False,
+        include_brand_reference_assets: bool = False,
+        brand_asset_ids: list[int] | None = None,
         resolution: str | None = None,
         authorization: str | None = None,
         guard: StepIdempotencyGuard | None = None,
@@ -995,6 +1003,10 @@ class WorkflowsExecutorService:
             body["brand_guideline_id"] = brand_guideline_id
         if brand_guidelines and apply_brand_style_on_edit:
             body["apply_brand_style_on_edit"] = True
+        if brand_guidelines and include_brand_reference_assets:
+            body["include_brand_reference_assets"] = True
+            if brand_asset_ids is not None:
+                body["brand_asset_ids"] = brand_asset_ids
         self._add_output_folder(body, output_folder_id)
 
         # Creates the job and polls it for completion.
@@ -1235,6 +1247,19 @@ class WorkflowsExecutorService:
             and request.config.brand_guideline_id is not None
         ):
             body["brand_guideline_id"] = request.config.brand_guideline_id
+        has_frame_or_extend = bool(
+            start_image_asset_id or end_image_asset_id or source_video_asset_id
+        )
+        if (
+            request.config.brand_guidelines
+            and getattr(request.config, "include_brand_reference_assets", False)
+            is True
+            and not has_frame_or_extend
+        ):
+            body["include_brand_reference_assets"] = True
+            brand_asset_ids = getattr(request.config, "brand_asset_ids", None)
+            if isinstance(brand_asset_ids, list):
+                body["brand_asset_ids"] = brand_asset_ids
         self._add_output_folder(body, request.inputs.output_folder)
 
         # Creates the job and polls it for completion.
@@ -1583,6 +1608,15 @@ class WorkflowsExecutorService:
             aspect_ratio = request.config.aspect_ratio or "1:1"
             if aspect_ratio == "auto":
                 aspect_ratio = "1:1"
+            extra_brand_kwargs: dict[str, Any] = {}
+            if (
+                getattr(request.config, "include_brand_reference_assets", False)
+                is True
+            ):
+                extra_brand_kwargs["include_brand_reference_assets"] = True
+                raw_asset_ids = getattr(request.config, "brand_asset_ids", None)
+                if isinstance(raw_asset_ids, list):
+                    extra_brand_kwargs["brand_asset_ids"] = raw_asset_ids
             image_id = await self._generate_image(
                 workspace_id=request.workspace_id,
                 prompt=request.inputs.prompt,
@@ -1594,6 +1628,7 @@ class WorkflowsExecutorService:
                 authorization=authorization,
                 guard=guard,
                 output_folder_id=output_folder_id,
+                **extra_brand_kwargs,
             )
             return {"generated_image": image_id}
 
@@ -1606,6 +1641,15 @@ class WorkflowsExecutorService:
                 raise invalid_input_error(
                     "Input images are required for Image Editing"
                 )
+            extra_edit_brand_kwargs: dict[str, Any] = {}
+            if (
+                getattr(request.config, "include_brand_reference_assets", False)
+                is True
+            ):
+                extra_edit_brand_kwargs["include_brand_reference_assets"] = True
+                raw_asset_ids = getattr(request.config, "brand_asset_ids", None)
+                if isinstance(raw_asset_ids, list):
+                    extra_edit_brand_kwargs["brand_asset_ids"] = raw_asset_ids
             image_id = await self._edit_image(
                 workspace_id=request.workspace_id,
                 prompt=request.inputs.prompt,
@@ -1622,6 +1666,7 @@ class WorkflowsExecutorService:
                 authorization=authorization,
                 guard=guard,
                 output_folder_id=output_folder_id,
+                **extra_edit_brand_kwargs,
             )
             return {"generated_image": image_id}
 

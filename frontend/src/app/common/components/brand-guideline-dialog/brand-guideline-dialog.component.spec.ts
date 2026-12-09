@@ -15,6 +15,7 @@
  */
 
 import {ClipboardModule} from '@angular/cdk/clipboard';
+import {HttpClientTestingModule} from '@angular/common/http/testing';
 import {NO_ERRORS_SCHEMA} from '@angular/core';
 import {ComponentFixture, TestBed} from '@angular/core/testing';
 import {ReactiveFormsModule} from '@angular/forms';
@@ -34,6 +35,8 @@ import {MatSnackBar} from '@angular/material/snack-bar';
 import {MatTooltipModule} from '@angular/material/tooltip';
 import {NoopAnimationsModule} from '@angular/platform-browser/animations';
 import {BrandGuidelineModel} from '../../models/brand-guideline.model';
+import {of} from 'rxjs';
+import {BrandGuidelineService} from '../../services/brand-guideline/brand-guideline.service';
 import {JobStatus} from '../../models/media-item.model';
 import {
   BrandGuidelineDialogComponent,
@@ -68,6 +71,7 @@ describe('BrandGuidelineDialogComponent', () => {
       declarations: [BrandGuidelineDialogComponent],
       imports: [
         ClipboardModule,
+        HttpClientTestingModule,
         ReactiveFormsModule,
         NoopAnimationsModule,
         MatCheckboxModule,
@@ -611,5 +615,86 @@ describe('BrandGuidelineDialogComponent', () => {
         colorPalette: ['#B91C1C'],
       }),
     });
+  });
+
+  it('extracts visual assets only from a PDF in Edit mode and lets the user select the extracted batch', async () => {
+    await setup({
+      workspaceId: 4,
+      guideline: {
+        ...sampleGuideline,
+        id: 12,
+        visualAssets: [
+          {
+            id: 1,
+            guidelineId: 12,
+            originalFilename: 'existing-logo.png',
+            mimeType: 'image/png',
+            role: 'logo',
+            isPrimaryLogo: true,
+            displayOrder: 0,
+            origin: 'upload',
+            presignedUrl: 'https://example.com/1.png',
+          },
+        ],
+      },
+      canEdit: true,
+      initialMode: 'edit',
+    });
+
+    const service = TestBed.inject(BrandGuidelineService);
+    spyOn(service, 'extractBrandAssetsFromPdf').and.returnValue(
+      of({
+        extractedCount: 2,
+        skippedDueToLimit: 0,
+        addedAssets: [
+          {
+            id: 21,
+            guidelineId: 12,
+            originalFilename: 'bottle-front.png',
+            mimeType: 'image/png',
+            role: 'product',
+            isPrimaryLogo: false,
+            displayOrder: 1,
+            origin: 'pdf_extracted',
+            presignedUrl: 'https://example.com/21.png',
+          },
+          {
+            id: 22,
+            guidelineId: 12,
+            originalFilename: 'packaging-box.png',
+            mimeType: 'image/png',
+            role: 'product',
+            isPrimaryLogo: false,
+            displayOrder: 2,
+            origin: 'pdf_extracted',
+            presignedUrl: 'https://example.com/22.png',
+          },
+        ],
+      }),
+    );
+    const getByIdSpy = spyOn(service, 'getBrandGuidelineById');
+    const cacheSyncSpy = spyOn(service, 'syncGuidelineVisualAssetsCache');
+
+    const pdf = new File(['%PDF-1.4'], 'Packaging_Catalog.pdf', {
+      type: 'application/pdf',
+    });
+    component.setActiveDialogTab('assets');
+    component.extractAssetsFromPdfFile(pdf);
+
+    expect(service.extractBrandAssetsFromPdf).toHaveBeenCalledWith(12, pdf);
+    expect(getByIdSpy).not.toHaveBeenCalled();
+    expect(cacheSyncSpy).toHaveBeenCalled();
+    expect(component.ownVisualAssets().map(a => a.id)).toEqual([1, 21, 22]);
+    expect(component.recentPdfExtraction()).toEqual({
+      filename: 'Packaging_Catalog.pdf',
+      assetIds: [21, 22],
+      skippedDueToLimit: 0,
+    });
+
+    component.selectRecentlyExtractedAssets();
+    expect(Array.from(component.selectedAssetIds())).toEqual([21, 22]);
+
+    component.dismissRecentPdfExtraction();
+    expect(component.recentPdfExtraction()).toBeNull();
   });
 });

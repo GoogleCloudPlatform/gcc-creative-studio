@@ -212,6 +212,17 @@ export class WorkflowFormService {
       ) {
         rawSettings['apply_brand_style_on_edit'] = false;
       }
+      if (
+        resolvedStepType === NodeTypes.IMAGE ||
+        resolvedStepType === NodeTypes.GENERATE_VIDEO
+      ) {
+        if (!('include_brand_reference_assets' in rawSettings)) {
+          rawSettings['include_brand_reference_assets'] = false;
+        }
+        if (!('brand_asset_ids' in rawSettings)) {
+          rawSettings['brand_asset_ids'] = null;
+        }
+      }
     }
     const safeStepData = {
       ...stepData,
@@ -1137,6 +1148,8 @@ export class WorkflowFormService {
         brand_guidelines: false,
         brand_guideline_id: null,
         apply_brand_style_on_edit: false,
+        include_brand_reference_assets: false,
+        brand_asset_ids: null,
       };
     } else if (type === NodeTypes.LOOP) {
       base.inputs = {[LOOP_FOLDER_INPUT]: null};

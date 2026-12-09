@@ -27,9 +27,12 @@ import {
 } from '../common/components/brand-guideline-dialog/brand-guideline-dialog.component';
 import {ConfirmationDialogComponent} from '../common/components/confirmation-dialog/confirmation-dialog.component';
 import {
+  BrandGuidelineAssetModel,
   BrandGuidelineModel,
   CreateManualBrandGuidelinePayload,
   UpdateBrandGuidelinePayload,
+  getEffectiveBrandPrimaryLogo,
+  getEffectiveBrandVisualAssetCount,
 } from '../common/models/brand-guideline.model';
 import {JobStatus} from '../common/models/media-item.model';
 import {WorkspaceScope} from '../common/models/workspace.model';
@@ -228,6 +231,14 @@ export class BrandGuidelinesCatalogueComponent {
     return kit.effective?.colorPalette ?? kit.colorPalette ?? [];
   }
 
+  getPrimaryLogo(kit: BrandGuidelineModel): BrandGuidelineAssetModel | null {
+    return getEffectiveBrandPrimaryLogo(kit);
+  }
+
+  getVisualAssetsCount(kit: BrandGuidelineModel): number {
+    return getEffectiveBrandVisualAssetCount(kit);
+  }
+
   getCardPreviewText(kit: BrandGuidelineModel): string {
     const raw =
       kit.description ||
@@ -254,6 +265,7 @@ export class BrandGuidelinesCatalogueComponent {
     }
     const labels: Record<string, string> = {
       color_palette: 'Palette',
+      visual_assets: 'Assets',
       brand_donts: "Don'ts",
       image_guidance: 'Image',
       video_guidance: 'Video',
@@ -524,10 +536,22 @@ export class BrandGuidelinesCatalogueComponent {
       return;
     }
     const parentLabel = guideline.parentGuidelineName || 'its parent kit';
+    const visualAssetsMode =
+      guideline.inheritanceModes?.['visual_assets'] ?? 'inherit';
+    const hiddenOwnAssetCount =
+      visualAssetsMode === 'inherit'
+        ? (guideline.visualAssetCount ?? guideline.visualAssets?.length ?? 0)
+        : 0;
+    const hiddenAssetsNotice =
+      hiddenOwnAssetCount > 0
+        ? ` Note: ${hiddenOwnAssetCount} hidden sub-kit visual ${
+            hiddenOwnAssetCount === 1 ? 'asset' : 'assets'
+          } under Inherit mode will be removed (switch Visual Brand Assets to Extend or Override first to keep them).`
+        : '';
     const confirmRef = this.dialog.open(ConfirmationDialogComponent, {
       data: {
         title: 'Detach Sub-Guideline to Standalone?',
-        message: `Detach "${guideline.name}" from "${parentLabel}"? The effective inherited and extended rules shown in Preview Effective Rules will be copied onto this kit, and future updates to "${parentLabel}" will no longer flow down.`,
+        message: `Detach "${guideline.name}" from "${parentLabel}"? The effective inherited and extended rules shown in Preview Effective Rules will be copied onto this kit, and future updates to "${parentLabel}" will no longer flow down.${hiddenAssetsNotice}`,
         confirmLabel: 'Detach',
         confirmColor: 'primary',
       },

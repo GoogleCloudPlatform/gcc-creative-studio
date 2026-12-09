@@ -72,6 +72,7 @@ from src.workspaces.generation_workspace import (
     GenerationContext,
     WorkerReferenceAuthorizer,
     ensure_can_reference_inputs,
+    ensure_can_use_brand_assets,
     ensure_can_use_brand_guideline,
     get_active_media_item,
     is_asset_deleted,
@@ -1158,6 +1159,46 @@ def _process_image_in_background(
                                 mime_type="video/mp4",
                             )
                         )
+
+                    if (
+                        request_dto.include_brand_reference_assets
+                        and request_dto.use_brand_guidelines
+                        and request_dto.generation_model.is_gemini_image_model
+                    ):
+                        brand_ws_id = (
+                            request_dto.context_workspace_id
+                            or request_dto.workspace_id
+                        )
+                        remaining_slots = max(
+                            0,
+                            request_dto.generation_model.max_total_inputs
+                            - len(reference_images_for_api)
+                            - len(reference_parts_for_api),
+                        )
+                        if remaining_slots > 0:
+                            brand_assets = await GeminiService.resolve_brand_visual_assets_for_workspace(
+                                brand_guideline_repo,
+                                brand_ws_id,
+                                request_dto.brand_guideline_id,
+                                brand_asset_ids=request_dto.brand_asset_ids,
+                                max_assets=remaining_slots,
+                            )
+                            if brand_assets:
+                                for brand_asset in brand_assets:
+                                    reference_images_for_api.append(
+                                        types.Image(
+                                            gcs_uri=brand_asset.gcs_uri,
+                                            mime_type=brand_asset.mime_type,
+                                        )
+                                    )
+                                asset_note = GeminiService.build_brand_assets_prompt_note(
+                                    brand_assets
+                                )
+                                if asset_note:
+                                    request_dto.prompt = (
+                                        f"{request_dto.prompt}\n\n{asset_note}"
+                                    )
+                                    rewritten_prompt = request_dto.prompt
 
                     all_generated_images: list[types.GeneratedImage] = []
 
@@ -2331,6 +2372,29 @@ class ImagenService:
             request_dto.brand_guideline_id,
             ctx.brand_workspace_id,
         )
+        if (
+            request_dto.include_brand_reference_assets
+            and request_dto.brand_asset_ids
+        ):
+            user_input_count = (
+                len(request_dto.source_asset_ids or [])
+                + len(request_dto.source_media_items or [])
+                + (1 if request_dto.reference_video else 0)
+                + (1 if request_dto.external_url else 0)
+            )
+            remaining_slots = max(
+                0,
+                request_dto.generation_model.max_total_inputs
+                - user_input_count,
+            )
+            await ensure_can_use_brand_assets(
+                self.media_repo.db,
+                user,
+                brand_workspace_id=ctx.brand_workspace_id,
+                brand_guideline_id=request_dto.brand_guideline_id,
+                brand_asset_ids=request_dto.brand_asset_ids,
+                max_remaining_slots=remaining_slots,
+            )
         # Create a placeholder document
         placeholder_item = MediaItemModel(
             workspace_id=ctx.output_workspace_id,

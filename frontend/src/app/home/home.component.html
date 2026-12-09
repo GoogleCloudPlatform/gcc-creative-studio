@@ -382,6 +382,21 @@
     <div class="grid grid-cols-1 lg:grid-cols-4 gap-4 my-5">
       <!-- Prompt Section -->
       <div class="lg:col-span-4 flex flex-col justify-start items-center gap-4 w-full">
+        <app-brand-asset-selector
+          *ngIf="showBrandVisualAssetsSelector"
+          class="w-full max-w-2xl block"
+          [guidelineId]="activeBrandGuideline?.id ?? null"
+          [guidelineName]="activeBrandGuideline?.name ?? null"
+          [totalAssetCount]="activeBrandVisualAssetCount"
+          [assets]="activeBrandVisualAssets"
+          [enabled]="!!searchRequest.includeBrandReferenceAssets"
+          [selectedIds]="searchRequest.brandAssetIds ?? null"
+          [userRefCount]="brandAssetUserRefCount"
+          [modelCap]="brandAssetModelCap"
+          [disabled]="isBrandVisualAssetsDisabled"
+          [disabledReason]="brandVisualAssetsDisabledReason"
+          (selectionChange)="onBrandAssetSelectionChange($event)"
+        ></app-brand-asset-selector>
         <app-flow-prompt-box class="w-full max-w-2xl block" [prompt]="searchRequest.prompt"
           [aspectRatio]="selectedAspectRatio" [outputs]="searchRequest.numberOfMedia || 1" [mode]="currentMode"
           [modes]="modes" [aspectRatioOptions]="aspectRatioOptions" [generationModels]="generationModels"

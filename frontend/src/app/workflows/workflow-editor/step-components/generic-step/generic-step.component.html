@@ -437,6 +437,31 @@
               </mat-hint>
             </mat-form-field>
             <div
+              *ngIf="
+                setting.type === 'brand_guideline' &&
+                showWorkflowBrandVisualAssets()
+              "
+              class="workflow-brand-assets-wrapper mt-1.5"
+              (mousedown)="$event.stopPropagation()"
+              (pointerdown)="$event.stopPropagation()"
+            >
+              <app-brand-asset-selector
+                [compact]="true"
+                [guidelineId]="workflowPinnedBrandGuideline()?.id ?? null"
+                [guidelineName]="workflowPinnedBrandGuideline()?.name ?? null"
+                [totalAssetCount]="workflowBrandVisualAssetCount()"
+                [assets]="workflowBrandVisualAssets()"
+                [autoOnlyMode]="workflowBrandVisualAssetsAutoOnly()"
+                [enabled]="workflowBrandVisualAssetsEnabled()"
+                [selectedIds]="workflowBrandVisualAssetIds()"
+                [userRefCount]="workflowBrandAssetUserRefCount()"
+                [modelCap]="workflowBrandAssetModelCap()"
+                [disabled]="workflowBrandVisualAssetsDisabled()"
+                [disabledReason]="workflowBrandVisualAssetsDisabledReason()"
+                (selectionChange)="onWorkflowBrandAssetSelectionChange($event)"
+              ></app-brand-asset-selector>
+            </div>
+            <div
               *ngIf="setting.type === 'slider'"
               class="slider-group"
               (mousedown)="$event.stopPropagation()"

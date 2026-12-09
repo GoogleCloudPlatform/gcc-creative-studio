@@ -18,8 +18,63 @@ from pydantic.alias_generators import to_camel
 
 from src.brand_guidelines.inheritance import FieldSource
 from src.brand_guidelines.schema.brand_guideline_model import (
+    BrandAssetOriginEnum,
+    BrandAssetRoleEnum,
     BrandGuidelineModel,
 )
+
+
+class BrandGuidelineAssetResponseDto(BaseModel):
+    """Presigned response DTO for a dedicated brand visual asset."""
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        alias_generator=to_camel,
+    )
+
+    id: int
+    guideline_id: int
+    original_filename: str
+    mime_type: str
+    role: BrandAssetRoleEnum
+    is_primary_logo: bool = False
+    is_pinned: bool = False
+    display_order: int = 0
+    notes: str | None = None
+    origin: BrandAssetOriginEnum = BrandAssetOriginEnum.UPLOAD
+    presigned_url: str = ""
+    presigned_thumbnail_url: str | None = None
+    inherited_from_parent: bool = False
+
+
+class BrandGuidelineAssetListResponseDto(BaseModel):
+    """Paginated, filterable response for GET /api/brand-guidelines/{id}/assets."""
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        alias_generator=to_camel,
+    )
+
+    data: list[BrandGuidelineAssetResponseDto] = Field(default_factory=list)
+    total: int = 0
+    counts_by_role: dict[str, int] = Field(default_factory=dict)
+    limit: int = 40
+    offset: int = 0
+
+
+class ExtractBrandAssetsFromPdfResponseDto(BaseModel):
+    """Response DTO for POST /api/brand-guidelines/{id}/assets/extract-pdf."""
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        alias_generator=to_camel,
+    )
+
+    added_assets: list[BrandGuidelineAssetResponseDto] = Field(
+        default_factory=list
+    )
+    extracted_count: int = 0
+    skipped_due_to_limit: int = 0
 
 
 class EffectiveBrandGuidelineDto(BaseModel):
@@ -38,6 +93,11 @@ class EffectiveBrandGuidelineDto(BaseModel):
     video_guidance: str | None = None
     audio_guidance: str | None = None
     copy_guidance: str | None = None
+    visual_assets: list[BrandGuidelineAssetResponseDto] = Field(
+        default_factory=list
+    )
+    visual_asset_count: int = 0
+    primary_logo: BrandGuidelineAssetResponseDto | None = None
     field_sources: dict[str, FieldSource] = Field(default_factory=dict)
 
 
@@ -47,6 +107,18 @@ class BrandGuidelineResponseDto(BrandGuidelineModel):
     presigned_source_pdf_urls: list[str] = Field(
         default_factory=list,
         description="Presigned URLs for the source PDF chunks.",
+    )
+    visual_assets: list[BrandGuidelineAssetResponseDto] = Field(
+        default_factory=list,
+        description="Dedicated visual assets directly attached to this brand kit.",
+    )
+    visual_asset_count: int = Field(
+        default=0,
+        description="Total number of dedicated visual assets directly attached to this brand kit.",
+    )
+    primary_logo: BrandGuidelineAssetResponseDto | None = Field(
+        default=None,
+        description="Shortcut to this kit's starred primary logo asset, if set.",
     )
     parent_guideline_name: str | None = Field(
         default=None,

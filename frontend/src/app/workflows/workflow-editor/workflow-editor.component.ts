@@ -2646,18 +2646,52 @@ export class WorkflowEditorComponent
             newSettings['brand_guidelines'] = false;
             newSettings['brand_guideline_id'] = null;
             newSettings['apply_brand_style_on_edit'] = false;
+            newSettings['include_brand_reference_assets'] = false;
+            newSettings['brand_asset_ids'] = null;
           } else if (!newSettings['brand_guidelines']) {
             newSettings['brand_guideline_id'] = null;
             newSettings['apply_brand_style_on_edit'] = false;
-          } else if (mode !== 'edit_image') {
-            newSettings['apply_brand_style_on_edit'] = false;
+            newSettings['include_brand_reference_assets'] = false;
+            newSettings['brand_asset_ids'] = null;
           } else {
-            newSettings['apply_brand_style_on_edit'] = Boolean(
-              newSettings['apply_brand_style_on_edit'],
+            if (mode !== 'edit_image') {
+              newSettings['apply_brand_style_on_edit'] = false;
+            } else {
+              newSettings['apply_brand_style_on_edit'] = Boolean(
+                newSettings['apply_brand_style_on_edit'],
+              );
+            }
+            const includeAssets = Boolean(
+              newSettings['include_brand_reference_assets'],
             );
+            newSettings['include_brand_reference_assets'] = includeAssets;
+            newSettings['brand_asset_ids'] =
+              includeAssets && Array.isArray(newSettings['brand_asset_ids'])
+                ? newSettings['brand_asset_ids']
+                : null;
+          }
+        } else if (newStep.type === NodeTypes.GENERATE_VIDEO) {
+          const inputMode = newSettings['input_mode'];
+          const incompatibleMode =
+            inputMode === 'Frames to Video' || inputMode === 'Extend Video';
+          if (!newSettings['brand_guidelines']) {
+            newSettings['brand_guideline_id'] = null;
+            newSettings['include_brand_reference_assets'] = false;
+            newSettings['brand_asset_ids'] = null;
+          } else if (incompatibleMode) {
+            newSettings['include_brand_reference_assets'] = false;
+            newSettings['brand_asset_ids'] = null;
+          } else {
+            const includeAssets = Boolean(
+              newSettings['include_brand_reference_assets'],
+            );
+            newSettings['include_brand_reference_assets'] = includeAssets;
+            newSettings['brand_asset_ids'] =
+              includeAssets && Array.isArray(newSettings['brand_asset_ids'])
+                ? newSettings['brand_asset_ids']
+                : null;
           }
         } else if (
-          newStep.type === NodeTypes.GENERATE_VIDEO ||
           newStep.type === NodeTypes.GENERATE_TEXT ||
           newStep.type === NodeTypes.GENERATE_AUDIO
         ) {

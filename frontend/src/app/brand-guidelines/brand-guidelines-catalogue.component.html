@@ -283,11 +283,24 @@
                     </div>
 
                     <div class="flex flex-wrap items-center gap-3">
-                      <h3
-                        class="text-lg font-semibold text-neutral-100 m-0 truncate"
-                      >
-                        {{ family.parent.name }}
-                      </h3>
+                      <div class="flex items-center gap-2.5 min-w-0">
+                        @if (getPrimaryLogo(family.parent); as logo) {
+                          <div class="kit-logo-avatar">
+                            <img
+                              [src]="
+                                logo.presignedThumbnailUrl || logo.presignedUrl
+                              "
+                              [alt]="family.parent.name + ' logo'"
+                              loading="lazy"
+                            />
+                          </div>
+                        }
+                        <h3
+                          class="text-lg font-semibold text-neutral-100 m-0 truncate"
+                        >
+                          {{ family.parent.name }}
+                        </h3>
+                      </div>
                       @if (getEffectivePalette(family.parent).length) {
                         <div class="flex flex-wrap items-center gap-1.5">
                           @for (
@@ -392,6 +405,20 @@
                         }}
                       }
                     </span>
+                    @if (getVisualAssetsCount(family.parent) > 0) {
+                      <span class="text-neutral-600">&middot;</span>
+                      <span class="inline-flex items-center gap-1 text-neutral-300">
+                        <mat-icon class="asset-count-icon">collections</mat-icon>
+                        <span>
+                          {{ getVisualAssetsCount(family.parent) }}
+                          {{
+                            getVisualAssetsCount(family.parent) === 1
+                              ? 'asset'
+                              : 'assets'
+                          }}
+                        </span>
+                      </span>
+                    }
                     @if (family.parent.tags?.length) {
                       <span class="text-neutral-600">&middot;</span>
                       <div class="flex flex-wrap gap-1">
@@ -531,11 +558,24 @@
                           }
                         </div>
 
-                        <h4
-                          class="text-base font-semibold text-neutral-100 m-0 truncate"
-                        >
-                          {{ child.name }}
-                        </h4>
+                        <div class="flex items-center gap-2 min-w-0">
+                          @if (getPrimaryLogo(child); as logo) {
+                            <div class="kit-logo-avatar kit-logo-avatar-sm">
+                              <img
+                                [src]="
+                                  logo.presignedThumbnailUrl || logo.presignedUrl
+                                "
+                                [alt]="child.name + ' logo'"
+                                loading="lazy"
+                              />
+                            </div>
+                          }
+                          <h4
+                            class="text-base font-semibold text-neutral-100 m-0 truncate"
+                          >
+                            {{ child.name }}
+                          </h4>
+                        </div>
 
                         @if (getEffectivePalette(child).length) {
                           <div class="flex flex-wrap items-center gap-1.5">
@@ -582,6 +622,17 @@
                               }}
                             }
                           </span>
+                          @if (getVisualAssetsCount(child) > 0) {
+                            <span class="text-neutral-600">&middot;</span>
+                            <span
+                              class="inline-flex items-center gap-1 text-neutral-300 shrink-0"
+                            >
+                              <mat-icon class="asset-count-icon"
+                                >collections</mat-icon
+                              >
+                              <span>{{ getVisualAssetsCount(child) }}</span>
+                            </span>
+                          }
                           @if (getCustomizationBadges(child).length) {
                             <span class="text-neutral-600">&middot;</span>
                             <span class="text-[11px] text-indigo-300/80 truncate">
@@ -759,11 +810,24 @@
                         }
                       </div>
 
-                      <h3
-                        class="text-lg font-semibold text-neutral-100 m-0 truncate"
-                      >
-                        {{ kit.name }}
-                      </h3>
+                      <div class="flex items-center gap-2.5 min-w-0">
+                        @if (getPrimaryLogo(kit); as logo) {
+                          <div class="kit-logo-avatar">
+                            <img
+                              [src]="
+                                logo.presignedThumbnailUrl || logo.presignedUrl
+                              "
+                              [alt]="kit.name + ' logo'"
+                              loading="lazy"
+                            />
+                          </div>
+                        }
+                        <h3
+                          class="text-lg font-semibold text-neutral-100 m-0 truncate"
+                        >
+                          {{ kit.name }}
+                        </h3>
+                      </div>
 
                       <!-- Color Palette -->
                       @if (getEffectivePalette(kit).length) {
@@ -821,14 +885,34 @@
                     <div
                       class="pt-3 border-t border-white/10 flex items-center justify-between text-xs text-neutral-400"
                     >
-                      <span>
-                        @if (kit.sourcePdfGcsUris.length === 0) {
-                          Manual
-                        } @else {
-                          {{ kit.sourcePdfGcsUris.length }}
-                          {{ kit.sourcePdfGcsUris.length === 1 ? 'PDF' : 'PDFs' }}
+                      <div class="flex items-center gap-1.5">
+                        <span>
+                          @if (kit.sourcePdfGcsUris.length === 0) {
+                            Manual
+                          } @else {
+                            {{ kit.sourcePdfGcsUris.length }}
+                            {{ kit.sourcePdfGcsUris.length === 1 ? 'PDF' : 'PDFs' }}
+                          }
+                        </span>
+                        @if (getVisualAssetsCount(kit) > 0) {
+                          <span class="text-neutral-600">&middot;</span>
+                          <span
+                            class="inline-flex items-center gap-1 text-neutral-300"
+                          >
+                            <mat-icon class="asset-count-icon"
+                              >collections</mat-icon
+                            >
+                            <span>
+                              {{ getVisualAssetsCount(kit) }}
+                              {{
+                                getVisualAssetsCount(kit) === 1
+                                  ? 'asset'
+                                  : 'assets'
+                              }}
+                            </span>
+                          </span>
                         }
-                      </span>
+                      </div>
 
                       @if (kit.status === JobStatus.COMPLETED) {
                         <div class="flex items-center gap-2">

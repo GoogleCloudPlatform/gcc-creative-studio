@@ -1,0 +1,277 @@
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+
+<div class="picker-modal">
+  <div class="picker-header">
+    <div class="picker-title-block">
+      <div class="picker-title-row">
+        <mat-icon class="picker-title-icon">photo_library</mat-icon>
+        <h2>Select Brand Visual References</h2>
+        <span class="kit-pill">{{ guidelineName }}</span>
+      </div>
+      <p class="picker-subtitle">
+        Choose up to {{ maxRemainingSlots }} visual
+        {{ maxRemainingSlots === 1 ? 'asset' : 'assets' }} to attach to this
+        generation. Numbered badges show prompt reference order.
+      </p>
+    </div>
+
+    <button
+      type="button"
+      mat-icon-button
+      class="picker-close-btn"
+      aria-label="Close picker"
+      (click)="cancel()"
+    >
+      <mat-icon>close</mat-icon>
+    </button>
+  </div>
+
+  <div class="picker-controls">
+    <div class="picker-search-wrap">
+      <mat-icon class="search-icon">search</mat-icon>
+      <input
+        type="text"
+        class="picker-search-input"
+        placeholder="Search by filename or notes..."
+        [value]="searchQuery()"
+        (input)="onSearchInput($any($event.target).value)"
+      />
+      @if (searchQuery()) {
+        <button
+          type="button"
+          class="search-clear-btn"
+          aria-label="Clear search"
+          (click)="clearSearch()"
+        >
+          <mat-icon>close</mat-icon>
+        </button>
+      }
+    </div>
+
+    <div class="picker-quick-actions">
+      <button
+        type="button"
+        class="quick-btn"
+        [class.active]="draftMode() === 'auto'"
+        matTooltip="Automatically select the Primary Logo, pinned favorites, and top assets"
+        (click)="selectAuto()"
+      >
+        <mat-icon>auto_awesome</mat-icon>
+        <span>Auto</span>
+      </button>
+      @if (hasLogoAsset()) {
+        <button
+          type="button"
+          class="quick-btn"
+          (click)="selectLogoOnly()"
+        >
+          Logo only
+        </button>
+      }
+      @if (effectiveSelectedIds().length > 0) {
+        <button
+          type="button"
+          class="quick-btn"
+          (click)="clearSelection()"
+        >
+          Clear
+        </button>
+      }
+    </div>
+  </div>
+
+  <div class="picker-tabs" role="tablist" aria-label="Filter visual assets">
+    <button
+      type="button"
+      role="tab"
+      class="picker-tab"
+      [class.active]="activeTab() === 'all'"
+      [attr.aria-selected]="activeTab() === 'all'"
+      (click)="setTab('all')"
+    >
+      All ({{ assets().length }})
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="picker-tab"
+      [class.active]="activeTab() === 'logo'"
+      [attr.aria-selected]="activeTab() === 'logo'"
+      (click)="setTab('logo')"
+    >
+      Logos ({{ countsByRole().logo }})
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="picker-tab"
+      [class.active]="activeTab() === 'product'"
+      [attr.aria-selected]="activeTab() === 'product'"
+      (click)="setTab('product')"
+    >
+      Products ({{ countsByRole().product }})
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="picker-tab"
+      [class.active]="activeTab() === 'style_reference'"
+      [attr.aria-selected]="activeTab() === 'style_reference'"
+      (click)="setTab('style_reference')"
+    >
+      Style Refs ({{ countsByRole().style_reference }})
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="picker-tab selected-tab"
+      [class.active]="activeTab() === 'selected'"
+      [attr.aria-selected]="activeTab() === 'selected'"
+      (click)="setTab('selected')"
+    >
+      Selected ({{ effectiveSelectedIds().length }})
+    </button>
+  </div>
+
+  @if (loadError()) {
+    <div class="picker-notice">{{ loadError() }}</div>
+  }
+
+  <div class="picker-body">
+    @if (isLoading() && assets().length === 0) {
+      <div class="picker-empty">
+        <mat-spinner diameter="30"></mat-spinner>
+        <span>Loading brand visual library...</span>
+      </div>
+    } @else if (filteredAssets().length === 0) {
+      <div class="picker-empty">
+        <mat-icon>filter_none</mat-icon>
+        <span>
+          @if (activeTab() === 'selected') {
+            No brand visual assets selected yet.
+          } @else if (searchQuery().trim()) {
+            No assets match "{{ searchQuery().trim() }}".
+          } @else {
+            No assets in this category.
+          }
+        </span>
+      </div>
+    } @else {
+      <div class="picker-grid">
+        @for (asset of filteredAssets(); track asset.id) {
+          @let orderNum = selectionOrderMap().get(asset.id);
+          @let isSelected = orderNum !== undefined;
+          @let isBlocked = !isSelected && isAtSlotCap();
+          <button
+            type="button"
+            class="picker-card"
+            [class.selected]="isSelected"
+            [class.at-cap]="isBlocked"
+            [disabled]="isBlocked"
+            [attr.aria-pressed]="isSelected"
+            [matTooltip]="
+              isBlocked
+                ? 'Reference slot limit reached — deselect an asset to swap'
+                : asset.originalFilename +
+                  (asset.notes ? ' — ' + asset.notes : '')
+            "
+            (click)="toggleAsset(asset)"
+          >
+            <div class="card-thumb">
+              @if (asset.presignedThumbnailUrl || asset.presignedUrl) {
+                <img
+                  [src]="asset.presignedThumbnailUrl || asset.presignedUrl"
+                  [alt]="asset.originalFilename"
+                  loading="lazy"
+                />
+              } @else {
+                <mat-icon>image</mat-icon>
+              }
+
+              <div class="card-top-badges">
+                @if (asset.isPrimaryLogo) {
+                  <span
+                    class="badge-primary"
+                    title="Primary Logo"
+                    aria-label="Primary Logo"
+                  >
+                    <mat-icon>star</mat-icon>
+                  </span>
+                } @else if (asset.isPinned) {
+                  <span
+                    class="badge-pinned"
+                    title="Pinned for Auto selection"
+                    aria-label="Pinned for Auto"
+                  >
+                    <mat-icon>push_pin</mat-icon>
+                  </span>
+                }
+                @if (asset.inheritedFromParent) {
+                  <span class="badge-inherited">Parent</span>
+                }
+              </div>
+
+              @if (isSelected) {
+                <span class="card-order-badge" aria-hidden="true">
+                  {{ orderNum }}
+                </span>
+              }
+            </div>
+
+            <div class="card-meta">
+              <div class="card-filename">{{ asset.originalFilename }}</div>
+              <div class="card-subrow">
+                <span class="role-pill" [attr.data-role]="asset.role">
+                  {{ getRoleLabel(asset.role) }}
+                </span>
+                @if (asset.notes) {
+                  <span class="card-notes">{{ asset.notes }}</span>
+                }
+              </div>
+            </div>
+          </button>
+        }
+      </div>
+    }
+  </div>
+
+  <div class="picker-footer">
+    <div class="footer-status">
+      <span class="status-count">
+        Showing {{ filteredAssets().length }} of {{ assets().length }}
+      </span>
+      <span
+        class="status-slots"
+        [class.full]="isAtSlotCap() && maxRemainingSlots > 0"
+      >
+        {{ slotSummaryText() }}
+      </span>
+      <span class="status-mode">
+        {{ draftMode() === 'auto' ? 'Auto priority' : 'Custom selection' }}
+      </span>
+    </div>
+
+    <div class="footer-actions">
+      <button type="button" mat-stroked-button (click)="cancel()">
+        Cancel
+      </button>
+      <button type="button" mat-flat-button color="primary" (click)="apply()">
+        Apply Selection
+      </button>
+    </div>
+  </div>
+</div>

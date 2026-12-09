@@ -24,7 +24,12 @@ import {
   signal,
 } from '@angular/core';
 import {Router} from '@angular/router';
-import {BrandGuidelineModel} from '../../models/brand-guideline.model';
+import {
+  BrandGuidelineAssetModel,
+  BrandGuidelineModel,
+  getEffectiveBrandPrimaryLogo,
+  getEffectiveBrandVisualAssetCount,
+} from '../../models/brand-guideline.model';
 import {JobStatus} from '../../models/media-item.model';
 import {WorkspaceScope} from '../../models/workspace.model';
 import {BrandGuidelineService} from '../../services/brand-guideline/brand-guideline.service';
@@ -200,6 +205,14 @@ export class BrandGuidelinePickerComponent {
 
   openCatalogue(): void {
     void this.router.navigate(['/brand-guidelines']);
+  }
+
+  getPrimaryLogo(kit: BrandGuidelineModel): BrandGuidelineAssetModel | null {
+    return getEffectiveBrandPrimaryLogo(kit);
+  }
+
+  getVisualAssetsCount(kit: BrandGuidelineModel): number {
+    return getEffectiveBrandVisualAssetCount(kit);
   }
 
   private emitSelection(

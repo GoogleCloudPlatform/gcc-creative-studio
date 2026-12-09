@@ -123,6 +123,42 @@
   height: 18px;
 }
 
+.kit-logo-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 0.45rem;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 3px;
+  flex-shrink: 0;
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  &.kit-logo-avatar-sm {
+    width: 24px;
+    height: 24px;
+    border-radius: 0.35rem;
+    padding: 2px;
+  }
+}
+
+mat-icon.asset-count-icon {
+  font-size: 13px;
+  width: 13px;
+  height: 13px;
+  line-height: 13px;
+  color: #93c5fd;
+  flex-shrink: 0;
+}
+
 .search-icon {
   position: absolute;
   left: 10px;

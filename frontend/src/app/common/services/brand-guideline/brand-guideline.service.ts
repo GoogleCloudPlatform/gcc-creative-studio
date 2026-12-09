@@ -37,12 +37,20 @@ import {
 } from 'rxjs';
 import {environment} from '../../../../environments/environment';
 import {
+  BrandAssetRole,
+  BrandGuidelineAssetListResponse,
+  BrandGuidelineAssetModel,
   BrandGuidelineCatalogueResponse,
   BrandGuidelineModel,
   BrandGuidelineUploadOptions,
+  BulkUpdateBrandAssetsPayload,
   CreateManualBrandGuidelinePayload,
+  ExtractBrandAssetsFromPdfResponse,
   GenerateUploadUrlResponse,
+  ImportBrandAssetPayload,
+  UpdateBrandAssetPayload,
   UpdateBrandGuidelinePayload,
+  sortBrandVisualAssets,
 } from '../../models/brand-guideline.model';
 import {JobStatus} from '../../models/media-item.model';
 
@@ -50,6 +58,14 @@ export interface BrandGuidelineCatalogueQuery {
   q?: string;
   category?: string;
   status?: JobStatus;
+  limit?: number;
+  offset?: number;
+}
+
+export interface BrandAssetListQuery {
+  role?: BrandAssetRole | null;
+  q?: string;
+  effective?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -256,6 +272,55 @@ export class BrandGuidelineService {
   }
 
   /**
+   * Updates the cached visual asset preview, count, and primary logo for a
+   * standalone guideline in memory after an asset mutation without triggering
+   * a full GET /brand-guidelines/{id} round-trip and GCS re-signing pass.
+   */
+  syncGuidelineVisualAssetsCache(
+    guidelineId: number,
+    workspaceId: number | undefined,
+    ownAssets: BrandGuidelineAssetModel[],
+  ): void {
+    const sorted = sortBrandVisualAssets(ownAssets);
+    const preview = sorted.slice(0, 6);
+    const primaryLogo = sorted.find(a => a.isPrimaryLogo) ?? null;
+    const visualAssetCount = sorted.length;
+
+    if (workspaceId !== undefined) {
+      this.catalogueByWorkspace.update(current => {
+        const list = current[workspaceId];
+        if (!list?.length) {
+          return current;
+        }
+        let changed = false;
+        const nextList = list.map(item => {
+          if (item.id !== guidelineId) {
+            return item;
+          }
+          changed = true;
+          return {
+            ...item,
+            visualAssets: preview,
+            visualAssetCount,
+            primaryLogo,
+          };
+        });
+        return changed ? {...current, [workspaceId]: nextList} : current;
+      });
+    }
+
+    const cached = this.cachedBrandGuidelineSubject.getValue();
+    if (cached?.id === guidelineId) {
+      this.cachedBrandGuidelineSubject.next({
+        ...cached,
+        visualAssets: preview,
+        visualAssetCount,
+        primaryLogo,
+      });
+    }
+  }
+
+  /**
    * Fetches the default (or latest) brand guideline for a specific workspace.
    */
   getBrandGuidelineForWorkspace(
@@ -456,6 +521,181 @@ export class BrandGuidelineService {
           }
         }),
       );
+  }
+
+  uploadBrandAsset(
+    guidelineId: number,
+    file: File,
+    options?: {
+      role?: BrandAssetRole;
+      isPrimaryLogo?: boolean;
+      notes?: string | null;
+    },
+  ): Observable<BrandGuidelineAssetModel> {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (options?.role) {
+      formData.append('role', options.role);
+    }
+    if (options?.isPrimaryLogo !== undefined) {
+      formData.append('is_primary_logo', String(options.isPrimaryLogo));
+    }
+    if (options?.notes) {
+      formData.append('notes', options.notes);
+    }
+    return this.http.post<BrandGuidelineAssetModel>(
+      `${this.apiUrl}/${guidelineId}/assets/upload`,
+      formData,
+    );
+  }
+
+  importBrandAsset(
+    guidelineId: number,
+    payload: ImportBrandAssetPayload,
+  ): Observable<BrandGuidelineAssetModel> {
+    const body: Record<string, unknown> = {
+      source_type: payload.sourceType,
+      source_id: payload.sourceId,
+      media_index: payload.mediaIndex ?? 0,
+    };
+    if (payload.role) {
+      body['role'] = payload.role;
+    }
+    if (payload.isPrimaryLogo !== undefined) {
+      body['is_primary_logo'] = payload.isPrimaryLogo;
+    }
+    if (payload.isPinned !== undefined) {
+      body['is_pinned'] = payload.isPinned;
+    }
+    if (payload.notes !== undefined) {
+      body['notes'] = payload.notes;
+    }
+    return this.http.post<BrandGuidelineAssetModel>(
+      `${this.apiUrl}/${guidelineId}/assets/import`,
+      body,
+    );
+  }
+
+  listBrandAssets(
+    guidelineId: number,
+    query?: BrandAssetListQuery,
+  ): Observable<BrandGuidelineAssetListResponse> {
+    let params = new HttpParams();
+    if (query?.role) {
+      params = params.set('role', query.role);
+    }
+    if (query?.q?.trim()) {
+      params = params.set('q', query.q.trim());
+    }
+    if (query?.effective !== undefined) {
+      params = params.set('effective', String(query.effective));
+    }
+    if (query?.limit !== undefined) {
+      params = params.set('limit', String(query.limit));
+    }
+    if (query?.offset !== undefined) {
+      params = params.set('offset', String(query.offset));
+    }
+    return this.http.get<BrandGuidelineAssetListResponse>(
+      `${this.apiUrl}/${guidelineId}/assets`,
+      {params},
+    );
+  }
+
+  bulkUpdateBrandAssets(
+    guidelineId: number,
+    payload: BulkUpdateBrandAssetsPayload,
+  ): Observable<BrandGuidelineAssetModel[]> {
+    const body: Record<string, unknown> = {
+      asset_ids: payload.assetIds,
+    };
+    if (payload.role !== undefined) {
+      body['role'] = payload.role;
+    }
+    if (payload.isPinned !== undefined) {
+      body['is_pinned'] = payload.isPinned;
+    }
+    return this.http.post<BrandGuidelineAssetModel[]>(
+      `${this.apiUrl}/${guidelineId}/assets/bulk-update`,
+      body,
+    );
+  }
+
+  bulkDeleteBrandAssets(
+    guidelineId: number,
+    assetIds: number[],
+  ): Observable<{deletedCount: number}> {
+    return this.http.post<{deletedCount: number}>(
+      `${this.apiUrl}/${guidelineId}/assets/bulk-delete`,
+      {asset_ids: assetIds},
+    );
+  }
+
+  extractBrandAssetsFromPdf(
+    guidelineId: number,
+    file: File,
+  ): Observable<ExtractBrandAssetsFromPdfResponse> {
+    const contentType = 'application/pdf';
+    return this.http
+      .post<GenerateUploadUrlResponse>(
+        `${this.apiUrl}/${guidelineId}/assets/extract-pdf/upload-url`,
+        {
+          filename: file.name,
+          content_type: contentType,
+          size: file.size,
+        },
+      )
+      .pipe(
+        switchMap(({uploadUrl, gcsUri}) => {
+          const headers = new HttpHeaders({'Content-Type': contentType});
+          return this.http
+            .put(uploadUrl, file, {headers, observe: 'response'})
+            .pipe(
+              switchMap(() =>
+                this.http.post<ExtractBrandAssetsFromPdfResponse>(
+                  `${this.apiUrl}/${guidelineId}/assets/extract-pdf`,
+                  {
+                    gcs_uri: gcsUri,
+                    original_filename: file.name,
+                  },
+                ),
+              ),
+            );
+        }),
+      );
+  }
+
+  updateBrandAsset(
+    guidelineId: number,
+    assetId: number,
+    payload: UpdateBrandAssetPayload,
+  ): Observable<BrandGuidelineAssetModel> {
+    const body: Record<string, unknown> = {};
+    if (payload.role !== undefined) {
+      body['role'] = payload.role;
+    }
+    if (payload.isPrimaryLogo !== undefined) {
+      body['is_primary_logo'] = payload.isPrimaryLogo;
+    }
+    if (payload.isPinned !== undefined) {
+      body['is_pinned'] = payload.isPinned;
+    }
+    if (payload.displayOrder !== undefined) {
+      body['display_order'] = payload.displayOrder;
+    }
+    if (payload.notes !== undefined) {
+      body['notes'] = payload.notes;
+    }
+    return this.http.patch<BrandGuidelineAssetModel>(
+      `${this.apiUrl}/${guidelineId}/assets/${assetId}`,
+      body,
+    );
+  }
+
+  deleteBrandAsset(guidelineId: number, assetId: number): Observable<void> {
+    return this.http.delete<void>(
+      `${this.apiUrl}/${guidelineId}/assets/${assetId}`,
+    );
   }
 
   /**
