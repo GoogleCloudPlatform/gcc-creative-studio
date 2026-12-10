@@ -58,6 +58,9 @@ def normalize_retired_text_model(model: str | Enum) -> str:
     return RETIRED_TEXT_MODEL_REPLACEMENTS.get(raw_value, raw_value)
 
 
+NANO_BANANA_3_MODEL_ALIASES: tuple[str, ...] = ("gemini-nano-banana-3",)
+
+
 class GenerationModelEnum(str, Enum):
     """Enum representing the available generation models."""
 
@@ -69,6 +72,7 @@ class GenerationModelEnum(str, Enum):
     GEMINI_3_PRO_IMAGE = "gemini-3-pro-image"
     GEMINI_3_1_FLASH_IMAGE = "gemini-3.1-flash-image"
     GEMINI_3_1_FLASH_LITE_IMAGE = "gemini-3.1-flash-lite-image"
+    GEMINI_NANO_BANANA_3 = "gemini-nano-banana-3"
     GEMINI_3_FLASH_PREVIEW = "gemini-3-flash-preview"
     VTO = "virtual-try-on-001"
 
@@ -142,6 +146,7 @@ class GenerationModelEnum(str, Enum):
             GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
             GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
             GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE,
+            GenerationModelEnum.GEMINI_NANO_BANANA_3,
         ]
 
     @property
@@ -241,6 +246,7 @@ class GenerationModelEnum(str, Enum):
             GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
             GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
             GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE,
+            GenerationModelEnum.GEMINI_NANO_BANANA_3,
         ]:
             return [
                 AspectRatioEnum.RATIO_1_1,
@@ -280,6 +286,17 @@ class GenerationModelEnum(str, Enum):
         ]
 
     @property
+    def supported_resolutions(self) -> list[str]:
+        """Returns the supported output resolution tiers for this model."""
+        if self == GenerationModelEnum.GEMINI_NANO_BANANA_3:
+            return ["1K", "2K", "4K", "8K"]
+        if self == GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE:
+            return ["1K"]
+        if self.is_gemini_image_model:
+            return ["1K", "2K", "4K"]
+        return ["1K"]
+
+    @property
     def max_total_inputs(self) -> int:
         """Returns the maximum number of total inputs allowed for the model."""
         if self in [
@@ -288,11 +305,30 @@ class GenerationModelEnum(str, Enum):
             GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
             GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
             GenerationModelEnum.GEMINI_3_1_FLASH_LITE_IMAGE,
+            GenerationModelEnum.GEMINI_NANO_BANANA_3,
         ]:
             return 14
         if self.is_gemini_image_model:
             return 2
         return 1
+
+
+def is_nano_banana_3_model(
+    model: str | GenerationModelEnum | None,
+) -> bool:
+    """Returns True when model refers to Gemini Nano Banana 3."""
+    if model is None:
+        return False
+    raw = model.value if isinstance(model, Enum) else str(model)
+    return raw.strip().lower() in NANO_BANANA_3_MODEL_ALIASES
+
+
+def resolve_nano_banana_3_vertex_model(
+    configured_id: str | None = None,
+) -> str:
+    """Returns the Vertex publisher model ID for Nano Banana 3."""
+    cleaned = (configured_id or "").strip()
+    return cleaned or "gemini-nano-banana-3"
 
 
 class AspectRatioEnum(str, Enum):

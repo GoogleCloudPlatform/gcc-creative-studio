@@ -158,6 +158,65 @@ describe('VideoStateService', () => {
     expect(state['referenceAudio']).toBeUndefined();
   });
 
+  it('should clear legacy prompt filter fields on localStorage hydration and updateState', () => {
+    localStorage.setItem(
+      'video_state',
+      JSON.stringify({
+        prompt: 'ocean drone shot',
+        style: 'Cinematic',
+        colorAndTone: 'Warm',
+        lighting: 'Golden Hour',
+        composition: 'Wide angle',
+        negativePrompt: 'blurry, watermark',
+        generateAudio: false,
+        useBrandGuidelines: true,
+        enhancePrompt: true,
+      }),
+    );
+
+    initService();
+    const hydrated = service.getState();
+    expect(hydrated.prompt).toBe('ocean drone shot');
+    expect(hydrated.generateAudio).toBeFalse();
+    expect(hydrated.useBrandGuidelines).toBeTrue();
+    expect(hydrated.enhancePrompt).toBeTrue();
+    expect(hydrated.style).toBeNull();
+    expect(hydrated.colorAndTone).toBeNull();
+    expect(hydrated.lighting).toBeNull();
+    expect(hydrated.composition).toBeNull();
+    expect(hydrated.negativePrompt).toBe('');
+
+    const hydratedPersisted = JSON.parse(
+      localStorage.getItem('video_state') || '{}',
+    );
+    expect(hydratedPersisted.style).toBeNull();
+    expect(hydratedPersisted.colorAndTone).toBeNull();
+    expect(hydratedPersisted.lighting).toBeNull();
+    expect(hydratedPersisted.composition).toBeNull();
+    expect(hydratedPersisted.negativePrompt).toBe('');
+
+    service.updateState({
+      style: 'Sketch',
+      colorAndTone: 'Cool',
+      lighting: 'Studio',
+      composition: 'Closeup',
+      negativePrompt: 'grainy',
+    });
+    const updated = service.getState();
+    expect(updated.style).toBeNull();
+    expect(updated.colorAndTone).toBeNull();
+    expect(updated.lighting).toBeNull();
+    expect(updated.composition).toBeNull();
+    expect(updated.negativePrompt).toBe('');
+
+    const persisted = JSON.parse(localStorage.getItem('video_state') || '{}');
+    expect(persisted.style).toBeNull();
+    expect(persisted.colorAndTone).toBeNull();
+    expect(persisted.lighting).toBeNull();
+    expect(persisted.composition).toBeNull();
+    expect(persisted.negativePrompt).toBe('');
+  });
+
   it('should not crash if localStorage.getItem throws an error during initialization', () => {
     spyOn(localStorage, 'getItem').and.throwError('SecurityError');
     const consoleSpy = spyOn(console, 'error');

@@ -379,4 +379,66 @@ describe('GalleryService', () => {
       {tracks: [{waveform: [0.2, 0.8]}]},
     ]);
   });
+
+  it('maps NB3 camelCase and snake_case metadata fields in mapUnifiedItem', () => {
+    service = TestBed.inject(GalleryService);
+
+    const mappedCamel = service.mapUnifiedItem({
+      id: 46,
+      workspaceId: 1,
+      createdAt: '2026-12-05T00:00:00Z',
+      metadata: {
+        hasAlpha: true,
+        batchId: 'batch-1',
+        backgroundMode: 'TRANSPARENT',
+        outputFormat: 'PNG',
+        thinkingLevel: 'HIGH',
+        ultraHighReferenceDetail: true,
+        imageSearch: true,
+        urlContext: true,
+        useBrandGuidelines: true,
+        enhancePrompt: false,
+      },
+      gcsUris: ['gs://bucket/46.png'],
+    });
+    expect(mappedCamel.hasAlpha).toBeTrue();
+    expect(mappedCamel.batchId).toBe('batch-1');
+    expect(mappedCamel.backgroundMode).toBe('TRANSPARENT');
+    expect(mappedCamel.outputFormat).toBe('PNG');
+    expect(mappedCamel.thinkingLevel).toBe('HIGH');
+    expect(mappedCamel.ultraHighReferenceDetail).toBeTrue();
+    expect(mappedCamel.imageSearch).toBeTrue();
+    expect(mappedCamel.urlContext).toBeTrue();
+    expect(mappedCamel.useBrandGuidelines).toBeTrue();
+    expect(mappedCamel.enhancePrompt).toBeFalse();
+
+    const mappedSnake = service.mapUnifiedItem({
+      id: 47,
+      workspaceId: 1,
+      createdAt: '2026-12-05T00:00:00Z',
+      batch_id: 'batch-2',
+      metadata: {
+        has_alpha: true,
+        background_mode: 'OPAQUE',
+        output_format: 'JPEG',
+        thinking_level: 'MEDIUM',
+        ultra_high_reference_detail: true,
+        image_search: false,
+        url_context: true,
+        use_brand_guidelines: false,
+        enhance_prompt: true,
+      },
+      gcsUris: ['gs://bucket/47.jpg'],
+    });
+    expect(mappedSnake.batchId).toBe('batch-2');
+    expect(mappedSnake.hasAlpha).toBeTrue();
+    expect(mappedSnake.backgroundMode).toBe('OPAQUE');
+    expect(mappedSnake.outputFormat).toBe('JPEG');
+    expect(mappedSnake.thinkingLevel).toBe('MEDIUM');
+    expect(mappedSnake.ultraHighReferenceDetail).toBeTrue();
+    expect(mappedSnake.imageSearch).toBeFalse();
+    expect(mappedSnake.urlContext).toBeTrue();
+    expect(mappedSnake.useBrandGuidelines).toBeFalse();
+    expect(mappedSnake.enhancePrompt).toBeTrue();
+  });
 });

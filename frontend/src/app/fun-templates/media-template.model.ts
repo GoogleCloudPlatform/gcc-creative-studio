@@ -96,6 +96,7 @@ export enum CompositionEnum {
 
 export enum GenerationModelEnum {
   // Image-Specific Models
+  GEMINI_NANO_BANANA_3 = 'gemini-nano-banana-3',
   GEMINI_3_1_FLASH = 'gemini-3.1-flash-image',
   GEMINI_3_PRO = 'gemini-3-pro-image',
   GEMINI_2_5_FLASH = 'gemini-2.5-flash-image',
@@ -134,6 +135,7 @@ export interface EnrichedSourceAsset {
   assetId: number;
   role: string; // e.g., 'input', 'style_reference'
   presignedUrl: string;
+  presignedThumbnailUrl?: string;
   gcsUri: string;
 }
 

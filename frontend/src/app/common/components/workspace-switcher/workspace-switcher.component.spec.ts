@@ -23,9 +23,14 @@ import {
   TestBed,
 } from '@angular/core/testing';
 import {MatDialog, MatDialogRef} from '@angular/material/dialog';
+import {MatMenuModule, MatMenuTrigger} from '@angular/material/menu';
 import {MatDividerModule} from '@angular/material/divider';
 import {MatIconModule} from '@angular/material/icon';
-import {MatMenuModule, MatMenuTrigger} from '@angular/material/menu';
+import {
+  HttpClientTestingModule,
+  HttpTestingController,
+} from '@angular/common/http/testing';
+import {environment} from '../../../../environments/environment';
 import {MatSnackBar} from '@angular/material/snack-bar';
 import {MatTooltipModule} from '@angular/material/tooltip';
 import {By} from '@angular/platform-browser';
@@ -142,6 +147,7 @@ describe('WorkspaceSwitcherComponent', () => {
         'setProcessingState',
         'clearActiveJob',
         'clearCache',
+        'syncUser',
       ],
       {activeBrandGuidelineJob$: of(null)},
     );
@@ -452,5 +458,120 @@ describe('WorkspaceSwitcherComponent', () => {
     expect(brandGuidelineServiceSpy.deleteBrandGuideline).toHaveBeenCalledWith(
       existingGuideline.id,
     );
+  });
+
+  it('preserves BrandGuidelineService cache across same-user workspace switches and clears singleton cache across SPA logout/login destroy-recreate', async () => {
+    await setup({
+      workspaces: [publicWs, personalWs, privateViewerWs],
+    });
+    fixture.detectChanges();
+    brandGuidelineServiceSpy.clearCache.calls.reset();
+    brandGuidelineServiceSpy.syncUser.calls.reset();
+
+    // Same-user workspace switches keep per-workspace cache intact and delegate user sync.
+    component.setActiveWorkspace(publicWs.id);
+    component.setActiveWorkspace(personalWs.id);
+    component.setActiveWorkspace(privateViewerWs.id);
+    expect(brandGuidelineServiceSpy.clearCache).not.toHaveBeenCalled();
+    expect(brandGuidelineServiceSpy.syncUser).toHaveBeenCalledWith(currentUser);
+
+    // Clearing active workspace clears the cache.
+    component.setActiveWorkspace(null);
+    expect(brandGuidelineServiceSpy.clearCache).toHaveBeenCalledTimes(1);
+
+    // End-to-end SPA logout -> destroy WorkspaceSwitcherComponent -> User B login -> recreate
+    // against a real BrandGuidelineService singleton clears User A cached entries.
+    TestBed.resetTestingModule();
+    localStorage.setItem(
+      'USER_DETAILS',
+      JSON.stringify({id: 10, email: 'usera@example.com'}),
+    );
+    let activeUser: UserModel = {
+      id: 10,
+      email: 'usera@example.com',
+      roles: [UserRolesEnum.USER],
+    };
+    const wsSvc = jasmine.createSpyObj<WorkspaceService>('WorkspaceService', [
+      'getWorkspaces',
+      'createWorkspace',
+      'inviteUser',
+    ]);
+    wsSvc.getWorkspaces.and.returnValue(of([publicWs, personalWs]));
+    await TestBed.configureTestingModule({
+      declarations: [WorkspaceSwitcherComponent],
+      imports: [
+        HttpClientTestingModule,
+        MatMenuModule,
+        MatDividerModule,
+        MatIconModule,
+        MatTooltipModule,
+        NoopAnimationsModule,
+      ],
+      providers: [
+        WorkspaceStateService,
+        BrandGuidelineService,
+        {provide: WorkspaceService, useValue: wsSvc},
+        {provide: UserService, useValue: {getUserDetails: () => activeUser}},
+        {
+          provide: ActivatedRoute,
+          useValue: {snapshot: {queryParamMap: convertToParamMap({})}},
+        },
+        {
+          provide: MatDialog,
+          useValue: jasmine.createSpyObj<MatDialog>('MatDialog', ['open']),
+        },
+        {
+          provide: MatSnackBar,
+          useValue: jasmine.createSpyObj<MatSnackBar>('MatSnackBar', ['open']),
+        },
+        {
+          provide: NotificationService,
+          useValue: jasmine.createSpyObj<NotificationService>(
+            'NotificationService',
+            ['show'],
+          ),
+        },
+        {provide: PLATFORM_ID, useValue: 'browser'},
+      ],
+    }).compileComponents();
+
+    const realBrandService = TestBed.inject(BrandGuidelineService);
+    const httpMock = TestBed.inject(HttpTestingController);
+    const fixtureA = TestBed.createComponent(WorkspaceSwitcherComponent);
+    fixtureA.detectChanges();
+
+    realBrandService.getBrandGuidelineForWorkspace(publicWs.id).subscribe();
+    httpMock
+      .expectOne(`${environment.backendURL}/brand-guidelines/workspace/1`)
+      .flush({
+        id: 1,
+        name: 'User A Brand',
+        workspaceId: 1,
+        sourcePdfGcsUris: [],
+        colorPalette: ['#1A73E8'],
+        status: JobStatus.COMPLETED,
+      });
+    expect(realBrandService.hasCachedWorkspaceGuideline(1)).toBeTrue();
+
+    // Same-user switch preserves cached guideline
+    fixtureA.componentInstance.setActiveWorkspace(personalWs.id);
+    fixtureA.componentInstance.setActiveWorkspace(publicWs.id);
+    expect(realBrandService.hasCachedWorkspaceGuideline(1)).toBeTrue();
+
+    // SPA logout destroys WorkspaceSwitcherComponent, then User B logs in & mounts new instance
+    fixtureA.destroy();
+    localStorage.removeItem('USER_DETAILS');
+    activeUser = {
+      id: 20,
+      email: 'userb@example.com',
+      roles: [UserRolesEnum.USER],
+    };
+    localStorage.setItem('USER_DETAILS', JSON.stringify(activeUser));
+
+    const fixtureB = TestBed.createComponent(WorkspaceSwitcherComponent);
+    fixtureB.detectChanges();
+    expect(realBrandService.hasCachedWorkspaceGuideline(1)).toBeFalse();
+    fixtureB.destroy();
+    httpMock.verify();
   });
 });

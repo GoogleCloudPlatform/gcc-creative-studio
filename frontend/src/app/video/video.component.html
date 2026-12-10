@@ -110,249 +110,82 @@
       </ng-container>
     </ng-template>
 
-    <!-- Control Options (Legacy) -->
+    <!-- Control Options (single clean row matching Home parity) -->
     <div
-      class="control-options inline-flex justify-center items-start grid grid-cols-2 md:grid-cols-3 lg:flex gap-4 mt-8 place-items-center"
+      data-testid="video-control-options"
+      class="control-options grid grid-cols-2 md:grid-cols-3 lg:flex lg:flex-nowrap justify-center items-start gap-4 lg:gap-3 xl:gap-4 mt-8 place-items-center"
     >
-
-      <div
-        matTooltip="Select Style"
-        class="cursor-pointer w-24 inline-flex flex-col justify-start items-center"
-      >
-        <button
-          mat-fab
-          [matMenuTriggerFor]="videoStylingMenu"
-          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300 text-2xl"
-        >
-          <mat-icon>style</mat-icon>
-        </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
-          {{ searchRequest.style ? searchRequest.style : 'Style' }}
-        </div>
-        <mat-menu #videoStylingMenu="matMenu">
-          <button
-            *ngFor="let style of videoStyles"
-            mat-menu-item
-            [ngClass]="{'menu-item-selected': searchRequest.style === style}"
-            (click)="selectVideoStyle(style)"
-          >
-            <span>{{ style }}</span>
-          </button>
-        </mat-menu>
-      </div>
-
-      <div
-        matTooltip="Select Color & Tone"
-        class="cursor-pointer w-24 inline-flex flex-col justify-start items-center"
-      >
-        <button
-          mat-fab
-          [matMenuTriggerFor]="colorMenu"
-          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300 text-2xl"
-        >
-          <mat-icon>palette</mat-icon>
-        </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
-          {{
-            searchRequest.colorAndTone
-              ? searchRequest.colorAndTone
-              : 'Color & Tone'
-          }}
-        </div>
-        <mat-menu #colorMenu="matMenu">
-          <button
-            *ngFor="let color of colorsAndTones"
-            mat-menu-item
-            [ngClass]="{
-              'menu-item-selected': searchRequest.colorAndTone === color,
-            }"
-            (click)="selectColor(color)"
-          >
-            <span>{{ color }}</span>
-          </button>
-        </mat-menu>
-      </div>
-      <div
-        matTooltip="Select Lighting"
-        class="cursor-pointer w-24 inline-flex flex-col justify-start items-center"
-      >
-        <button
-          mat-fab
-          [matMenuTriggerFor]="lightingMenu"
-          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300 text-2xl"
-        >
-          <mat-icon svgIcon="lighting-icon"></mat-icon>
-        </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
-          {{ searchRequest.lighting ? searchRequest.lighting : 'Lighting' }}
-        </div>
-        <mat-menu #lightingMenu="matMenu">
-          <button
-            *ngFor="let light of lightings"
-            mat-menu-item
-            [ngClass]="{'menu-item-selected': searchRequest.lighting === light}"
-            (click)="selectLighting(light)"
-          >
-            <span>{{ light }}</span>
-          </button>
-        </mat-menu>
-      </div>
-
-      <!-- <div
-        matTooltip="Select Video Duration"
-        class="cursor-pointer w-24 inline-flex flex-col justify-start items-center"
-      >
-        <button
-          mat-fab
-          [matMenuTriggerFor]="durationMenu"
-          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300 text-2xl"
-        >
-          <mat-icon>timer</mat-icon>
-        </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
-          {{ searchRequest.durationSeconds }}s
-        </div>
-        <mat-menu #durationMenu="matMenu">
-          <button
-            *ngFor="let duration of durationOptions"
-            mat-menu-item
-            [ngClass]="{
-              'menu-item-selected': searchRequest.durationSeconds === duration,
-            }"
-            (click)="selectDuration(duration)"
-          >
-            <span>{{ duration }}s</span>
-          </button>
-        </mat-menu>
-      </div> -->
-
-      <div
-        matTooltip="Select Composition"
-        class="cursor-pointer w-24 rounded-lg inline-flex flex-col justify-start items-center"
-      >
-        <button
-          mat-fab
-          [matMenuTriggerFor]="compositionMenu"
-          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300 text-2xl"
-        >
-          <mat-icon>movie_edit</mat-icon>
-        </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
-          {{
-            searchRequest.composition
-              ? searchRequest.composition
-              : 'Composition'
-          }}
-        </div>
-        <mat-menu #compositionMenu="matMenu">
-          <button
-            *ngFor="let comp of compositions"
-            mat-menu-item
-            [ngClass]="{
-              'menu-item-selected': searchRequest.composition === comp,
-            }"
-            (click)="selectComposition(comp)"
-          >
-            <span>{{ comp }}</span>
-          </button>
-        </mat-menu>
-      </div>
-
       <div
         [matTooltip]="
           isAudioGenerationDisabled
             ? 'Audio not supported for this model'
             : 'Toggle Audio Generation'
         "
-        class="cursor-pointer w-24 inline-flex flex-col justify-start items-center"
+        data-testid="video-audio-control"
+        class="min-w-28 xl:min-w-32 inline-flex flex-col justify-start items-center"
+        [class.cursor-pointer]="!isAudioGenerationDisabled"
+        [class.cursor-not-allowed]="isAudioGenerationDisabled"
       >
         <button
           mat-fab
+          type="button"
           (click)="toggleAudio()"
           [disabled]="isAudioGenerationDisabled"
-          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300 text-2xl"
+          [attr.aria-label]="
+            searchRequest.generateAudio
+              ? 'Toggle Audio Generation (On)'
+              : 'Toggle Audio Generation (Off)'
+          "
+          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300 text-2xl disabled:opacity-50"
         >
           <mat-icon>{{
             searchRequest.generateAudio ? 'volume_up' : 'volume_off'
           }}</mat-icon>
         </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
+        <div
+          data-testid="control-option-label"
+          class="text-center justify-center text-neutral-200 text-sm xl:text-base mt-2 whitespace-nowrap"
+        >
           Audio {{ searchRequest.generateAudio ? 'On' : 'Off' }}
         </div>
       </div>
 
       <div
-        matTooltip="Select Negative Phrases"
-        class="cursor-pointer w-36 inline-flex flex-col justify-start items-center"
-      >
-        <button
-          mat-fab
-          [matMenuTriggerFor]="negativePhrasesMenu"
-          class="!w-16 !h-16 !shadow-none text-center justify-center text-stone-300 text-2xl"
-        >
-          <mat-icon>block</mat-icon>
-        </button>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
-          Negative Phrases ({{ negativePhrases.length }})
-        </div>
-        <mat-menu
-          #negativePhrasesMenu="matMenu"
-          class="negative-phrases-menu"
-        >
-          <div class="p-2" (click)="$event.stopPropagation()">
-            <mat-form-field class="w-full">
-              <mat-label>Things to avoid...</mat-label>
-              <mat-chip-grid #chipGrid aria-label="Enter negative phrases">
-                <mat-chip-row
-                  *ngFor="let phrase of negativePhrases"
-                  (removed)="removeNegativePhrase(phrase)"
-                  matTooltipPosition="below"
-                  class="negative-prompt-chips"
-                >
-                  {{ phrase }}
-                  <button
-                    matChipRemove
-                    [matTooltip]="'Remove ' + phrase"
-                  >
-                    <mat-icon>cancel</mat-icon>
-                  </button>
-                </mat-chip-row>
-              </mat-chip-grid>
-              <input
-                placeholder="New phrase..."
-                [matChipInputFor]="chipGrid"
-                (matChipInputTokenEnd)="addNegativePhrase($event)"
-              />
-            </mat-form-field>
-          </div>
-        </mat-menu>
-      </div>
-      <div
         matTooltip="Enable Brand Guidelines"
-        class="cursor-pointer w-32 inline-flex flex-col justify-start items-center"
+        data-testid="brand-guidelines-control"
+        class="cursor-pointer min-w-28 xl:min-w-32 inline-flex flex-col justify-start items-center"
       >
         <mat-slide-toggle
           [(ngModel)]="searchRequest.useBrandGuidelines"
           (ngModelChange)="saveState()"
+          aria-label="Brand Guidelines"
           class="!w-16 !h-16 !shadow-none text-center !flex justify-center items-center text-stone-300"
         >
         </mat-slide-toggle>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
+        <div
+          data-testid="control-option-label"
+          class="text-center justify-center text-neutral-200 text-sm xl:text-base mt-2 whitespace-nowrap"
+        >
           Brand Guidelines
         </div>
       </div>
 
       <div
         matTooltip="Enhance Prompt with AI"
-        class="cursor-pointer w-32 inline-flex flex-col justify-start items-center"
+        data-testid="enhance-prompt-control"
+        class="cursor-pointer min-w-28 xl:min-w-32 inline-flex flex-col justify-start items-center"
       >
         <mat-slide-toggle
           [(ngModel)]="searchRequest.enhancePrompt"
           (ngModelChange)="saveState()"
+          aria-label="Enhance Prompt"
           class="!w-16 !h-16 !shadow-none text-center !flex justify-center items-center text-stone-300"
         >
         </mat-slide-toggle>
-        <div class="text-center justify-center text-neutral-200 text-base mt-2">
+        <div
+          data-testid="control-option-label"
+          class="text-center justify-center text-neutral-200 text-sm xl:text-base mt-2 whitespace-nowrap"
+        >
           Enhance Prompt
         </div>
       </div>
@@ -376,6 +209,12 @@
           [referenceVideos]="referenceVideos"
           [resolution]="searchRequest.resolution"
           [duration]="searchRequest.durationSeconds"
+          [showColorPicker]="
+            !isConcatenateMode && currentMode !== 'Concatenate Video'
+          "
+          [brandColors]="brandColors"
+          [isLoadingBrandColors]="isLoadingBrandColors"
+          (colorPickerOpened)="onColorPickerOpened()"
           (promptChanged)="onPromptChanged($event)"
           (aspectRatioChanged)="selectAspectRatio($event)"
           (resolutionChanged)="onResolutionChanged($event)"
@@ -383,7 +222,6 @@
           (outputsChanged)="selectNumberOfVideos($event)"
           (modeChanged)="onModeChanged($event)"
           (generateClicked)="searchTerm()"
-          (rewriteClicked)="rewritePrompt()"
           (modelSelected)="selectModel($event)"
           (openImageSelector)="openImageSelector($event)"
           (editImage)="onEditPromptImage($event)"

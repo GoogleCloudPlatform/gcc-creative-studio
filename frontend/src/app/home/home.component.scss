@@ -52,6 +52,11 @@
   transform: scale(1.5);
 }
 
+// Offset Home toolbar dropdown panels below the FAB caption text when opening downward.
+::ng-deep .mat-mdc-menu-panel.home-toolbar-menu.mat-menu-below {
+  margin-top: 2.5rem;
+}
+
 .menu-image-icon {
   width: 24px;
   height: 24px;

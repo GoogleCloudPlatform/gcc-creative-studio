@@ -161,8 +161,8 @@
         <mat-select formControlName="model">
           <mat-option
             *ngFor="let model of filteredGenerationModels"
-            [value]="model"
-            >{{ model }}</mat-option
+            [value]="model.value"
+            >{{ model.label }}</mat-option
           >
         </mat-select>
       </mat-form-field>

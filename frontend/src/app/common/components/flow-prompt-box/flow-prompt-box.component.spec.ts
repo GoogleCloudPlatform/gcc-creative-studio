@@ -26,7 +26,11 @@ import {MatSnackBar} from '@angular/material/snack-bar';
 import {NoopAnimationsModule} from '@angular/platform-browser/animations';
 import {MatIconTestingModule} from '@angular/material/icon/testing';
 import {By} from '@angular/platform-browser';
-import {isGeminiOmniModel, MODEL_CONFIGS} from '../../config/model-config';
+import {
+  isGeminiOmniModel,
+  MODEL_CONFIGS,
+  NANO_BANANA_3_MODEL_ID,
+} from '../../config/model-config';
 
 describe('FlowPromptBoxComponent', () => {
   let component: FlowPromptBoxComponent;
@@ -675,11 +679,13 @@ describe('FlowPromptBoxComponent', () => {
       expect(component.hasAspectRatioOptions()).toBeFalse();
     });
 
-    it('should hide Rewrite button when showRewrite is false', () => {
-      component.showRewrite = false;
+    it('should not render the legacy Rewrite button', () => {
       fixture.detectChanges();
 
       const buttons = fixture.debugElement.queryAll(By.css('button'));
+      expect(
+        buttons.some(b => b.nativeElement.textContent.includes('Generate')),
+      ).toBeTrue();
       const rewriteBtn = buttons.find(b =>
         b.nativeElement.textContent.includes('Rewrite'),
       );
@@ -838,5 +844,466 @@ describe('FlowPromptBoxComponent', () => {
       expect(emitSpy).not.toHaveBeenCalled();
       expect(windowKeydown).not.toHaveBeenCalled();
     });
+  });
+
+  describe('Nano Banana 3 Support', () => {
+    const nb3 = MODEL_CONFIGS.find(m => m.value === NANO_BANANA_3_MODEL_ID)!;
+    const nb2 = MODEL_CONFIGS.find(m => m.value === 'gemini-3.1-flash-image')!;
+    const nb2Lite = MODEL_CONFIGS.find(
+      m => m.value === 'gemini-3.1-flash-lite-image',
+    )!;
+    const legacyNanoBanana = MODEL_CONFIGS.find(
+      m => m.value === 'gemini-2.5-flash-image',
+    )!;
+
+    beforeEach(() => {
+      component.generationModels = MODEL_CONFIGS;
+    });
+
+    it('exposes 1K, 2K, 4K, and 8K in ALL_RESOLUTIONS and dropdown only for NB3', () => {
+      expect(component.ALL_RESOLUTIONS).toEqual(['1K', '2K', '4K', '8K']);
+
+      component.selectedGenerationModel = nb3.viewValue;
+      component.mode = 'Text to Image';
+      component.isSettingsMenuOpen.set(true);
+      component.isSettingsDropdownOpen.set('resolution');
+      fixture.detectChanges();
+
+      expect(component.supportedResolutions()).toEqual([
+        '1K',
+        '2K',
+        '4K',
+        '8K',
+      ]);
+      expect(component.visibleResolutions()).toEqual(['1K', '2K', '4K', '8K']);
+      const nb3ResButtons = fixture.debugElement
+        .queryAll(By.css('div.max-h-80 button'))
+        .map(btn => btn.nativeElement.textContent.trim());
+      expect(nb3ResButtons).toEqual(['1K', '2K', '4K', '8K']);
+
+      // Non-NB3 models do not expose 8K and block selectResolution('8K')
+      component.selectedGenerationModel = nb2.viewValue;
+      fixture.detectChanges();
+      expect(component.visibleResolutions()).toEqual(['1K', '2K', '4K']);
+      spyOn(component.resolutionChanged, 'emit');
+      component.selectResolution('8K');
+      expect(component.resolutionChanged.emit).not.toHaveBeenCalled();
+    });
+
+    it('auto-clamps outputs to 1 on 8K selection, disables >1 options, and shows the 8K hint', () => {
+      component.selectedGenerationModel = nb3.viewValue;
+      component.mode = 'Text to Image';
+      component.outputs = 4;
+      spyOn(component.resolutionChanged, 'emit');
+      spyOn(component.outputsChanged, 'emit');
+
+      component.selectResolution('8K');
+      component.isSettingsMenuOpen.set(true);
+      component.isSettingsDropdownOpen.set('outputs');
+      fixture.detectChanges();
+
+      expect(component.selectedResolution()).toBe('8K');
+      expect(component.resolutionChanged.emit).toHaveBeenCalledWith('8K');
+      expect(component.outputs).toBe(1);
+      expect(component.effectiveOutputs()).toBe(1);
+      expect(component.outputsChanged.emit).toHaveBeenCalledWith(1);
+
+      const hint = fixture.debugElement.query(
+        By.css('[data-testid="outputs-8k-hint"]'),
+      );
+      expect(hint).toBeTruthy();
+      expect(hint.nativeElement.textContent).toContain(
+        '8K generates 1 output at a time',
+      );
+
+      const outputButtons = fixture.debugElement
+        .queryAll(By.css('button'))
+        .filter(btn =>
+          ['x1', 'x2', 'x3', 'x4'].includes(
+            btn.nativeElement.textContent.trim(),
+          ),
+        );
+      const findBtn = (label: string) =>
+        outputButtons.find(
+          btn => btn.nativeElement.textContent.trim() === label,
+        )!;
+      expect(findBtn('x1').nativeElement.disabled).toBeFalse();
+      expect(findBtn('x2').nativeElement.disabled).toBeTrue();
+      expect(findBtn('x3').nativeElement.disabled).toBeTrue();
+      expect(findBtn('x4').nativeElement.disabled).toBeTrue();
+
+      // Programmatic call while 8K is active also clamps to 1
+      component.selectOutputs(3);
+      expect(component.outputsChanged.emit).toHaveBeenCalledWith(1);
+    });
+
+    it('clamps 8K back to 1K and removes 8K output lock when switching to Nano Banana 2 Lite', fakeAsync(() => {
+      component.selectedGenerationModel = nb3.viewValue;
+      component.mode = 'Text to Image';
+      component.selectResolution('8K');
+      spyOn(component.resolutionChanged, 'emit');
+
+      component.selectInternalModel(nb2Lite);
+      tick();
+      component.selectedGenerationModel = nb2Lite.viewValue;
+      component.isSettingsMenuOpen.set(true);
+      fixture.detectChanges();
+
+      expect(component.selectedResolution()).toBe('1K');
+      expect(component.resolutionChanged.emit).toHaveBeenCalledWith('1K');
+      expect(component.is8kResolution()).toBeFalse();
+      expect(
+        fixture.debugElement.query(By.css('[data-testid="outputs-8k-hint"]')),
+      ).toBeNull();
+    }));
+
+    it('supports up to 14 reference images on NB3 while preserving legacy 2-image limit', () => {
+      component.mode = 'Ingredients to Image';
+      component.selectedGenerationModel = nb3.viewValue;
+      component.referenceImages = Array.from({length: 13}, (_, idx) => ({
+        previewUrl: `https://example.com/ref-${idx}.png`,
+        sourceAssetId: idx + 1,
+      }));
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.textContent).toContain('13/14');
+      spyOn(component.openImageSelectorForReference, 'emit');
+      const addRefBtn = fixture.debugElement.query(
+        By.css('button[aria-label="Add reference images"]'),
+      );
+      addRefBtn.triggerEventHandler('click', {});
+      expect(component.openImageSelectorForReference.emit).toHaveBeenCalled();
+
+      // At 14/14, clicking is blocked
+      (
+        component.openImageSelectorForReference.emit as jasmine.Spy
+      ).calls.reset();
+      component.referenceImages = [
+        ...component.referenceImages,
+        {previewUrl: 'https://example.com/ref-14.png', sourceAssetId: 14},
+      ];
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('14/14');
+      addRefBtn.triggerEventHandler('click', {});
+      expect(
+        component.openImageSelectorForReference.emit,
+      ).not.toHaveBeenCalled();
+
+      // Legacy Nano Banana keeps maxReferenceImages = 2
+      component.selectedGenerationModel = legacyNanoBanana.viewValue;
+      component.referenceImages = [];
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('0/2');
+    });
+
+    it('hides and blocks YouTube externalUrl for NB3 and clears lingering URL on switch', fakeAsync(() => {
+      component.mode = 'Video to Image';
+      component.selectedGenerationModel = nb2.viewValue;
+      component.externalUrl = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+      fixture.detectChanges();
+
+      expect(
+        fixture.debugElement.query(By.css('img[alt="YouTube preview"]')),
+      ).toBeTruthy();
+
+      spyOn(component.clearExternalUrl, 'emit');
+      spyOn(component.openVideoUrlInputForReference, 'emit');
+
+      // Switching to NB3 via internal dropdown clears lingering URL immediately
+      component.selectInternalModel(nb3);
+      component.selectedGenerationModel = nb3.viewValue;
+      fixture.detectChanges();
+
+      expect(component.externalUrl).toBeNull();
+      expect(component.clearExternalUrl.emit).toHaveBeenCalled();
+      expect(component.canUseExternalVideoUrl()).toBeFalse();
+
+      const labels = fixture.debugElement
+        .queryAll(By.css('span.text-\\[8px\\]'))
+        .map(el => el.nativeElement.textContent.trim());
+      expect(labels).not.toContain('YouTube Link');
+      expect(labels).toContain('Video Ref');
+
+      // Direct call to open YouTube URL input is blocked on NB3
+      component.onOpenVideoUrlInputForReference();
+      expect(
+        component.openVideoUrlInputForReference.emit,
+      ).not.toHaveBeenCalled();
+
+      // Binding an externalUrl while NB3 is active clears it and notifies parent
+      (component.clearExternalUrl.emit as jasmine.Spy).calls.reset();
+      component.externalUrl = 'https://youtu.be/dQw4w9WgXcQ';
+      tick();
+      expect(component.externalUrl).toBeNull();
+      expect(component.clearExternalUrl.emit).toHaveBeenCalled();
+    }));
+  });
+
+  describe('Prompt Color Swatch & Hex/Eyedropper Picker', () => {
+    it('hides the color picker trigger by default (showColorPicker = false) and shows it only when opted in', () => {
+      expect(component.showColorPicker).toBeFalse();
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="prompt-color-picker-trigger"]'),
+        ),
+      ).toBeNull();
+
+      component.showColorPicker = true;
+      fixture.detectChanges();
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="prompt-color-picker-trigger"]'),
+        ),
+      ).toBeTruthy();
+    });
+
+    it('emits colorPickerOpened, renders loading/empty/normalized brand swatches, and closes on Escape or outside click', () => {
+      component.showColorPicker = true;
+      fixture.detectChanges();
+      const openedSpy = spyOn(component.colorPickerOpened, 'emit');
+
+      const trigger = fixture.debugElement.query(
+        By.css('[data-testid="prompt-color-picker-trigger"]'),
+      );
+      trigger.nativeElement.click();
+      fixture.detectChanges();
+
+      expect(openedSpy).toHaveBeenCalledTimes(1);
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="prompt-color-picker-popover"]'),
+        ),
+      ).toBeTruthy();
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="brand-colors-empty"]'),
+        ),
+      ).toBeTruthy();
+
+      // Loading hint
+      component.isLoadingBrandColors = true;
+      fixture.detectChanges();
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="brand-colors-loading"]'),
+        ),
+      ).toBeTruthy();
+
+      // Populated swatches normalize #rgb, uppercase, dedupe, and ignore invalid strings
+      component.isLoadingBrandColors = false;
+      component.brandColors = ['#0f0', '#00ff00', '1a73e8', 'not-a-color', ''];
+      fixture.detectChanges();
+      const swatches = fixture.debugElement.queryAll(
+        By.css('[data-testid="brand-color-swatch"]'),
+      );
+      expect(swatches.length).toBe(2);
+      expect(swatches[0].nativeElement.textContent).toContain('#00FF00');
+      expect(swatches[1].nativeElement.textContent).toContain('#1A73E8');
+
+      // Escape closes popover
+      component.onEscapeKey();
+      fixture.detectChanges();
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="prompt-color-picker-popover"]'),
+        ),
+      ).toBeNull();
+
+      // Re-open and click outside closes popover
+      trigger.nativeElement.click();
+      fixture.detectChanges();
+      expect(component.isColorPickerOpen()).toBeTrue();
+      document.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+      fixture.detectChanges();
+      expect(component.isColorPickerOpen()).toBeFalse();
+    });
+
+    it('inserts normalized uppercase #RRGGBB at the cursor in #promptTextarea with clean spacing, focuses it, and emits promptChanged', () => {
+      component.showColorPicker = true;
+      component.brandColors = ['#1a73e8'];
+      component.prompt = 'Ceramic mug on table';
+      fixture.detectChanges();
+
+      const promptSpy = spyOn(component.promptChanged, 'emit');
+      const textarea = fixture.debugElement.query(By.css('textarea'))
+        .nativeElement as HTMLTextAreaElement;
+      textarea.value = 'Ceramic mug on table';
+      // Place cursor right after "Ceramic"
+      textarea.setSelectionRange(7, 7);
+
+      component.toggleColorPicker();
+      fixture.detectChanges();
+
+      const swatch = fixture.debugElement.query(
+        By.css('[data-testid="brand-color-swatch"]'),
+      );
+      swatch.nativeElement.click();
+      fixture.detectChanges();
+
+      expect(promptSpy).toHaveBeenCalledWith('Ceramic #1A73E8 mug on table');
+      expect(component.prompt).toBe('Ceramic #1A73E8 mug on table');
+      expect(component.isColorPickerOpen()).toBeFalse();
+      expect(document.activeElement).toBe(textarea);
+      expect(textarea.selectionStart).toBe(15);
+      expect(textarea.selectionEnd).toBe(15);
+
+      // Replace selected word with custom hex color
+      textarea.setSelectionRange(16, 19); // selects "mug"
+      component.toggleColorPicker();
+      fixture.detectChanges();
+
+      const colorInput = fixture.debugElement.query(
+        By.css('[data-testid="custom-color-input"]'),
+      ).nativeElement as HTMLInputElement;
+      colorInput.value = '#ff5733';
+      colorInput.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      expect(
+        fixture.debugElement
+          .query(By.css('[data-testid="custom-color-readout"]'))
+          .nativeElement.textContent.trim(),
+      ).toBe('#FF5733');
+
+      const insertBtn = fixture.debugElement.query(
+        By.css('[data-testid="insert-custom-color-btn"]'),
+      );
+      insertBtn.nativeElement.click();
+      fixture.detectChanges();
+
+      expect(promptSpy).toHaveBeenCalledWith(
+        'Ceramic #1A73E8 #FF5733 on table',
+      );
+    });
+
+    it('feature-detects EyeDropper, inserts sampled color, and handles AbortError cancel silently', async () => {
+      const win = window as unknown as {EyeDropper?: unknown};
+      const originalEyeDropper = win.EyeDropper;
+      const hadOwn = Object.prototype.hasOwnProperty.call(win, 'EyeDropper');
+
+      try {
+        // Without EyeDropper API, button is hidden
+        delete win.EyeDropper;
+        component.showColorPicker = true;
+        component.toggleColorPicker();
+        fixture.detectChanges();
+        expect(component.supportsEyeDropper).toBeFalse();
+        expect(
+          fixture.debugElement.query(
+            By.css('[data-testid="eyedropper-color-btn"]'),
+          ),
+        ).toBeNull();
+
+        // With EyeDropper API resolving a color
+        win.EyeDropper = class {
+          open() {
+            return Promise.resolve({sRGBHex: '#22aa88'});
+          }
+        };
+        fixture.detectChanges();
+        expect(component.supportsEyeDropper).toBeTrue();
+        expect(
+          fixture.debugElement.query(
+            By.css('[data-testid="eyedropper-color-btn"]'),
+          ),
+        ).toBeTruthy();
+
+        const promptSpy = spyOn(component.promptChanged, 'emit');
+        component.prompt = 'Logo accent';
+        fixture.detectChanges();
+        const textarea = fixture.debugElement.query(By.css('textarea'))
+          .nativeElement as HTMLTextAreaElement;
+        textarea.value = 'Logo accent';
+        textarea.setSelectionRange(11, 11);
+
+        await component.openEyeDropper();
+        expect(component.customColorHex()).toBe('#22AA88');
+        expect(promptSpy).toHaveBeenCalledWith('Logo accent #22AA88');
+        expect(snackBarSpy.open).not.toHaveBeenCalled();
+
+        // User cancel (AbortError) does not surface an error snackbar or alter prompt
+        promptSpy.calls.reset();
+        win.EyeDropper = class {
+          open() {
+            const err = new Error('User cancelled');
+            err.name = 'AbortError';
+            return Promise.reject(err);
+          }
+        };
+        await component.openEyeDropper();
+        expect(promptSpy).not.toHaveBeenCalled();
+        expect(snackBarSpy.open).not.toHaveBeenCalled();
+        expect(component.isEyeDropperActive()).toBeFalse();
+      } finally {
+        if (hadOwn) {
+          win.EyeDropper = originalEyeDropper;
+        } else {
+          delete win.EyeDropper;
+        }
+      }
+    });
+
+    it('preserves caret position asynchronously after ngModel write-back, closes popover on loading/disable, and ignores EyeDropper resolution after destroy', fakeAsync(() => {
+      component.showColorPicker = true;
+      component.brandColors = ['#1a73e8'];
+      component.prompt = 'Ceramic mug';
+      fixture.detectChanges();
+
+      const textarea = fixture.debugElement.query(By.css('textarea'))
+        .nativeElement as HTMLTextAreaElement;
+      textarea.value = 'Ceramic mug';
+      textarea.setSelectionRange(7, 7);
+
+      component.insertColorHex('#1a73e8');
+      fixture.detectChanges();
+      tick(0);
+
+      expect(component.prompt).toBe('Ceramic #1A73E8 mug');
+      expect(textarea.selectionStart).toBe(15);
+      expect(textarea.selectionEnd).toBe(15);
+
+      // Opening popover then switching isLoading = true closes popover and blocks inserts
+      component.toggleColorPicker();
+      expect(component.isColorPickerOpen()).toBeTrue();
+      component.isLoading = true;
+      component.ngOnChanges({
+        isLoading: new SimpleChange(false, true, false),
+      });
+      expect(component.isColorPickerOpen()).toBeFalse();
+
+      const promptSpy = spyOn(component.promptChanged, 'emit');
+      component.insertColorHex('#FF0000');
+      expect(promptSpy).not.toHaveBeenCalled();
+
+      // EyeDropper resolving after component destroy does not emit promptChanged
+      component.isLoading = false;
+      const win = window as unknown as {EyeDropper?: unknown};
+      const originalEyeDropper = win.EyeDropper;
+      const hadOwn = Object.prototype.hasOwnProperty.call(win, 'EyeDropper');
+      let resolvePick!: (val: {sRGBHex: string}) => void;
+      win.EyeDropper = class {
+        open() {
+          return new Promise<{sRGBHex: string}>(resolve => {
+            resolvePick = resolve;
+          });
+        }
+      };
+
+      try {
+        const pendingPick = component.openEyeDropper();
+        fixture.destroy();
+        resolvePick({sRGBHex: '#334455'});
+        tick();
+        void pendingPick;
+        expect(promptSpy).not.toHaveBeenCalled();
+        expect(snackBarSpy.open).not.toHaveBeenCalled();
+      } finally {
+        if (hadOwn) {
+          win.EyeDropper = originalEyeDropper;
+        } else {
+          delete win.EyeDropper;
+        }
+      }
+    }));
   });
 });

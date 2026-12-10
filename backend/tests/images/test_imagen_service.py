@@ -548,7 +548,13 @@ class TestImagenServiceMethods:
             b"fake_image_bytes"
         )
 
-        with patch("PIL.Image.open") as mock_pil_open:
+        with (
+            patch(
+                "src.images.imagen_service.config_service.NANO_BANANA_3_MODEL_ID",
+                "",
+            ),
+            patch("PIL.Image.open") as mock_pil_open,
+        ):
             mock_pil = MagicMock()
             mock_pil.width = 5000
             mock_pil.height = 5000
@@ -823,7 +829,7 @@ class TestImagenServiceMethods:
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync(
     mock_genai_init,
     mock_worker_db_class,
@@ -905,7 +911,7 @@ def test_process_image_in_background_sync(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_gemini_model(
     mock_genai_init,
     mock_worker_db_class,
@@ -974,7 +980,7 @@ def test_process_image_in_background_sync_gemini_model(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_with_upscale(
     mock_genai_init,
     mock_worker_db_class,
@@ -1050,7 +1056,7 @@ def test_process_image_in_background_sync_with_upscale(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_gemini_image_to_image(
     mock_genai_init,
     mock_worker_db_class,
@@ -1308,10 +1314,427 @@ def test_gemini_generate_image_prefers_last_non_thought_image(
     )
 
 
+def _make_gemini_image_response(data: bytes = b"generated-img-bytes"):
+    from google.genai import types
+
+    return types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(
+                    role="model",
+                    parts=[
+                        types.Part(
+                            inline_data=types.Blob(
+                                data=data, mime_type="image/png"
+                            )
+                        )
+                    ],
+                )
+            )
+        ]
+    )
+
+
+def test_gemini_generate_image_i2i_adds_typography_preservation_guidance(
+    mock_gcs_service,
+):
+    from google.genai import types
+    from src.multimodal.gemini_service import (
+        GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE,
+    )
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/product.png"
+
+    ref_img = types.Image(
+        gcs_uri="gs://bucket/reference-bottle.png",
+        mime_type="image/png",
+    )
+    user_prompt = "Place this beverage bottle on a sunlit marble counter."
+
+    image_obj, _ = gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=user_prompt,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+        reference_images=[ref_img],
+    )
+
+    assert image_obj is not None
+    sent_contents = mock_client.models.generate_content.call_args.kwargs[
+        "contents"
+    ]
+    assert len(sent_contents[0].parts) == 2
+    assert (
+        sent_contents[0].parts[0].text
+        == f"{user_prompt}\n\n{GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE}"
+    )
+    assert (
+        sent_contents[0].parts[1].file_data.file_uri
+        == "gs://bucket/reference-bottle.png"
+    )
+
+
+@pytest.mark.parametrize(
+    ("case_name", "part_factory", "expected_part_count"),
+    [
+        (
+            "uri_image",
+            lambda t: [
+                t.Part.from_uri(
+                    file_uri="gs://bucket/reference-box.png",
+                    mime_type="image/png",
+                )
+            ],
+            2,
+        ),
+        (
+            "bytes_inline_image_uppercase_mime",
+            lambda t: [
+                t.Part.from_bytes(
+                    data=b"\x89PNG\r\n\x1a\n",
+                    mime_type="IMAGE/PNG",
+                )
+            ],
+            2,
+        ),
+        (
+            "mixed_video_then_image",
+            lambda t: [
+                t.Part.from_uri(
+                    file_uri="gs://bucket/clip.mp4",
+                    mime_type="video/mp4",
+                ),
+                t.Part.from_bytes(
+                    data=b"\x89PNG\r\n\x1a\n",
+                    mime_type="image/jpeg",
+                ),
+            ],
+            3,
+        ),
+    ],
+)
+def test_gemini_generate_image_i2i_with_image_reference_part_adds_guidance(
+    mock_gcs_service,
+    case_name,
+    part_factory,
+    expected_part_count,
+):
+    from google.genai import types
+    from src.multimodal.gemini_service import (
+        GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE,
+    )
+
+    del case_name
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/product-part.png"
+
+    user_prompt = "Show this product box in a studio lightbox."
+    gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=user_prompt,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+        reference_parts=part_factory(types),
+    )
+
+    sent_contents = mock_client.models.generate_content.call_args.kwargs[
+        "contents"
+    ]
+    assert len(sent_contents[0].parts) == expected_part_count
+    assert (
+        sent_contents[0].parts[0].text
+        == f"{user_prompt}\n\n{GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE}"
+    )
+
+
+def test_gemini_generate_image_text_to_image_leaves_prompt_unchanged(
+    mock_gcs_service,
+):
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/t2i.png"
+
+    user_prompt = "A minimalist ceramic mug on an oak desk"
+    gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=user_prompt,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+    )
+
+    sent_contents = mock_client.models.generate_content.call_args.kwargs[
+        "contents"
+    ]
+    assert len(sent_contents[0].parts) == 1
+    assert sent_contents[0].parts[0].text == user_prompt
+
+
+@pytest.mark.parametrize(
+    ("case_name", "ref_images_factory", "ref_parts_factory"),
+    [
+        (
+            "video_uri_only",
+            lambda _t: None,
+            lambda t: [
+                t.Part.from_uri(
+                    file_uri="gs://bucket/clip.mp4",
+                    mime_type="video/mp4",
+                )
+            ],
+        ),
+        (
+            "text_part_only",
+            lambda _t: None,
+            lambda t: [t.Part.from_text(text="auxiliary note")],
+        ),
+        (
+            "non_image_inline_bytes",
+            lambda _t: None,
+            lambda t: [
+                t.Part.from_bytes(
+                    data=b"audio-bytes",
+                    mime_type="audio/wav",
+                )
+            ],
+        ),
+        (
+            "empty_reference_image_placeholder",
+            lambda t: [t.Image()],
+            lambda _t: None,
+        ),
+    ],
+)
+def test_gemini_generate_image_video_only_reference_leaves_prompt_unchanged(
+    mock_gcs_service,
+    case_name,
+    ref_images_factory,
+    ref_parts_factory,
+):
+    from google.genai import types
+
+    del case_name
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/vidref.png"
+
+    user_prompt = "Capture a keyframe inspired by this video."
+    gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=user_prompt,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+        reference_images=ref_images_factory(types),
+        reference_parts=ref_parts_factory(types),
+    )
+
+    sent_contents = mock_client.models.generate_content.call_args.kwargs[
+        "contents"
+    ]
+    assert sent_contents[0].parts[0].text == user_prompt
+
+
+def test_gemini_generate_image_i2i_does_not_duplicate_existing_guidance(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/dedup.png"
+
+    ref_img = types.Image(
+        gcs_uri="gs://bucket/reference-label.png",
+        mime_type="image/png",
+    )
+    enhanced_prompt = (
+        "**Text & Label Fidelity:** Reproduce labels verbatim.\n\n"
+        "**User's Request:** Place product on slate table."
+    )
+    gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=enhanced_prompt,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+        reference_images=[ref_img],
+    )
+
+    sent_contents = mock_client.models.generate_content.call_args.kwargs[
+        "contents"
+    ]
+    sent_text = sent_contents[0].parts[0].text
+    assert sent_text == enhanced_prompt
+    assert sent_text.count("**Text & Label Fidelity:**") == 1
+
+
+def test_gemini_generate_image_respects_preserve_reference_text_false(
+    mock_gcs_service,
+):
+    from google.genai import types
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/upscale.png"
+
+    ref_img = types.Image(
+        gcs_uri="gs://bucket/reference.png",
+        mime_type="image/png",
+    )
+    upscale_prompt = "Upscale and enhance this image to ultra-high resolution."
+    gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=upscale_prompt,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+        reference_images=[ref_img],
+        preserve_reference_text=False,
+    )
+
+    sent_contents = mock_client.models.generate_content.call_args.kwargs[
+        "contents"
+    ]
+    assert sent_contents[0].parts[0].text == upscale_prompt
+
+
+def test_gemini_generate_image_rejects_non_gemini_model(mock_gcs_service):
+    with pytest.raises(ValueError, match="not a Gemini image model"):
+        gemini_generate_image(
+            gcs_service=mock_gcs_service,
+            vertexai_client=MagicMock(),
+            prompt="Place product on marble.",
+            model=GenerationModelEnum.IMAGEN_4_001,
+            bucket_name="bucket",
+        )
+
+
+def test_build_gemini_image_prompt_whitespace_only_returns_guidance():
+    from src.images.imagen_service import build_gemini_image_prompt
+    from src.multimodal.gemini_service import (
+        GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE,
+    )
+
+    result = build_gemini_image_prompt("   ", has_reference_images=True)
+    assert result == GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE
+
+
+@pytest.mark.anyio
+async def test_gemini_i2i_enhanced_prompt_not_duplicated_by_generator(
+    mock_gcs_service,
+):
+    from google.genai import types
+    from src.multimodal.gemini_service import (
+        GEMINI_I2I_TEXT_PRESERVATION_HEADER,
+        GeminiService,
+        PromptTargetEnum,
+    )
+
+    with patch("src.multimodal.gemini_service.GeminiModelSetup.init"):
+        gemini_svc = GeminiService()
+
+    dto = CreateImagenDto(
+        prompt="Place this glass jar on a wooden shelf.",
+        generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        workspace_id=1,
+        source_asset_ids=[99],
+        enhance_prompt=True,
+    )
+    enhanced = await gemini_svc.enhance_prompt_from_dto(
+        dto, PromptTargetEnum.IMAGE
+    )
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = (
+        _make_gemini_image_response()
+    )
+    mock_gcs_service.store_to_gcs.return_value = "gs://bucket/jar.png"
+    ref_img = types.Image(
+        gcs_uri="gs://bucket/jar-ref.png", mime_type="image/png"
+    )
+
+    gemini_generate_image(
+        gcs_service=mock_gcs_service,
+        vertexai_client=mock_client,
+        prompt=enhanced,
+        model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        bucket_name="bucket",
+        reference_images=[ref_img],
+    )
+
+    sent_text = (
+        mock_client.models.generate_content.call_args.kwargs["contents"][0]
+        .parts[0]
+        .text
+    )
+    assert sent_text == enhanced
+    assert sent_text.count(GEMINI_I2I_TEXT_PRESERVATION_HEADER) == 1
+
+
+@pytest.mark.anyio
+async def test_upscale_image_passes_preserve_reference_text_false(
+    imagen_service,
+):
+    from google.genai import types
+
+    buf = io.BytesIO()
+    PILImage.new("RGB", (64, 64), color="white").save(buf, format="PNG")
+    imagen_service.gcs_service.download_bytes_from_gcs.return_value = (
+        buf.getvalue()
+    )
+    request_dto = UpscaleImagenDto(
+        user_image="gs://test-bucket/source.png",
+        upscale_factor="x2",
+        generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        image_preservation_factor=0.3,
+    )
+
+    with (
+        patch(
+            "src.images.imagen_service.GenAIModelSetup.get_global_client",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "src.images.imagen_service.gemini_generate_image",
+            return_value=(
+                types.GeneratedImage(
+                    image=types.Image(
+                        gcs_uri="gs://test-bucket/out.png",
+                        mime_type="image/png",
+                    )
+                ),
+                None,
+            ),
+        ) as mock_gen,
+    ):
+        await imagen_service.upscale_image(request_dto)
+
+    mock_gen.assert_called_once()
+    assert mock_gen.call_args.kwargs["preserve_reference_text"] is False
+
+
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_regional_client")
 def test_process_vto_in_background_sync(
     mock_genai_init,
     mock_worker_db_class,
@@ -1568,6 +1991,29 @@ def test_process_upload_upscale_in_background_metadata_uses_configured_model(
         )
         assert metadata_kwargs["model_name"] == config_service.GEMINI_MODEL_ID
         assert metadata_kwargs["model_name"] == "gemini-4-argon"
+        assert metadata_kwargs["mime_type"] == "image/png"
+
+        # JPEG upload-upscale forwards image/jpeg to generate_media_metadata
+        mock_gemini_service.generate_media_metadata.reset_mock()
+        existing_asset.gcs_uri = "gs://bucket/original.jpg"
+        existing_asset.mime_type = MimeTypeEnum.IMAGE_JPEG
+        mock_result.image.gcs_uri = "gs://bucket/upscaled.jpg"
+        _process_upload_upscale_in_background(
+            media_item_id=335,
+            workspace_id=1,
+            user=sample_user,
+            gcs_uri="gs://bucket/original.jpg",
+            file_bytes=None,
+            filename=None,
+            upscale_factor="x4",
+            aspect_ratio=None,
+            source_asset_id=301,
+            mime_type="image/jpeg",
+        )
+        jpeg_metadata_kwargs = (
+            mock_gemini_service.generate_media_metadata.call_args.kwargs
+        )
+        assert jpeg_metadata_kwargs["mime_type"] == "image/jpeg"
 
 
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
@@ -1624,28 +2070,130 @@ def test_process_upload_upscale_in_background_sync_new_file(
         mock_gcs = AsyncMock()
         mock_gcs_class.return_value = mock_gcs
 
-        # Call the worker with file_bytes (Case 1)
-        _process_upload_upscale_in_background(
-            media_item_id=444,
-            workspace_id=1,
-            user=sample_user,
-            gcs_uri="",
-            file_bytes=b"fake_bytes",
-            filename="test.png",
-            upscale_factor="x4",
-            aspect_ratio=None,
-            source_asset_id=None,
-        )
+        with patch(
+            "src.images.imagen_service.upscale_bytes_via_nb3",
+            new=AsyncMock(
+                return_value=(b"up", "image/png", "gs://bucket/nb3-up.png")
+            ),
+        ) as mock_nb3_up:
+            # Call the worker with file_bytes (Case 1)
+            _process_upload_upscale_in_background(
+                media_item_id=444,
+                workspace_id=1,
+                user=sample_user,
+                gcs_uri="",
+                file_bytes=b"fake_bytes",
+                filename="test.png",
+                upscale_factor="x4",
+                aspect_ratio=None,
+                source_asset_id=None,
+            )
 
+        assert (
+            mock_sa_service.upload_asset.call_args.kwargs["upscale_factor"]
+            is None
+        )
+        mock_nb3_up.assert_awaited_once()
         args, kwargs = mock_media_repo.update.call_args
         assert args[0] == 444
         assert args[1]["status"] == JobStatusEnum.COMPLETED
+        assert args[1]["gcs_uris"] == ["gs://bucket/nb3-up.png"]
 
 
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+def test_process_upload_upscale_nb3_large_image_and_failure(
+    mock_worker_db_class,
+    mock_thumb_mu,
+    mock_thumb_is,
+    sample_user,
+):
+    """Direct file_bytes NB3 worker supports >17MP inputs and fails closed on upstream errors."""
+    import io as _io
+    from PIL import Image as _PILImage
+    from src.images.nano_banana_3_adapter import NanoBanana3ApiError
+
+    _ = (mock_thumb_mu, mock_thumb_is)
+    mock_db_context = AsyncMock()
+    mock_db_factory = MagicMock(return_value=mock_db_context)
+    mock_worker_db_class.return_value.__aenter__.return_value = mock_db_factory
+
+    # 2400x2000 * (x2^2) = 19.2MP > legacy 17MP Imagen-4 cap.
+    buf = _io.BytesIO()
+    _PILImage.new("RGB", (2400, 2000), color="navy").save(buf, format="PNG")
+    large_png = buf.getvalue()
+
+    with (
+        patch("src.images.imagen_service.MediaRepository") as mock_mr_cls,
+        patch("src.images.imagen_service.SourceAssetRepository"),
+        patch(
+            "src.source_assets.source_asset_service.SourceAssetService"
+        ) as mock_sa_cls,
+        patch("src.images.imagen_service.GcsService") as mock_gcs_cls,
+        patch("src.images.imagen_service.IamSignerCredentials"),
+        patch("src.images.imagen_service.GeminiService"),
+        patch(
+            "src.images.imagen_service.upscale_bytes_via_nb3",
+            new=AsyncMock(
+                return_value=(b"up", "image/png", "gs://bucket/nb3-4k.png")
+            ),
+        ) as mock_nb3_up,
+    ):
+        mock_media_repo = AsyncMock()
+        mock_media_repo.db = AsyncMock()
+        mock_mr_cls.return_value = mock_media_repo
+        mock_sa = AsyncMock()
+        mock_sa_cls.return_value = mock_sa
+        mock_sa.upload_asset.return_value = MagicMock(
+            id=701,
+            gcs_uri="gs://bucket/orig-large.png",
+            original_gcs_uri="gs://bucket/orig-large.png",
+            titles=["Large"],
+            descriptions=["Desc"],
+        )
+        mock_gcs_cls.return_value = MagicMock()
+
+        _process_upload_upscale_in_background(
+            media_item_id=777,
+            workspace_id=1,
+            user=sample_user,
+            gcs_uri="",
+            file_bytes=large_png,
+            filename="large.png",
+            upscale_factor="x2",
+            aspect_ratio=None,
+            source_asset_id=None,
+        )
+        assert mock_sa.upload_asset.call_args.kwargs["upscale_factor"] is None
+        mock_nb3_up.assert_awaited_once()
+        upd = mock_media_repo.update.call_args.args[1]
+        assert upd["status"] == JobStatusEnum.COMPLETED
+        assert upd["gcs_uris"] == ["gs://bucket/nb3-4k.png"]
+
+        # Upstream NB3 failure must mark FAILED rather than falling back to original bytes.
+        mock_media_repo.update.reset_mock()
+        mock_nb3_up.side_effect = NanoBanana3ApiError(503, "Backend overloaded")
+        _process_upload_upscale_in_background(
+            media_item_id=778,
+            workspace_id=1,
+            user=sample_user,
+            gcs_uri="",
+            file_bytes=large_png,
+            filename="large.png",
+            upscale_factor="x2",
+            aspect_ratio=None,
+            source_asset_id=None,
+        )
+        fail_upd = mock_media_repo.update.call_args.args[1]
+        assert fail_upd["status"] == JobStatusEnum.FAILED
+        assert "Backend overloaded" in (fail_upd["error_message"] or "")
+
+
+@patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
+@patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
+@patch("src.database.WorkerDatabase")
+@patch("src.images.imagen_service.GenAIModelSetup.get_regional_client")
 def test_process_vto_in_background_sync_media_item(
     mock_genai_init,
     mock_worker_db_class,
@@ -1742,7 +2290,7 @@ def test_process_vto_in_background_sync_media_item(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_edit_image(
     mock_genai_init,
     mock_worker_db_class,
@@ -1950,7 +2498,7 @@ def test_vto_dto_validation_failures():
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_video_ref_source_asset(
     mock_genai_init,
     mock_worker_db_class,
@@ -2066,7 +2614,7 @@ def test_create_imagen_dto_flash_lite_accepts_video_references():
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_flash_lite_forwards_video_reference(
     mock_genai_init,
     mock_worker_db_class,
@@ -2151,7 +2699,7 @@ def test_process_image_in_background_flash_lite_forwards_video_reference(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_video_ref_media_item(
     mock_genai_init,
     mock_worker_db_class,
@@ -2229,7 +2777,7 @@ def test_process_image_in_background_sync_video_ref_media_item(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_video_ref_youtube_url(
     mock_genai_init,
     mock_worker_db_class,
@@ -2332,7 +2880,7 @@ def test_create_imagen_dto_youtube_url_validator():
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_video_ref_media_item_out_of_bounds(
     mock_genai_init,
     mock_worker_db_class,
@@ -2393,7 +2941,7 @@ def test_process_image_in_background_sync_video_ref_media_item_out_of_bounds(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_no_images_generated(
     mock_genai_init,
     mock_worker_db_class,
@@ -2448,7 +2996,7 @@ def test_process_image_in_background_sync_no_images_generated(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_regional_client")
 def test_process_image_in_background_sync_imagen_text_to_image(
     mock_genai_init,
     mock_worker_db_class,
@@ -2496,7 +3044,7 @@ def test_process_image_in_background_sync_imagen_text_to_image(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_regional_client")
 def test_process_image_in_background_sync_imagen_edit_image(
     mock_genai_init,
     mock_worker_db_class,
@@ -2560,7 +3108,7 @@ def test_process_image_in_background_sync_imagen_edit_image(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_with_metadata_generation(
     mock_genai_init,
     mock_worker_db_class,
@@ -2633,7 +3181,7 @@ def test_process_image_in_background_with_metadata_generation(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_video_ref_source_asset_youtube_resolved(
     mock_genai_init,
     mock_worker_db_class,
@@ -2741,7 +3289,7 @@ def test_process_image_in_background_sync_video_ref_source_asset_youtube_resolve
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.common.media_utils.generate_image_thumbnail_from_gcs")
 @patch("src.database.WorkerDatabase")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_sync_video_ref_media_item_youtube_resolved(
     mock_genai_init,
     mock_worker_db_class,
@@ -2851,7 +3399,7 @@ def test_process_image_in_background_sync_video_ref_media_item_youtube_resolved(
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
 @patch("src.images.imagen_service.WorkerDatabase")
 @patch("src.multimodal.gemini_service.GeminiModelSetup.init")
-@patch("src.images.imagen_service.GenAIModelSetup.init")
+@patch("src.images.imagen_service.GenAIModelSetup.get_global_client")
 def test_process_image_in_background_applies_brand_guidelines_without_enhance_prompt(
     mock_genai_init,
     mock_gemini_model_init,
@@ -3236,6 +3784,10 @@ class TestImagenServiceRevisionLineage:
 
         with (
             patch(
+                "src.images.imagen_service.config_service.NANO_BANANA_3_MODEL_ID",
+                "",
+            ),
+            patch(
                 "src.images.imagen_service.ensure_can_reference_inputs",
                 new=AsyncMock(return_value=None),
             ),
@@ -3464,7 +4016,13 @@ class TestImagenWorkersRejectUnauthorizedReferences:
             patch.multiple(
                 "src.images.imagen_service",
                 WorkerDatabase=self._mock_db(),
-                GenAIModelSetup=MagicMock(init=MagicMock(return_value=client)),
+                GenAIModelSetup=MagicMock(
+                    get_global_client=MagicMock(return_value=client),
+                    get_regional_client=MagicMock(return_value=client),
+                    resolve_regional_location=MagicMock(
+                        return_value="us-central1"
+                    ),
+                ),
                 MediaRepository=MagicMock(return_value=media_repo),
                 SourceAssetRepository=MagicMock(return_value=AsyncMock()),
                 GcsService=MagicMock(return_value=gcs),
@@ -3669,7 +4227,13 @@ class TestImagenWorkersRejectUnauthorizedReferences:
             patch.multiple(
                 "src.images.imagen_service",
                 WorkerDatabase=self._mock_db(),
-                GenAIModelSetup=MagicMock(init=MagicMock(return_value=client)),
+                GenAIModelSetup=MagicMock(
+                    get_global_client=MagicMock(return_value=client),
+                    get_regional_client=MagicMock(return_value=client),
+                    resolve_regional_location=MagicMock(
+                        return_value="us-central1"
+                    ),
+                ),
                 MediaRepository=MagicMock(return_value=media_repo),
                 SourceAssetRepository=MagicMock(return_value=sa_repo),
                 GcsService=MagicMock(return_value=gcs),
@@ -3975,7 +4539,13 @@ class TestImagenWorkersRejectUnauthorizedReferences:
             patch.multiple(
                 "src.images.imagen_service",
                 WorkerDatabase=self._mock_db(),
-                GenAIModelSetup=MagicMock(init=MagicMock(return_value=client)),
+                GenAIModelSetup=MagicMock(
+                    get_global_client=MagicMock(return_value=client),
+                    get_regional_client=MagicMock(return_value=client),
+                    resolve_regional_location=MagicMock(
+                        return_value="us-central1"
+                    ),
+                ),
                 MediaRepository=MagicMock(return_value=media_repo),
                 SourceAssetRepository=MagicMock(return_value=sa_repo),
                 GcsService=MagicMock(),
@@ -4020,7 +4590,11 @@ class TestImagenWorkersRejectUnauthorizedReferences:
         with patch.multiple(
             "src.images.imagen_service",
             WorkerDatabase=self._mock_db(),
-            GenAIModelSetup=MagicMock(init=MagicMock(return_value=client_2)),
+            GenAIModelSetup=MagicMock(
+                get_global_client=MagicMock(return_value=client_2),
+                get_regional_client=MagicMock(return_value=client_2),
+                resolve_regional_location=MagicMock(return_value="us-central1"),
+            ),
             MediaRepository=MagicMock(return_value=media_repo_2),
             SourceAssetRepository=MagicMock(return_value=AsyncMock()),
             GcsService=MagicMock(),
@@ -4673,3 +5247,350 @@ class TestUpscaleSecurity:
         assert update_payload["status"] == JobStatusEnum.COMPLETED
         assert update_payload["gcs_uris"] == ["gs://bucket/upscaled_shared.png"]
         assert update_payload["source_media_items"][0]["media_item_id"] == 403
+
+    @pytest.mark.anyio
+    async def test_start_upload_upscale_job_resolves_jpeg_and_webp_mime_safely(
+        self,
+        imagen_service,
+        mock_media_repo,
+        mock_source_asset_repo,
+        mock_gcs_service,
+        sample_user,
+    ):
+        mock_media_repo.create.side_effect = _assign_placeholder_id
+        mock_gcs_service.download_bytes_from_gcs.return_value = None
+        mock_executor = MagicMock()
+
+        # 1. JPEG source asset passes image/jpeg
+        mock_source_asset_repo.get_by_id.return_value = MagicMock(
+            id=101,
+            workspace_id=10,
+            deleted_at=None,
+            mime_type=MimeTypeEnum.IMAGE_JPEG,
+            gcs_uri="gs://test-bucket/photo.jpg",
+        )
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value={10}),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(None, None, 1, None)
+                ),
+            ),
+        ):
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=mock_executor,
+                workspace_id=10,
+                mime_type="image/png",
+                source_asset_id=101,
+            )
+        assert (
+            mock_executor.submit.call_args.kwargs["mime_type"] == "image/jpeg"
+        )
+
+        # 2. Legacy WebP source asset falls back safely to image/png
+        mock_executor.submit.reset_mock()
+        mock_source_asset_repo.get_by_id.return_value = MagicMock(
+            id=102,
+            workspace_id=10,
+            deleted_at=None,
+            mime_type=MimeTypeEnum.IMAGE_WEBP,
+            gcs_uri="gs://test-bucket/legacy.webp",
+        )
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value={10}),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=GenerationContext(10, 10, None)),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(None, None, 1, None)
+                ),
+            ),
+        ):
+            await imagen_service.start_upload_upscale_job(
+                user=sample_user,
+                executor=mock_executor,
+                workspace_id=10,
+                mime_type="image/webp",
+                source_asset_id=102,
+            )
+        assert mock_executor.submit.call_args.kwargs["mime_type"] == "image/png"
+
+    def test_upload_upscale_worker_resolves_jpeg_and_webp_mime_safely(
+        self, sample_user
+    ):
+        # Background worker forwards JPEG/PNG safely to UpscaleImagenDto
+        with patch("src.database.WorkerDatabase") as mock_worker_db_class:
+            mock_db_context = AsyncMock()
+            mock_worker_db_class.return_value.__aenter__.return_value = (
+                MagicMock(return_value=mock_db_context)
+            )
+            with (
+                patch("src.images.imagen_service.MediaRepository") as mr_cls,
+                patch(
+                    "src.images.imagen_service.SourceAssetRepository"
+                ) as sar_cls,
+                patch("src.images.imagen_service.ImagenService") as is_cls,
+                patch("src.images.imagen_service.GcsService"),
+                patch("src.images.imagen_service.IamSignerCredentials"),
+                patch("src.images.imagen_service.GeminiService"),
+                patch(
+                    "src.images.imagen_service.generate_image_thumbnail_from_gcs",
+                    return_value="gs://bucket/thumb.webp",
+                ),
+            ):
+                mr_cls.return_value = AsyncMock()
+                sar = AsyncMock()
+                sar_cls.return_value = sar
+                is_inst = AsyncMock()
+                is_inst.upscale_image.return_value = MagicMock(
+                    image=MagicMock(gcs_uri="gs://bucket/up.png")
+                )
+                is_cls.return_value = is_inst
+
+                sar.get_by_id.return_value = MagicMock(
+                    id=101,
+                    workspace_id=10,
+                    deleted_at=None,
+                    scope="private",
+                    mime_type=MimeTypeEnum.IMAGE_JPEG,
+                    gcs_uri="gs://test-bucket/photo.jpg",
+                    titles=["T"],
+                    descriptions=["D"],
+                    original_filename="photo.jpg",
+                )
+                _process_upload_upscale_in_background(
+                    media_item_id=801,
+                    workspace_id=10,
+                    user=sample_user,
+                    gcs_uri=None,
+                    file_bytes=None,
+                    filename=None,
+                    upscale_factor="x2",
+                    aspect_ratio=None,
+                    source_asset_id=101,
+                    mime_type="image/png",
+                )
+                assert (
+                    is_inst.upscale_image.await_args.args[0].mime_type
+                    == MimeTypeEnum.IMAGE_JPEG
+                )
+
+                is_inst.upscale_image.reset_mock()
+                sar.get_by_id.return_value = MagicMock(
+                    id=102,
+                    workspace_id=10,
+                    deleted_at=None,
+                    scope="private",
+                    mime_type=MimeTypeEnum.IMAGE_WEBP,
+                    gcs_uri="gs://test-bucket/legacy.webp",
+                    titles=["W"],
+                    descriptions=["D"],
+                    original_filename="legacy.webp",
+                )
+                _process_upload_upscale_in_background(
+                    media_item_id=802,
+                    workspace_id=10,
+                    user=sample_user,
+                    gcs_uri=None,
+                    file_bytes=None,
+                    filename=None,
+                    upscale_factor="x2",
+                    aspect_ratio=None,
+                    source_asset_id=102,
+                    mime_type="image/webp",
+                )
+                assert (
+                    is_inst.upscale_image.await_args.args[0].mime_type
+                    == MimeTypeEnum.IMAGE_PNG
+                )
+
+                # Legacy JPEG row stored as .png in GCS must resolve to IMAGE_PNG
+                is_inst.upscale_image.reset_mock()
+                sar.get_by_id.return_value = MagicMock(
+                    id=103,
+                    workspace_id=10,
+                    deleted_at=None,
+                    scope="private",
+                    mime_type=MimeTypeEnum.IMAGE_JPEG,
+                    gcs_uri="gs://bucket/source_assets/1/originals/abc.png",
+                    titles=["Legacy"],
+                    descriptions=["D"],
+                    original_filename="abc.jpg",
+                )
+                _process_upload_upscale_in_background(
+                    media_item_id=803,
+                    workspace_id=10,
+                    user=sample_user,
+                    gcs_uri=None,
+                    file_bytes=None,
+                    filename=None,
+                    upscale_factor="x2",
+                    aspect_ratio=None,
+                    source_asset_id=103,
+                    mime_type="image/jpeg",
+                )
+                assert (
+                    is_inst.upscale_image.await_args.args[0].mime_type
+                    == MimeTypeEnum.IMAGE_PNG
+                )
+
+    @pytest.mark.anyio
+    async def test_upscale_image_applies_exif6_upright_dimensions(
+        self, imagen_service
+    ):
+        exif6_img = PILImage.new("RGB", (400, 300), color="red")
+        exif = exif6_img.getexif()
+        exif[0x0112] = 6
+        in_buf = io.BytesIO()
+        exif6_img.save(in_buf, format="JPEG", exif=exif.tobytes())
+        input_bytes = in_buf.getvalue()
+
+        gen_img = PILImage.new("RGB", (300, 300), color="green")
+        gen_buf = io.BytesIO()
+        gen_img.save(gen_buf, format="PNG")
+        gen_bytes = gen_buf.getvalue()
+
+        imagen_service.gcs_service.download_bytes_from_gcs = MagicMock(
+            side_effect=[input_bytes, gen_bytes]
+        )
+        imagen_service.gcs_service.store_to_gcs = MagicMock(
+            return_value="gs://test-bucket/upscaled_images/exif6_up.png"
+        )
+
+        request_dto = UpscaleImagenDto(
+            user_image="gs://test-bucket/exif6.jpg",
+            upscale_factor="x2",
+            mime_type=MimeTypeEnum.IMAGE_JPEG,
+            generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+        )
+
+        with (
+            patch(
+                "src.images.imagen_service.gemini_generate_image"
+            ) as mock_gemini_gen,
+            patch(
+                "src.images.imagen_service.GenAIModelSetup.get_global_client"
+            ),
+        ):
+            mock_gen = MagicMock()
+            mock_gen.image.gcs_uri = "gs://test-bucket/gemini_images/raw.png"
+            mock_gemini_gen.return_value = (mock_gen, None)
+            result = await imagen_service.upscale_image(request_dto)
+
+        assert result is not None
+        stored_contents = (
+            imagen_service.gcs_service.store_to_gcs.call_args.kwargs["contents"]
+        )
+        with PILImage.open(io.BytesIO(stored_contents)) as out:
+            assert out.size == (600, 800)
+
+
+class TestNanoBanana3DispatchAndErrors:
+    @pytest.mark.anyio
+    async def test_start_image_generation_job_routes_nb3_and_suppresses_batch_lineage(
+        self,
+        imagen_service,
+        mock_media_repo,
+        sample_user,
+    ):
+        from src.workspaces.generation_workspace import GenerationContext
+
+        mock_media_repo.create.side_effect = _assign_placeholder_id
+        mock_executor = MagicMock()
+        ctx = GenerationContext(10, 10, None)
+
+        with (
+            patch(
+                "src.images.imagen_service.ensure_can_reference_inputs",
+                new=AsyncMock(return_value={10}),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_generation_context",
+                new=AsyncMock(return_value=ctx),
+            ),
+            patch(
+                "src.images.imagen_service.resolve_revision_lineage",
+                new=AsyncMock(
+                    return_value=RevisionLineage(None, None, 1, None)
+                ),
+            ) as mock_lineage,
+        ):
+            res = await imagen_service.start_image_generation_job(
+                CreateImagenDto(
+                    workspace_id=10,
+                    prompt="Studio sneaker",
+                    generation_model=GenerationModelEnum.GEMINI_NANO_BANANA_3,
+                    number_of_media=2,
+                    parent_media_item_id=None,
+                    background="TRANSPARENT",
+                    thinking_level="HIGH",
+                    image_search=True,
+                    url_context=True,
+                    ultra_high_reference_detail=True,
+                ),
+                sample_user,
+                mock_executor,
+            )
+
+        assert res.batch_id is not None
+        assert res.batch_items is not None
+        assert len(res.batch_items) == 2
+        assert res.has_alpha is True
+        assert res.thinking_level == "HIGH"
+        assert res.image_search is True
+        assert res.url_context is True
+        assert res.ultra_high_reference_detail is True
+        mock_lineage.assert_awaited_once()
+        assert mock_lineage.await_args.kwargs["explicit_parent_id"] is None
+        assert mock_lineage.await_args.kwargs["source_media_items"] is None
+        mock_executor.submit.assert_called_once()
+
+    @pytest.mark.anyio
+    async def test_upscale_image_for_user_formats_nb3_vertex_error_as_502(
+        self, imagen_service, sample_user
+    ):
+        from src.images.nano_banana_3_adapter import (
+            NanoBanana3ApiError,
+            register_redact_token,
+        )
+
+        tok = ("ya" + "29.") + "nb3-upscale-secret-token-123"
+        register_redact_token(tok)
+        err_404 = NanoBanana3ApiError(
+            404,
+            "Publisher Model `projects/p/locations/global/publishers/google/models/gemini-nano-banana-3` "
+            f"was not found (Bearer {tok})",
+        )
+        imagen_service.upscale_image = AsyncMock(side_effect=err_404)
+
+        with pytest.raises(HTTPException) as exc:
+            await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto.model_construct(
+                    user_image="data:image/png;base64,AAAA",
+                    upscale_factor="x2",
+                    mime_type=MimeTypeEnum.IMAGE_PNG,
+                    generation_model=GenerationModelEnum.GEMINI_NANO_BANANA_3,
+                ),
+                sample_user,
+            )
+
+        assert exc.value.status_code == 502
+        assert (
+            "Model 'gemini-nano-banana-3' is not available" in exc.value.detail
+        )
+        assert tok not in exc.value.detail

@@ -15,6 +15,7 @@
  */
 
 import {LanguageEnum, VoiceEnum} from '../../audio/audio.constants';
+import {ResolutionTier} from '../config/model-config';
 import {PaginatedResponse} from './paginated-response.model';
 import {SourceMediaItemLink} from './search.model';
 
@@ -149,8 +150,17 @@ export interface MediaItem {
   critique?: string;
   addWatermark?: boolean;
   googleSearch?: boolean;
-  resolution?: string;
+  resolution?: ResolutionTier | string;
   groundingMetadata?: any;
+  batchId?: string | null;
+  hasAlpha?: boolean | null;
+  backgroundMode?: string | null;
+  outputFormat?: string | null;
+  thinkingLevel?: string | null;
+  ultraHighReferenceDetail?: boolean | null;
+  imageSearch?: boolean | null;
+  urlContext?: boolean | null;
+  batchItems?: MediaItem[] | null;
 
   // Music specific
   audioAnalysis?: AudioAnalysis;

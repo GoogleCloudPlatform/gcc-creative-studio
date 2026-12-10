@@ -40,6 +40,8 @@ from src.common.base_dto import (
     AspectRatioEnum,
     GenerationModelEnum,
     MimeTypeEnum,
+    is_nano_banana_3_model,
+    resolve_nano_banana_3_vertex_model,
 )
 from src.common.media_utils import (
     extract_youtube_video_id,
@@ -55,6 +57,7 @@ from src.common.schema.media_item_model import (
     SourceMediaItemLink,
 )
 from src.common.storage_service import GcsService, parse_gcs_uri_for_bucket
+from src.common.vertex_error_utils import format_vertex_model_error
 from src.config.config_service import config_service
 from src.database import WorkerDatabase
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
@@ -63,9 +66,29 @@ from src.galleries.revision_lineage import (
     effective_revision_folder,
     resolve_revision_lineage,
 )
+from src.images.dto.clean_upscale_dto import (
+    CleanUpscaleDto,
+    CleanUpscaleResponseDto,
+)
 from src.images.dto.create_imagen_dto import CreateImagenDto
 from src.images.dto.upscale_imagen_dto import UpscaleImagenDto
 from src.images.dto.vto_dto import VtoDto
+from src.images.nano_banana_3_adapter import scrub_auth_secrets
+from src.images.nb3_generation_handlers import (
+    format_nb3_vertex_error,
+    maybe_rollback,
+    start_nb3_generation_job,
+    validate_nb3_request,
+)
+from src.images.nb3_upscale_handlers import (
+    start_clean_upscale_job as nb3_start_clean_upscale_job,
+    upscale_bytes_via_nb3,
+)
+from src.images.nb3_validation import (
+    is_downscale_or_noop,
+    map_legacy_upscale_factor_to_tier,
+    validate_upscale_input_bounds,
+)
 from src.images.repository.media_item_repository import MediaRepository
 from src.workspaces.generation_workspace import (
     GenerationContext,
@@ -87,7 +110,12 @@ from src.lineage.schema.item_lineage_model import (
     LineageItemTypeEnum,
     LineageRoleEnum,
 )
-from src.multimodal.gemini_service import GeminiService, PromptTargetEnum
+from src.multimodal.gemini_service import (
+    GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE,
+    GEMINI_I2I_TEXT_PRESERVATION_HEADER,
+    GeminiService,
+    PromptTargetEnum,
+)
 from src.source_assets.repository.source_asset_repository import (
     SourceAssetRepository,
 )
@@ -101,6 +129,28 @@ from src.users.repository.user_repository import UserRepository
 from src.users.user_model import UserModel
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_upscale_mime_type(
+    mime_type: MimeTypeEnum | str | None,
+    gcs_uri: str | None = None,
+) -> MimeTypeEnum:
+    """Resolves upscale input MIME strictly within {IMAGE_JPEG, IMAGE_PNG}."""
+    uri_lower = (gcs_uri or "").strip().lower()
+    if uri_lower.endswith(".png"):
+        return MimeTypeEnum.IMAGE_PNG
+    if uri_lower.endswith((".jpg", ".jpeg")):
+        return MimeTypeEnum.IMAGE_JPEG
+
+    raw_value = ""
+    if isinstance(mime_type, MimeTypeEnum):
+        raw_value = mime_type.value
+    elif isinstance(mime_type, str):
+        raw_value = mime_type
+    normalized = raw_value.strip().lower()
+    if normalized in (MimeTypeEnum.IMAGE_JPEG.value, "image/jpg"):
+        return MimeTypeEnum.IMAGE_JPEG
+    return MimeTypeEnum.IMAGE_PNG
 
 
 def optimize_image_bytes(data: bytes, max_size: int = 1024) -> bytes:
@@ -185,7 +235,7 @@ def _process_vto_in_background(
 
                     try:
                         start_time = time.monotonic()
-                        client = GenAIModelSetup.init()
+                        client = GenAIModelSetup.get_regional_client()
                         gcs_output_directory = (
                             f"gs://{cfg.IMAGE_BUCKET}/"
                             f"{cfg.IMAGEN_RECONTEXT_SUBFOLDER}"
@@ -494,9 +544,14 @@ def _process_vto_in_background(
                             },
                             exc_info=True,
                         )
+                        friendly_error = format_vertex_model_error(
+                            e,
+                            model_name=cfg.VTO_MODEL_ID,
+                            location=GenAIModelSetup.resolve_regional_location(),
+                        )
                         error_update_data = {
                             "status": JobStatusEnum.FAILED,
-                            "error_message": str(e),
+                            "error_message": friendly_error or str(e),
                         }
                         await media_repo.update(
                             media_item_id, error_update_data
@@ -513,6 +568,47 @@ def _process_vto_in_background(
         )
 
 
+def _has_reference_image_input(
+    reference_images: list[types.Image] | None,
+    reference_parts: list[types.Part] | None,
+) -> bool:
+    """Returns True when reference inputs include at least one image."""
+    if any(img.gcs_uri or img.image_bytes for img in reference_images or ()):
+        return True
+    for part in reference_parts or ():
+        file_mime = part.file_data.mime_type if part.file_data else None
+        inline_mime = part.inline_data.mime_type if part.inline_data else None
+        if (
+            isinstance(file_mime, str)
+            and file_mime.lower().startswith("image/")
+        ) or (
+            isinstance(inline_mime, str)
+            and inline_mime.lower().startswith("image/")
+        ):
+            return True
+    return False
+
+
+def build_gemini_image_prompt(
+    prompt: str,
+    *,
+    has_reference_images: bool,
+    preserve_reference_text: bool = True,
+) -> str:
+    """Appends verbatim label/typography fidelity guidance for Gemini i2i.
+
+    Leaves text-to-image prompts, opted-out callers (e.g. upscaling), and
+    prompts that already contain the fidelity directive untouched.
+    """
+    if not has_reference_images or not preserve_reference_text:
+        return prompt
+    if GEMINI_I2I_TEXT_PRESERVATION_HEADER in prompt:
+        return prompt
+    if not prompt.strip():
+        return GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE
+    return f"{prompt}\n\n{GEMINI_I2I_TEXT_PRESERVATION_GUIDANCE}"
+
+
 def gemini_generate_image(
     gcs_service: GcsService,
     vertexai_client: Client,
@@ -524,6 +620,7 @@ def gemini_generate_image(
     aspect_ratio: str | None = None,
     google_search: bool = False,
     resolution: str | None = None,
+    preserve_reference_text: bool = True,
 ) -> types.GeneratedImage | None:
     """Generates an image using the Gemini API for text-to-image or
     image-to-image.
@@ -535,11 +632,18 @@ def gemini_generate_image(
     """
     if not model.is_gemini_image_model:
         raise ValueError(f"Model {model.value} is not a Gemini image model.")
+    effective_prompt = build_gemini_image_prompt(
+        prompt,
+        has_reference_images=_has_reference_image_input(
+            reference_images, reference_parts
+        ),
+        preserve_reference_text=preserve_reference_text,
+    )
     for attempt in range(3):
         try:
             # Build the parts for the content, including the prompt and any
             # reference images
-            parts = [types.Part.from_text(text=prompt)]
+            parts = [types.Part.from_text(text=effective_prompt)]
             if reference_images:
                 for img in reference_images:
                     # The from_image helper was removed. We now use from_uri
@@ -721,8 +825,23 @@ def _process_image_in_background(
                     iam_signer_credentials = IamSignerCredentials()
                     cfg = config_service
 
-                    # Initialize GenAI client in the worker process
-                    client = GenAIModelSetup.init()
+                    # Initialize GenAI client in the worker process:
+                    # Gemini image models require the global endpoint, while
+                    # regional Imagen models require a regional endpoint.
+                    is_gemini_image = (
+                        request_dto.generation_model.is_gemini_image_model
+                    )
+                    client = (
+                        GenAIModelSetup.get_global_client()
+                        if is_gemini_image
+                        else GenAIModelSetup.get_regional_client()
+                    )
+                    active_model = request_dto.generation_model.value
+                    active_location = (
+                        "global"
+                        if is_gemini_image
+                        else GenAIModelSetup.resolve_regional_location()
+                    )
 
                     # --- GENERATION LOGIC ---
                     start_time = time.monotonic()
@@ -1264,6 +1383,10 @@ def _process_image_in_background(
 
                         # 1. Upscale images if needed
                         if request_dto.upscale_factor:
+                            active_model = (
+                                GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE.value
+                            )
+                            active_location = "global"
                             upscale_dtos: list[UpscaleImagenDto] = [
                                 UpscaleImagenDto(
                                     generation_model=(
@@ -1399,12 +1522,18 @@ def _process_image_in_background(
                         worker_logger.error(
                             "Image generation API call failed: %s",
                             e,
+                            exc_info=True,
+                        )
+                        friendly_error = format_vertex_model_error(
+                            e,
+                            model_name=active_model,
+                            location=active_location,
                         )
                         await media_repo.update(
                             media_item_id,
                             {
                                 "status": JobStatusEnum.FAILED,
-                                "error_message": str(e),
+                                "error_message": friendly_error or str(e),
                             },
                         )
 
@@ -1514,11 +1643,15 @@ def _process_upload_upscale_in_background(
                     _ = gcs_uri  # Caller-supplied URIs must not be used directly
                     final_upscaled_uri = None
                     final_original_uri = None
+                    resolved_input_mime = _resolve_upscale_mime_type(mime_type)
                     used_source_asset_id = None
                     used_media_index = max(0, int(media_index or 0))
 
                     inherited_titles = None
                     inherited_descriptions = None
+                    active_upscale_model = (
+                        GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE.value
+                    )
 
                     try:
                         start_time = time.monotonic()
@@ -1534,8 +1667,11 @@ def _process_upload_upscale_in_background(
                                     "uploads.",
                                 )
 
-                            # Use SourceAssetService to handle upload and
-                            # upscaling
+                            nb3_enabled = bool(
+                                (
+                                    config_service.NANO_BANANA_3_MODEL_ID or ""
+                                ).strip()
+                            )
                             asset_response = (
                                 await source_asset_service.upload_asset(
                                     user=user,
@@ -1546,7 +1682,9 @@ def _process_upload_upscale_in_background(
                                     scope=scope,
                                     asset_type=asset_type,
                                     aspect_ratio=aspect_ratio,
-                                    upscale_factor=upscale_factor,
+                                    upscale_factor=(
+                                        None if nb3_enabled else upscale_factor
+                                    ),
                                     enhance_input_image=enhance_input_image,
                                     image_preservation_factor=(
                                         image_preservation_factor
@@ -1554,11 +1692,34 @@ def _process_upload_upscale_in_background(
                                 )
                             )
 
-                            final_upscaled_uri = asset_response.gcs_uri
-                            final_original_uri = asset_response.original_gcs_uri
+                            final_original_uri = (
+                                asset_response.original_gcs_uri
+                                or asset_response.gcs_uri
+                            )
                             used_source_asset_id = asset_response.id
                             inherited_titles = asset_response.titles
                             inherited_descriptions = asset_response.descriptions
+
+                            if nb3_enabled and upscale_factor:
+                                active_upscale_model = (
+                                    GenerationModelEnum.GEMINI_NANO_BANANA_3.value
+                                )
+                                _, _, final_upscaled_uri = (
+                                    await upscale_bytes_via_nb3(
+                                        gcs_service,
+                                        file_bytes,
+                                        resolved_input_mime.value,
+                                        upscale_factor,
+                                    )
+                                )
+                                if not final_upscaled_uri:
+                                    raise ValueError(
+                                        "Upscaling returned no URI"
+                                    )
+                            elif nb3_enabled:
+                                final_upscaled_uri = final_original_uri
+                            else:
+                                final_upscaled_uri = asset_response.gcs_uri
 
                         # --- Case 2: Existing SourceAsset ---
                         elif (
@@ -1590,6 +1751,10 @@ def _process_upload_upscale_in_background(
                                     "or not accessible",
                                 )
                             final_original_uri = existing_asset.gcs_uri
+                            resolved_input_mime = _resolve_upscale_mime_type(
+                                existing_asset.mime_type or mime_type,
+                                final_original_uri,
+                            )
                             used_source_asset_id = existing_asset.id
                             inherited_titles = existing_asset.titles
                             inherited_descriptions = existing_asset.descriptions
@@ -1649,6 +1814,10 @@ def _process_upload_upscale_in_background(
                                     f"Media item {media_item_id_existing} "
                                     "has no usable URIs",
                                 )
+                            resolved_input_mime = _resolve_upscale_mime_type(
+                                existing_media.mime_type or mime_type,
+                                final_original_uri,
+                            )
                             inherited_titles = existing_media.titles
                             inherited_descriptions = existing_media.descriptions
 
@@ -1670,12 +1839,18 @@ def _process_upload_upscale_in_background(
                             # And only if upscale_factor is provided
                             if upscale_factor:
                                 preview_model = (
-                                    GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE
+                                    GenerationModelEnum.GEMINI_NANO_BANANA_3
+                                    if (
+                                        config_service.NANO_BANANA_3_MODEL_ID
+                                        or ""
+                                    ).strip()
+                                    else GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE
                                 )
+                                active_upscale_model = preview_model.value
                                 upscale_dto = UpscaleImagenDto(
                                     user_image=final_original_uri,
                                     upscale_factor=upscale_factor,
-                                    mime_type=MimeTypeEnum.IMAGE_PNG,
+                                    mime_type=resolved_input_mime,
                                     generation_model=preview_model,
                                     enhance_input_image=enhance_input_image
                                     or False,
@@ -1754,7 +1929,10 @@ def _process_upload_upscale_in_background(
                                     prompt="Describe this image in detail.",
                                     media_uris=[uri_for_metadata],
                                     model_name=config_service.GEMINI_MODEL_ID,
-                                    mime_type=MimeTypeEnum.IMAGE_PNG.value,
+                                    mime_type=_resolve_upscale_mime_type(
+                                        resolved_input_mime,
+                                        uri_for_metadata,
+                                    ).value,
                                 )
                                 if not final_titles and "titles" in metadata:
                                     final_titles = metadata["titles"]
@@ -1843,11 +2021,28 @@ def _process_upload_upscale_in_background(
                             e,
                             exc_info=True,
                         )
+                        friendly_error = (
+                            format_nb3_vertex_error(
+                                e,
+                                model_name=resolve_nano_banana_3_vertex_model(
+                                    config_service.NANO_BANANA_3_MODEL_ID
+                                ),
+                                location=config_service.NANO_BANANA_3_LOCATION,
+                            )
+                            if is_nano_banana_3_model(active_upscale_model)
+                            else format_vertex_model_error(
+                                e,
+                                model_name=active_upscale_model,
+                                location="global",
+                            )
+                        )
+                        await maybe_rollback(media_repo.db)
                         await media_repo.update(
                             media_item_id,
                             {
                                 "status": JobStatusEnum.FAILED,
-                                "error_message": str(e),
+                                "error_message": friendly_error
+                                or scrub_auth_secrets(str(e)),
                             },
                         )
 
@@ -2066,6 +2261,7 @@ class ImagenService:
 
         # --- Validation for Existing Assets (Sync Check) ---
         target_gcs_uri = None
+        effective_mime_type = mime_type
         if not file_bytes:
             if parsed_asset_id is not None:
                 asset = await self.source_asset_repo.get_by_id(parsed_asset_id)
@@ -2075,6 +2271,9 @@ class ImagenService:
                         detail=f"Source asset {parsed_asset_id} not found",
                     )
                 target_gcs_uri = asset.gcs_uri
+                effective_mime_type = _resolve_upscale_mime_type(
+                    asset.mime_type, target_gcs_uri
+                ).value
 
             elif media_item_id_existing:
                 # It's an existing MediaItem
@@ -2094,15 +2293,45 @@ class ImagenService:
                 target_gcs_uri = (
                     media.gcs_uris[safe_idx] if media.gcs_uris else None
                 )
+                effective_mime_type = _resolve_upscale_mime_type(
+                    media.mime_type, target_gcs_uri
+                ).value
 
-        if target_gcs_uri and not file_bytes:
+        nb3_enabled = bool(
+            (config_service.NANO_BANANA_3_MODEL_ID or "").strip()
+        )
+        raw_to_check = file_bytes
+        if not raw_to_check and target_gcs_uri:
             # Download bytes for validation to ensure error feedback
-            image_bytes = self.gcs_service.download_bytes_from_gcs(
+            raw_to_check = self.gcs_service.download_bytes_from_gcs(
                 target_gcs_uri
             )
-            if image_bytes:
-                try:
-                    pil_image = PILImage.open(io.BytesIO(image_bytes))
+        if raw_to_check:
+            try:
+                pil_image = PILImage.open(io.BytesIO(raw_to_check))
+                if nb3_enabled and upscale_factor in ("x2", "x3", "x4"):
+                    try:
+                        validate_upscale_input_bounds(
+                            pil_image.width, pil_image.height
+                        )
+                        tier = map_legacy_upscale_factor_to_tier(
+                            pil_image.width,
+                            pil_image.height,
+                            upscale_factor,
+                        )
+                        if is_downscale_or_noop(
+                            pil_image.width, pil_image.height, tier
+                        ):
+                            raise ValueError(
+                                f"Image ({pil_image.width}x{pil_image.height}) "
+                                f"is already at or above {tier}."
+                            )
+                    except ValueError as err:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=str(err),
+                        ) from err
+                elif not nb3_enabled:
                     max_output_pixels = (
                         40000000  # ~40MP limit for Imagen 4 Upscale
                     )
@@ -2127,14 +2356,14 @@ class ImagenService:
                                 f"Factor and try again."
                             ),
                         )
-                except HTTPException:
-                    raise
-                except Exception as e:
-                    logger.warning(
-                        "Failed to validate existing image resolution for user %s: %s",
-                        user.email,
-                        e,
-                    )
+            except HTTPException:
+                raise
+            except Exception as e:
+                logger.warning(
+                    "Failed to validate existing image resolution for user %s: %s",
+                    user.email,
+                    e,
+                )
 
         # Acquire stack-root FOR UPDATE lock only after external GCS I/O completes.
         lineage = await resolve_revision_lineage(
@@ -2149,6 +2378,11 @@ class ImagenService:
             folder_id, ctx.resolved_folder_id, lineage
         )
 
+        upload_model = (
+            GenerationModelEnum.GEMINI_NANO_BANANA_3
+            if nb3_enabled
+            else GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE
+        )
         # 1. Create Placeholder
         placeholder_item = MediaItemModel(
             workspace_id=ctx.output_workspace_id,
@@ -2159,7 +2393,7 @@ class ImagenService:
             user_email=user.email,
             user_id=user.id,
             mime_type=MimeTypeEnum.IMAGE_PNG,
-            model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+            model=upload_model,
             status=JobStatusEnum.PROCESSING,
             aspect_ratio=aspect_ratio or AspectRatioEnum.RATIO_1_1,
             gcs_uris=[],
@@ -2187,7 +2421,7 @@ class ImagenService:
             asset_type=asset_type,
             source_asset_id=parsed_asset_id,
             media_item_id_existing=media_item_id_existing,
-            mime_type=mime_type,
+            mime_type=effective_mime_type,
             scope=scope,
             enhance_input_image=enhance_input_image,
             image_preservation_factor=image_preservation_factor,
@@ -2198,9 +2432,9 @@ class ImagenService:
             "Image upscale job successfully queued.",
             extra={
                 "json_fields": {
-                    "media_id": placeholder_item.id,
+                    "media_id": created_item.id,
                     "user_email": user.email,
-                    "model": GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE.value,
+                    "model": upload_model.value,
                 },
             },
         )
@@ -2221,6 +2455,49 @@ class ImagenService:
         generation in the background.
         """
         media_ids, asset_ids = self._collect_imagen_input_ids(request_dto)
+        if is_nano_banana_3_model(request_dto.generation_model):
+            await ensure_can_reference_inputs(
+                self.media_repo.db,
+                user,
+                media_item_ids=media_ids,
+                source_asset_ids=asset_ids,
+            )
+            ctx = await resolve_generation_context(
+                self.media_repo.db,
+                request_dto.workspace_id,
+                user,
+                requested_folder_id=request_dto.folder_id,
+                context_workspace_id=request_dto.context_workspace_id,
+            )
+            folder_parent = await validate_nb3_request(self, request_dto)
+            multi_nb3 = request_dto.number_of_media > 1
+            lineage = await resolve_revision_lineage(
+                self.media_repo.db,
+                user,
+                ctx.output_workspace_id,
+                explicit_parent_id=(
+                    None if multi_nb3 else request_dto.parent_media_item_id
+                ),
+                source_media_items=(
+                    None if multi_nb3 else request_dto.source_media_items
+                ),
+                requested_folder_id=request_dto.folder_id,
+                resolved_folder_id=ctx.resolved_folder_id,
+            )
+            effective_folder_id = effective_revision_folder(
+                request_dto.folder_id, ctx.resolved_folder_id, lineage
+            )
+            return await start_nb3_generation_job(
+                self,
+                request_dto,
+                user,
+                executor,
+                ctx=ctx,
+                lineage=lineage,
+                effective_folder_id=effective_folder_id,
+                folder_parent=folder_parent,
+                validated=True,
+            )
         ctx, lineage, effective_folder_id = (
             await self._prepare_generation_target(
                 user=user,
@@ -2529,7 +2806,32 @@ class ImagenService:
         if is_gcs_uri:
             await self._authorize_upscale_gcs_uri(user_image_input, user)
 
-        return await self.upscale_image(request_dto=request_dto)
+        try:
+            return await self.upscale_image(request_dto=request_dto)
+        except HTTPException:
+            raise
+        except Exception as e:
+            friendly_error = (
+                format_nb3_vertex_error(
+                    e,
+                    model_name=resolve_nano_banana_3_vertex_model(
+                        config_service.NANO_BANANA_3_MODEL_ID
+                    ),
+                    location=config_service.NANO_BANANA_3_LOCATION,
+                )
+                if is_nano_banana_3_model(request_dto.generation_model)
+                else format_vertex_model_error(
+                    e,
+                    model_name=request_dto.generation_model.value,
+                    location="global",
+                )
+            )
+            if friendly_error:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=friendly_error,
+                ) from e
+            raise
 
     async def upscale_image(
         self,
@@ -2576,12 +2878,36 @@ class ImagenService:
                     mime_type=mime_type_str,
                 )
 
+            if is_nano_banana_3_model(request_dto.generation_model):
+                if not orig_bytes:
+                    raise ValueError(
+                        "Upscale source image could not be loaded."
+                    )
+                _, out_mime, nb3_uri = await upscale_bytes_via_nb3(
+                    self.gcs_service,
+                    orig_bytes,
+                    mime_type_str,
+                    request_dto.upscale_factor or "x2",
+                )
+                return ImageGenerationResult(
+                    enhanced_prompt="NB3 Clean Upscale",
+                    rai_filtered_reason="",
+                    image=CustomImagenResult(
+                        gcs_uri=nb3_uri,
+                        encoded_image="",
+                        mime_type=MimeTypeEnum(out_mime),
+                        presigned_url="",
+                    ),
+                )
+
             # Determine original dimensions
             orig_w, orig_h = None, None
             if orig_bytes:
                 try:
-                    with PILImage.open(io.BytesIO(orig_bytes)) as orig_pil:
-                        orig_w, orig_h = orig_pil.size
+                    with PILImage.open(io.BytesIO(orig_bytes)) as raw_pil:
+                        orig_w, orig_h = raw_pil.size
+                        if raw_pil.getexif().get(274) in (5, 6, 7, 8):
+                            orig_w, orig_h = orig_h, orig_w
                 except Exception as dim_err:
                     logger.warning(
                         "Could not read input image dimensions: %s", dim_err
@@ -2659,6 +2985,7 @@ class ImagenService:
                 bucket_name=self.gcs_service.bucket_name,
                 reference_images=[image_for_api],
                 resolution=resolution,
+                preserve_reference_text=False,
             )
 
             generated_image = (
@@ -2726,3 +3053,13 @@ class ImagenService:
         except Exception as e:
             logger.error("Image upscaling generation API call failed: %s", e)
             raise
+
+    async def start_clean_upscale_job(
+        self,
+        request_dto: CleanUpscaleDto,
+        user: UserModel,
+        executor: ThreadPoolExecutor,
+    ) -> CleanUpscaleResponseDto:
+        return await nb3_start_clean_upscale_job(
+            self, request_dto, user, executor
+        )

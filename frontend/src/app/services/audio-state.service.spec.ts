@@ -154,4 +154,26 @@ describe('AudioStateService', () => {
     );
     expect(service.getState().model).toBe('lyria');
   });
+
+  it('should reset legacy custom-* voice IDs to default Puck voice', () => {
+    localStorage.setItem(
+      'audio_generation_state',
+      JSON.stringify({
+        model: 'gemini-tts',
+        selectedVoice: 'custom-1796336500000',
+      }),
+    );
+
+    const state = service.getState();
+    expect(state.selectedVoice).toBe('Puck');
+    const persisted = JSON.parse(
+      localStorage.getItem('audio_generation_state') || '{}',
+    );
+    expect(persisted.selectedVoice).toBe('Puck');
+
+    service.updateState({
+      selectedVoice: 'custom-999' as unknown as AudioState['selectedVoice'],
+    });
+    expect(service.getState().selectedVoice).toBe('Puck');
+  });
 });

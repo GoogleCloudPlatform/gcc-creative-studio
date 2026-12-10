@@ -21,6 +21,7 @@
     [ngClass]="[
       aspectRatioClass,
       (!isVideo && !isAudio) ? 'zoomable' : '',
+      hasAlphaCheckerboard ? 'alpha-checkerboard' : '',
       isAudio ? 'audio-stage-container flex-col' : '',
       (isAudio && hasCurrentTrackText()) ? 'has-lyrics' : ''
     ]"

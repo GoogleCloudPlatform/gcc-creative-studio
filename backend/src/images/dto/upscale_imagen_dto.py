@@ -16,7 +16,12 @@ from typing import Literal
 
 from pydantic import Field, field_validator
 
-from src.common.base_dto import BaseDto, GenerationModelEnum, MimeTypeEnum
+from src.common.base_dto import (
+    NANO_BANANA_3_MODEL_ALIASES,
+    BaseDto,
+    GenerationModelEnum,
+    MimeTypeEnum,
+)
 
 
 class UpscaleImagenDto(BaseDto):
@@ -58,6 +63,16 @@ class UpscaleImagenDto(BaseDto):
       with finer details and less noise.""",
     )
 
+    @field_validator("generation_model", mode="before")
+    @classmethod
+    def normalize_generation_model(cls, value: object) -> object:
+        if (
+            isinstance(value, str)
+            and value.strip().lower() in NANO_BANANA_3_MODEL_ALIASES
+        ):
+            return GenerationModelEnum.GEMINI_NANO_BANANA_3
+        return value
+
     @field_validator("generation_model")
     def validate_imagen_generation_model(
         cls,
@@ -66,6 +81,7 @@ class UpscaleImagenDto(BaseDto):
         """Ensures that only supported generation models for upscaling are used."""
         valid_models = [
             GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+            GenerationModelEnum.GEMINI_NANO_BANANA_3,
         ]
         if value not in valid_models:
             raise ValueError("Invalid generation model for upscaling.")

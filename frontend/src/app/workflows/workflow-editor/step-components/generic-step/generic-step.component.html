@@ -328,6 +328,19 @@
 
     <div class="section settings" formGroupName="settings">
       <h3>Settings</h3>
+      <div
+        *ngIf="isLegacyUpscaleStep"
+        class="mb-2 rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 flex items-start gap-2"
+        data-testid="legacy-upscale-migration-badge"
+      >
+        <mat-icon class="!text-base !w-4 !h-4 text-amber-300 shrink-0 mt-0.5">upgrade</mat-icon>
+        <span>
+          Legacy relative upscale ({{
+            stepForm.get('settings.upscale_factor')?.value
+          }}) — runs relative to input size until upgraded to native 2K / 4K /
+          8K and re-saved.
+        </span>
+      </div>
       <div class="settings-grid">
         <ng-container *ngFor="let setting of localConfig.settings">
           <ng-container *ngIf="!setting.hidden && setting.name !== 'mode'">

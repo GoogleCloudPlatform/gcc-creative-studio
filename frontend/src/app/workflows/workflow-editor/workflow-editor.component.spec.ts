@@ -3633,5 +3633,110 @@ describe('WorkflowEditorComponent - Magnetic Connection Snapping', () => {
       expect(onMouseMoveSpy).not.toHaveBeenCalled();
       expect(onMouseUpSpy).not.toHaveBeenCalled();
     });
+
+    it('prepareSteps strips NB3-only settings on non-NB3 image steps', () => {
+      type Prep = {
+        prepareSteps: (v: unknown) => Array<{
+          stepId: string;
+          settings: Record<string, unknown>;
+          inputs: Record<string, unknown>;
+        }>;
+      };
+      const prepared = (component as unknown as Prep).prepareSteps({
+        name: 'WF',
+        description: '',
+        userInput: {outputs: {}},
+        steps: [
+          {
+            stepId: 'img_1',
+            type: NodeTypes.IMAGE,
+            status: StepStatusEnum.IDLE,
+            collapsed: false,
+            position: {x: 10, y: 20},
+            inputs: {
+              prompt: 'Scene',
+            },
+            settings: {
+              mode: 'edit_image',
+              model: 'gemini-3.1-flash-image',
+              background: 'TRANSPARENT',
+              output_format: 'PNG',
+              thinking_level: 'HIGH',
+              ultra_high_reference_detail: true,
+              google_search: true,
+              image_search: true,
+              url_context: true,
+            },
+          },
+        ],
+      });
+      const step = prepared.find(s => s.stepId === 'img_1')!;
+      expect(step).toBeTruthy();
+      expect(step.settings['background']).toBeNull();
+      expect(step.settings['output_format']).toBeNull();
+      expect(step.settings['thinking_level']).toBeNull();
+      expect(step.settings['ultra_high_reference_detail']).toBeFalse();
+      expect(step.settings['image_search']).toBeFalse();
+      expect(step.settings['url_context']).toBeFalse();
+    });
+
+    it('prepareSteps normalizes mixed-case/padded gemini-nano-banana-3 and TRANSPARENT background output_format on NB3 image steps', () => {
+      type Prep = {
+        prepareSteps: (v: unknown) => Array<{
+          stepId: string;
+          settings: Record<string, unknown>;
+          inputs: Record<string, unknown>;
+        }>;
+      };
+      const prepared = (component as unknown as Prep).prepareSteps({
+        name: 'WF NB3',
+        description: '',
+        userInput: {outputs: {}},
+        steps: [
+          {
+            stepId: 'nb3_gen',
+            type: NodeTypes.IMAGE,
+            status: StepStatusEnum.IDLE,
+            collapsed: false,
+            position: {x: 30, y: 40},
+            inputs: {
+              prompt: 'Transparent sticker',
+            },
+            settings: {
+              mode: 'edit_image',
+              model: '  GEMINI-NANO-BANANA-3  ',
+              resolution: '4K',
+              background: 'transparent',
+              output_format: 'JPEG',
+              thinking_level: 'high',
+            },
+          },
+          {
+            stepId: 'nb3_up',
+            type: NodeTypes.IMAGE,
+            status: StepStatusEnum.IDLE,
+            collapsed: false,
+            position: {x: 60, y: 40},
+            inputs: {},
+            settings: {
+              mode: 'upscale_image',
+              upscale_resolution: '',
+              upscale_factor: 'x2',
+            },
+          },
+        ],
+      });
+
+      const genStep = prepared.find(s => s.stepId === 'nb3_gen')!;
+      expect(genStep.settings['model']).toBe('gemini-nano-banana-3');
+      expect(genStep.settings['resolution']).toBe('4K');
+      expect(genStep.settings['background']).toBe('TRANSPARENT');
+      expect(genStep.settings['output_format']).toBe('PNG');
+      expect(genStep.settings['thinking_level']).toBe('HIGH');
+
+      const upStep = prepared.find(s => s.stepId === 'nb3_up')!;
+      expect(upStep.settings['upscale_resolution']).toBeNull();
+      expect(upStep.settings['upscale_factor']).toBe('x2');
+    });
   });
 });
