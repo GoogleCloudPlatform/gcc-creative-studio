@@ -3216,4 +3216,215 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       expect(fmtOpts?.find(o => o.value === 'JPEG')?.disabled).toBeFalse();
     });
   });
+
+  describe('Generate Video resolution and generate_audio settings', () => {
+    let fb: FormBuilder;
+
+    const buildVideoStepForm = (
+      overrides: {
+        model?: string;
+        input_mode?: string;
+        duration_seconds?: number;
+        resolution?: string | null;
+        generate_audio?: boolean | null;
+      } = {},
+    ): FormGroup => {
+      const settings: FormGroup = fb.group({
+        model: [overrides.model ?? 'veo-3.1-generate-001'],
+        input_mode: [overrides.input_mode ?? 'Text to Video'],
+        aspect_ratio: ['16:9'],
+        duration_seconds: [overrides.duration_seconds ?? 4],
+        brand_guidelines: [false],
+      });
+      if (overrides.resolution !== null) {
+        settings.addControl(
+          'resolution',
+          fb.control(overrides.resolution ?? '1K'),
+        );
+      }
+      if (overrides.generate_audio !== null) {
+        settings.addControl(
+          'generate_audio',
+          fb.control(overrides.generate_audio ?? true),
+        );
+      }
+      return fb.group({
+        stepId: ['video_step_settings'],
+        type: [NodeTypes.GENERATE_VIDEO],
+        status: ['idle'],
+        inputs: fb.group({
+          prompt: ['A cinematic drone shot'],
+          input_images: [null],
+          input_video: [null],
+          source_video: [null],
+          start_frame: [null],
+          end_frame: [null],
+        }),
+        settings,
+        outputs: fb.group({
+          generated_video: [{type: 'video'}],
+        }),
+      });
+    };
+
+    const mountVideoStep = (
+      stepForm: FormGroup,
+      readonly = false,
+    ): ComponentFixture<GenericStepComponent> => {
+      const stepFixture = TestBed.createComponent(GenericStepComponent);
+      const stepComponent = stepFixture.componentInstance;
+      stepComponent.stepForm = stepForm;
+      stepComponent.config = GENERATE_VIDEO_STEP_CONFIG;
+      stepComponent.stepIndex = 0;
+      stepComponent.readonly = readonly;
+      stepFixture.detectChanges();
+      return stepFixture;
+    };
+
+    beforeEach(() => {
+      fb = TestBed.inject(FormBuilder);
+    });
+
+    it('initializes resolution as 1K (visible) and generate_audio as true (enabled)', () => {
+      const stepForm = buildVideoStepForm({
+        resolution: null,
+        generate_audio: null,
+      });
+      const stepFixture = mountVideoStep(stepForm);
+      const stepComponent = stepFixture.componentInstance;
+
+      const resolutionSetting = stepComponent.localConfig.settings.find(
+        s => s.name === 'resolution',
+      );
+      const resolutionControl = stepForm.get('settings.resolution');
+      const generateAudioControl = stepForm.get('settings.generate_audio');
+
+      expect(resolutionSetting?.hidden).toBeFalsy();
+      expect(resolutionSetting?.options?.map(o => o.value)).toEqual([
+        '1K',
+        '2K',
+        '4K',
+      ]);
+      expect(resolutionControl?.value).toBe('1K');
+      expect(resolutionControl?.disabled).toBeFalse();
+      expect(generateAudioControl?.value).toBeTrue();
+      expect(generateAudioControl?.disabled).toBeFalse();
+    });
+
+    it('updates resolution visibility/options and generate_audio disabled state across models', () => {
+      const stepForm = buildVideoStepForm({
+        model: 'veo-3.1-generate-001',
+        resolution: '4K',
+      });
+      const stepFixture = mountVideoStep(stepForm);
+      const stepComponent = stepFixture.componentInstance;
+      const modelControl = stepForm.get('settings.model');
+      const resolutionControl = stepForm.get('settings.resolution');
+      const generateAudioControl = stepForm.get('settings.generate_audio');
+      const resolutionSetting = stepComponent.localConfig.settings.find(
+        s => s.name === 'resolution',
+      );
+
+      // Switch to Veo 3.1 Lite: narrows to 1K/2K and resets invalid 4K to 1K.
+      modelControl?.setValue('veo-3.1-lite-generate-001');
+      expect(resolutionSetting?.hidden).toBeFalsy();
+      expect(resolutionSetting?.options?.map(o => o.value)).toEqual([
+        '1K',
+        '2K',
+      ]);
+      expect(resolutionControl?.value).toBe('1K');
+      expect(resolutionControl?.disabled).toBeFalse();
+      expect(generateAudioControl?.disabled).toBeFalse();
+
+      // Switch to Gemini Omni: keeps resolution visible, resets to 1K, disables resolution and generate_audio.
+      resolutionControl?.setValue('2K');
+      modelControl?.setValue('gemini-omni-1.2-flash');
+      expect(resolutionSetting?.hidden).toBeFalsy();
+      expect(resolutionSetting?.options?.map(o => o.value)).toEqual(['1K']);
+      expect(resolutionControl?.value).toBe('1K');
+      expect(resolutionControl?.disabled).toBeTrue();
+      expect(generateAudioControl?.disabled).toBeTrue();
+
+      // Switch back to Veo 3.1: re-enables resolution and generate_audio.
+      modelControl?.setValue('veo-3.1-generate-001');
+      expect(resolutionSetting?.hidden).toBeFalsy();
+      expect(resolutionSetting?.options?.map(o => o.value)).toEqual([
+        '1K',
+        '2K',
+        '4K',
+      ]);
+      expect(resolutionControl?.disabled).toBeFalse();
+      expect(generateAudioControl?.disabled).toBeFalse();
+    });
+
+    it('syncs duration options when resolution changes between 1K and 2K/4K', () => {
+      const stepForm = buildVideoStepForm({
+        model: 'veo-3.1-generate-001',
+        input_mode: 'Text to Video',
+        duration_seconds: 4,
+        resolution: '1K',
+      });
+      const stepFixture = mountVideoStep(stepForm);
+      const stepComponent = stepFixture.componentInstance;
+      const resolutionControl = stepForm.get('settings.resolution');
+      const durationControl = stepForm.get('settings.duration_seconds');
+      const durationSetting = stepComponent.localConfig.settings.find(
+        s => s.name === 'duration_seconds',
+      );
+
+      expect(durationSetting?.options?.map(o => o.value)).toEqual([4, 6, 8]);
+      expect(durationControl?.value).toBe(4);
+
+      resolutionControl?.setValue('2K');
+      expect(durationSetting?.options?.map(o => o.value)).toEqual([8]);
+      expect(durationControl?.value).toBe(8);
+
+      resolutionControl?.setValue('4K');
+      expect(durationSetting?.options?.map(o => o.value)).toEqual([8]);
+      expect(durationControl?.value).toBe(8);
+
+      resolutionControl?.setValue('1K');
+      expect(durationSetting?.options?.map(o => o.value)).toEqual([4, 6, 8]);
+    });
+
+    it('keeps resolution and generate_audio disabled after leaving read-only on Gemini Omni and while read-only on Veo', () => {
+      const stepForm = buildVideoStepForm({
+        model: 'gemini-omni-1.2-flash',
+      });
+      const stepFixture = mountVideoStep(stepForm, true);
+      const stepComponent = stepFixture.componentInstance;
+      const resolutionControl = stepForm.get('settings.resolution');
+      const generateAudioControl = stepForm.get('settings.generate_audio');
+
+      expect(resolutionControl?.disabled).toBeTrue();
+      expect(generateAudioControl?.disabled).toBeTrue();
+
+      // Leave read-only mode on Gemini Omni: resolution and generate_audio must remain disabled.
+      stepComponent.readonly = false;
+      stepComponent.ngOnChanges({
+        readonly: {
+          currentValue: false,
+          previousValue: true,
+          firstChange: false,
+          isFirstChange: () => false,
+        },
+      });
+      expect(resolutionControl?.disabled).toBeTrue();
+      expect(generateAudioControl?.disabled).toBeTrue();
+
+      // Re-enter read-only mode and switch model to Veo: resolution and generate_audio stay disabled.
+      stepComponent.readonly = true;
+      stepComponent.ngOnChanges({
+        readonly: {
+          currentValue: true,
+          previousValue: false,
+          firstChange: false,
+          isFirstChange: () => false,
+        },
+      });
+      stepForm.get('settings.model')?.setValue('veo-3.1-generate-001');
+      expect(resolutionControl?.disabled).toBeTrue();
+      expect(generateAudioControl?.disabled).toBeTrue();
+    });
+  });
 });

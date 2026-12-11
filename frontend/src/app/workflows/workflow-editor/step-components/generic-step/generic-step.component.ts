@@ -54,6 +54,7 @@ import {
   MODEL_CONFIGS,
   NANO_BANANA_3_MODEL_ID,
   getSupportedModelDurations,
+  isGeminiOmniModel,
   isNanoBanana3Model,
   normalizeImageModelId,
   normalizeTextModelId,
@@ -309,6 +310,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
   private readonly notificationService = inject(NotificationService);
   private settingsSubscription?: Subscription;
   private inputModeSubscription?: Subscription;
+  private videoResolutionSubscription?: Subscription;
   private modeSubscription?: Subscription;
   private upscaleResolutionSubscription?: Subscription;
   private imageNb3Subscription?: Subscription;
@@ -609,6 +611,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
     if (this.inputModeSubscription) {
       this.inputModeSubscription.unsubscribe();
     }
+    this.videoResolutionSubscription?.unsubscribe();
     if (this.modeSubscription) {
       this.modeSubscription.unsubscribe();
     }
@@ -806,6 +809,18 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
         });
       }
 
+      this.videoResolutionSubscription?.unsubscribe();
+      if (
+        this.localConfig.type === NodeTypes.GENERATE_VIDEO &&
+        settings.contains('resolution')
+      ) {
+        this.videoResolutionSubscription = settings
+          .get('resolution')
+          ?.valueChanges.subscribe(() => {
+            this.syncVideoDurationSetting();
+          });
+      }
+
       // Subscribe to mode changes (for unified image node)
       if (settings.contains('mode')) {
         const modeControl = settings.get('mode');
@@ -883,6 +898,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
       this.updateImageModeConfig(modeControl.value);
     }
     this.updateLoopModeConfig();
+    this.syncVideoModelControlStates();
   }
 
   /** Validators of a step input: `required` and, for folders, a valid id or link. */
@@ -986,11 +1002,11 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
               this.stepForm.get('settings.resolution')?.setValue(firstOption);
             }
           }
-        } else if (
-          this.localConfig.type === NodeTypes.GENERATE_VIDEO &&
-          this.stepForm.get('settings.resolution')
-        ) {
-          this.resetVideoResolutionTo1K();
+        } else if (this.localConfig.type === NodeTypes.GENERATE_VIDEO) {
+          resolutionSetting.options = [{value: '1K', label: '1K'}];
+          if (this.stepForm.get('settings.resolution')) {
+            this.resetVideoResolutionTo1K();
+          }
         }
       } else if (
         this.localConfig.type === NodeTypes.GENERATE_VIDEO &&
@@ -1000,6 +1016,8 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
         this.resetVideoResolutionTo1K();
       }
     }
+
+    this.syncVideoModelControlStates(modelValue);
 
     // 2. Update Generation Mode (input_mode)
     if (modelMeta.supportedModes) {
@@ -1143,6 +1161,36 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
     const currentResolution = resolutionControl?.value;
     if (currentResolution && currentResolution !== '1K') {
       resolutionControl?.setValue('1K');
+    }
+  }
+
+  private syncVideoModelControlStates(modelValue?: string): void {
+    if (this.localConfig?.type !== NodeTypes.GENERATE_VIDEO) {
+      return;
+    }
+    const resolvedModel =
+      modelValue ?? this.stepForm?.get('settings.model')?.value;
+    const canEnable = !this.readonly && !this.stepForm?.disabled;
+
+    const generateAudioControl = this.stepForm?.get('settings.generate_audio');
+    if (generateAudioControl) {
+      if (isGeminiOmniModel(resolvedModel)) {
+        generateAudioControl.disable({emitEvent: false});
+      } else if (canEnable) {
+        generateAudioControl.enable({emitEvent: false});
+      }
+    }
+
+    const resolutionControl = this.stepForm?.get('settings.resolution');
+    if (resolutionControl) {
+      const supportedResolutions =
+        MODEL_CONFIGS.find(c => c.value === resolvedModel)?.capabilities
+          ?.supportedResolutions ?? [];
+      if (supportedResolutions.length === 0) {
+        resolutionControl.disable({emitEvent: false});
+      } else if (canEnable) {
+        resolutionControl.enable({emitEvent: false});
+      }
     }
   }
 
@@ -1495,6 +1543,7 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
       .get(LOOP_ITEM_TYPE_SETTING)
       ?.valueChanges.subscribe(() => this.updateLoopModeConfig());
     this.updateLoopModeConfig();
+    this.syncVideoModelControlStates();
   }
 
   /**

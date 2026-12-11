@@ -97,6 +97,13 @@ export const GENERATE_VIDEO_STEP_CONFIG: StepConfig = {
       defaultValue: '16:9',
     },
     {
+      name: 'resolution',
+      label: 'Resolution',
+      type: 'select',
+      options: [],
+      defaultValue: '1K',
+    },
+    {
       name: 'duration_seconds',
       label: 'Duration',
       type: 'select',
@@ -106,6 +113,12 @@ export const GENERATE_VIDEO_STEP_CONFIG: StepConfig = {
         {value: 8, label: '8s'},
       ],
       defaultValue: 8,
+    },
+    {
+      name: 'generate_audio',
+      label: 'Generate audio',
+      type: 'checkbox',
+      defaultValue: true,
     },
     {
       name: 'brand_guidelines',

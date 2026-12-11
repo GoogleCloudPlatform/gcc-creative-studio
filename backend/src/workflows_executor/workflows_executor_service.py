@@ -1192,11 +1192,19 @@ class WorkflowsExecutorService:
         except ValueError:
             video_model = None
 
-        resolution = (
-            "1K"
-            if video_model and video_model.is_gemini_omni_model
-            else request.config.resolution
-        )
+        if video_model and video_model.is_gemini_omni_model:
+            resolution = "1K"
+        elif (
+            video_model
+            in (
+                GenerationModelEnum.VEO_3_1_LITE_GENERATE_001,
+                GenerationModelEnum.VEO_3_1_LITE_PREVIEW,
+            )
+            and request.config.resolution == "4K"
+        ):
+            resolution = "2K"
+        else:
+            resolution = request.config.resolution
 
         mapped_source_video = self._map_to_asset_reference(
             getattr(request.inputs, "source_video", None)
@@ -1374,6 +1382,7 @@ class WorkflowsExecutorService:
             "generation_model": request.config.model,
             "aspect_ratio": request.config.aspect_ratio or "16:9",
             "resolution": resolution,
+            "generate_audio": request.config.generate_audio,
             "use_brand_guidelines": request.config.brand_guidelines,
             "reference_images": reference_images,
             "source_media_items": media_items,

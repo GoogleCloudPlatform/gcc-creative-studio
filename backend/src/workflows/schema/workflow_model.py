@@ -236,6 +236,7 @@ class GenerateVideoSettings(BaseModel):
     duration_seconds: int = 8
     input_mode: str | None = None
     resolution: Literal["1K", "2K", "4K"] = "1K"
+    generate_audio: bool = True
 
 
 class GenerateVideoStep(BaseStep[GenerateVideoInputs, GenerateVideoSettings]):
