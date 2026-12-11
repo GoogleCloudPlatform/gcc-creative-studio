@@ -359,11 +359,15 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   }
 
   private openRunDialog(workflow: WorkflowModel): void {
+    let started = false;
     this.runLauncher
-      .openRun(workflow, () => this.isLoading.set(true))
+      .openRun(workflow, () => {
+        started = true;
+        this.isLoading.set(true);
+      })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(response => {
-        this.isLoading.set(false);
+        if (started) this.isLoading.set(false);
         if (response) this.loadRuns(true);
       });
   }

@@ -17,7 +17,7 @@
 import {TestBed} from '@angular/core/testing';
 import {MatDialog} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
-import {Observable, of, throwError} from 'rxjs';
+import {Observable, Subject, of, throwError} from 'rxjs';
 import {NotificationService} from '../../common/services/notification.service';
 import {useTestBedAppInjector} from '../../testing/app-injector.testing';
 import {AuthService} from '../../common/services/auth.service';
@@ -178,6 +178,38 @@ describe('WorkflowRunLauncherService', () => {
       const [, kind] = notificationSpy.show.calls.mostRecent().args;
       expect(kind).toBe('error');
     });
+
+    it('completes execution and shows toast even if the caller unsubscribes while in flight', () => {
+      mockDialogClose(runArgs);
+      const response$ = new Subject<ExecutionResponse>();
+      let unsubscribed = false;
+      workflowServiceSpy.executeWorkflow.and.returnValue(
+        new Observable<ExecutionResponse>(subscriber => {
+          const innerSub = response$.subscribe(subscriber);
+          return () => {
+            unsubscribed = true;
+            innerSub.unsubscribe();
+          };
+        }),
+      );
+
+      const callerSub = service.openRun(workflow).subscribe();
+      callerSub.unsubscribe();
+
+      expect(unsubscribed).toBeFalse();
+
+      response$.next({
+        run_id: 'run-1',
+        execution_id: 'run-1',
+        status: WorkflowRunStatusEnum.RUNNING,
+      });
+      response$.complete();
+
+      expect(notificationSpy.show).toHaveBeenCalledTimes(1);
+      const [message, kind] = notificationSpy.show.calls.mostRecent().args;
+      expect(message).toBe(RUN_STARTED_MESSAGE);
+      expect(kind).toBe('success');
+    });
   });
 
   describe('openBatch', () => {
@@ -195,6 +227,16 @@ describe('WorkflowRunLauncherService', () => {
 
     it('emits true when a batch was submitted', () => {
       mockDialogClose(true);
+
+      expect(collect(service.openBatch(workflow))).toEqual([true]);
+    });
+
+    it('emits true when dismissed via Escape or backdrop after submitting a batch', () => {
+      const afterClosed: Observable<undefined> = of(undefined);
+      dialogSpy.open.and.returnValue({
+        afterClosed: () => afterClosed,
+        componentInstance: {results: [{rowIndex: 0, status: 'SUCCESS'}]},
+      } as never);
 
       expect(collect(service.openBatch(workflow))).toEqual([true]);
     });

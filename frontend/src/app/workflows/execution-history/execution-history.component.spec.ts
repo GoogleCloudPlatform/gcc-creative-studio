@@ -20,10 +20,14 @@ import {ComponentFixture, TestBed} from '@angular/core/testing';
 import {MatDialog} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
 import {ActivatedRoute, convertToParamMap} from '@angular/router';
-import {of, throwError} from 'rxjs';
+import {Subject, of, throwError} from 'rxjs';
 import {AuthService} from '../../common/services/auth.service';
 import {WorkspaceStateService} from '../../services/workspace/workspace-state.service';
-import {WorkflowRunStatusEnum, WorkflowRunSummary} from '../workflow.models';
+import {
+  ExecutionResponse,
+  WorkflowRunStatusEnum,
+  WorkflowRunSummary,
+} from '../workflow.models';
 import {WorkflowStatusPipe} from '../workflow-status.pipe';
 import {WorkflowService} from '../workflow.service';
 import {ExecutionHistoryComponent} from './execution-history.component';
@@ -361,6 +365,20 @@ describe('ExecutionHistoryComponent', () => {
       component.runWorkflow();
 
       expect(component.isLoading()).toBeFalse();
+      expect(loadRunsSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not reset isLoading on cancel if loading started while the dialog was open', () => {
+      const openRun$ = new Subject<ExecutionResponse | null>();
+      runLauncherSpy.openRun.and.returnValue(openRun$.asObservable());
+
+      component.runWorkflow();
+      component.isLoading.set(true);
+
+      openRun$.next(null);
+      openRun$.complete();
+
+      expect(component.isLoading()).toBeTrue();
       expect(loadRunsSpy).not.toHaveBeenCalled();
     });
 

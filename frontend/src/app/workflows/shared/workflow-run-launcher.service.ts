@@ -17,7 +17,15 @@
 import {Injectable, inject} from '@angular/core';
 import {MatDialog} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
-import {Observable, catchError, map, of, switchMap, tap} from 'rxjs';
+import {
+  Observable,
+  ReplaySubject,
+  catchError,
+  map,
+  of,
+  switchMap,
+  tap,
+} from 'rxjs';
 import {
   handleErrorSnackbar,
   handleSuccessSnackbar,
@@ -82,25 +90,35 @@ export class WorkflowRunLauncherService {
       data: {userInputStep},
     });
 
-    return dialogRef.afterClosed().pipe(
-      switchMap(result => {
-        if (!result) return of(null);
-        onStart?.();
-        return this.workflowService.executeWorkflow(workflow.id, result).pipe(
-          tap(response => {
-            const isQueued = response.status === WorkflowRunStatusEnum.QUEUED;
-            handleSuccessSnackbar(
-              this.snackBar,
-              isQueued ? RUN_QUEUED_MESSAGE : RUN_STARTED_MESSAGE,
-            );
-          }),
-          catchError((err: unknown) => {
-            handleErrorSnackbar(this.snackBar, err, 'Workflow execution');
-            return of(null);
-          }),
-        );
-      }),
-    );
+    const result$ = new ReplaySubject<ExecutionResponse | null>(1);
+
+    dialogRef
+      .afterClosed()
+      .pipe(
+        switchMap(result => {
+          if (!result) return of(null);
+          onStart?.();
+          return this.workflowService.executeWorkflow(workflow.id, result).pipe(
+            tap(response => {
+              const isQueued = response.status === WorkflowRunStatusEnum.QUEUED;
+              handleSuccessSnackbar(
+                this.snackBar,
+                isQueued ? RUN_QUEUED_MESSAGE : RUN_STARTED_MESSAGE,
+              );
+            }),
+            catchError((err: unknown) => {
+              handleErrorSnackbar(this.snackBar, err, 'Workflow execution');
+              return of(null);
+            }),
+          );
+        }),
+      )
+      .subscribe({
+        next: response => result$.next(response),
+        complete: () => result$.complete(),
+      });
+
+    return result$.asObservable();
   }
 
   /**
@@ -119,6 +137,14 @@ export class WorkflowRunLauncherService {
       data: {workflow},
       panelClass: 'batch-execution-modal',
     });
-    return dialogRef.afterClosed().pipe(map(result => result === true));
+    return dialogRef
+      .afterClosed()
+      .pipe(
+        map(
+          result =>
+            result === true ||
+            (dialogRef.componentInstance?.results?.length ?? 0) > 0,
+        ),
+      );
   }
 }
