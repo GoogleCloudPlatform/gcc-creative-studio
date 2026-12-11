@@ -104,6 +104,7 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 16px;
     width: 100%;
   }
 
@@ -111,6 +112,8 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+    flex: 1 1 auto;
+    min-width: 0;
 
     h2 {
       font-size: 16px;
@@ -127,7 +130,6 @@
       color: #c4c7c5;
       margin: 0;
       font-weight: 400;
-      max-width: 600px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -135,7 +137,7 @@
 
     .meta-row {
       display: flex;
-      align-items: left;
+      align-items: start;
       gap: 12px;
       font-size: 11px;
       color: #8e918f;
@@ -161,7 +163,9 @@
 
   .actions-group {
     display: flex;
-    gap: 4px;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
 
     button {
       color: #c4c7c5;

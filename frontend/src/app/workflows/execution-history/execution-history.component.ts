@@ -16,6 +16,7 @@
 
 import {
   Component,
+  DestroyRef,
   OnDestroy,
   OnInit,
   computed,
@@ -33,20 +34,17 @@ import {
   handleErrorSnackbar,
   handleSuccessSnackbar,
 } from '../../utils/handleMessageSnackbar';
-import {RunWorkflowModalComponent} from '../workflow-editor/run-workflow-modal/run-workflow-modal.component';
 import {
   isNonTerminalRunStatus,
-  NodeTypes,
   QUEUE_REASON_LABELS,
   QueueReason,
   WorkflowModel,
   WorkflowRunStatus,
   WorkflowRunStatusEnum,
   WorkflowRunSummary,
-  WorkflowStep,
 } from '../workflow.models';
 import {WorkflowService} from '../workflow.service';
-import {BatchExecutionModalComponent} from './batch-execution-modal/batch-execution-modal.component';
+import {WorkflowRunLauncherService} from '../shared/workflow-run-launcher.service';
 import {ExecutionDetailsModalComponent} from './execution-details-modal/execution-details-modal.component';
 import {WorkflowExecutionPollingService} from './workflow-execution-polling.service';
 
@@ -97,6 +95,7 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   readonly canRunBatch = signal<boolean>(false);
   /** Workspace the listed runs belong to; runs are not fetched while null. */
   private readonly activeWorkspaceId = signal<number | null>(null);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly returnUrl = computed<string>(() => {
     const id = this.workflowId();
@@ -127,13 +126,9 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
     private dialog: MatDialog,
     private snackBar: MatSnackBar,
     public authService: AuthService,
+    private runLauncher: WorkflowRunLauncherService,
   ) {
-    this.canRunBatch.set(
-      Boolean(
-        this.authService?.isUserAdmin?.() ||
-          this.authService?.isUserWorkflows?.(),
-      ),
-    );
+    this.canRunBatch.set(this.runLauncher.canRunBatch());
     const workspaceState = inject(WorkspaceStateService);
     this.activeWorkspaceId.set(workspaceState.getActiveWorkspaceId());
     // Skip the current value: the initial load is driven by the route params.
@@ -331,19 +326,12 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   }
 
   private openBatchDialog(workflow: WorkflowModel): void {
-    const dialogRef = this.dialog.open(BatchExecutionModalComponent, {
-      width: '900px',
-      maxWidth: '95vw',
-      maxHeight: '90vh',
-      data: {
-        workflow,
-      },
-      panelClass: 'batch-execution-modal',
-    });
-
-    dialogRef.afterClosed().subscribe(() => {
-      this.loadRuns(true);
-    });
+    this.runLauncher
+      .openBatch(workflow)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        this.loadRuns(true);
+      });
   }
 
   runWorkflow(): void {
@@ -371,38 +359,17 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   }
 
   private openRunDialog(workflow: WorkflowModel): void {
-    const id = this.workflowId();
-    if (!id) return;
-
-    const userInputStep = workflow.steps?.find(
-      (s: WorkflowStep) => s.type === NodeTypes.USER_INPUT,
-    );
-
-    const dialogRef = this.dialog.open(RunWorkflowModalComponent, {
-      width: '600px',
-      data: {userInputStep},
-    });
-
-    dialogRef.afterClosed().subscribe(result => {
-      if (result) {
+    let started = false;
+    this.runLauncher
+      .openRun(workflow, () => {
+        started = true;
         this.isLoading.set(true);
-        this.workflowService.executeWorkflow(id, result).subscribe({
-          next: res => {
-            this.isLoading.set(false);
-            const isQueued = res.status === WorkflowRunStatusEnum.QUEUED;
-            handleSuccessSnackbar(
-              this.snackBar,
-              isQueued ? 'Workflow run queued!' : 'Workflow execution started!',
-            );
-            this.loadRuns(true);
-          },
-          error: err => {
-            this.isLoading.set(false);
-            handleErrorSnackbar(this.snackBar, err, 'Workflow execution');
-          },
-        });
-      }
-    });
+      })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(response => {
+        if (started) this.isLoading.set(false);
+        if (response) this.loadRuns(true);
+      });
   }
 
   private startPolling(): void {
