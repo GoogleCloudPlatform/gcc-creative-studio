@@ -43,6 +43,7 @@ import {AuthService} from '../../common/services/auth.service';
 import {
   BatchExecutionModalComponent,
   BatchExecutionModalResult,
+  hasSubmittedBatchResults,
 } from './batch-execution-modal/batch-execution-modal.component';
 
 /** Invoked right before the execute request is sent. */
@@ -143,7 +144,7 @@ export class WorkflowRunLauncherService {
         map(
           result =>
             result === true ||
-            (dialogRef.componentInstance?.results?.length ?? 0) > 0,
+            hasSubmittedBatchResults(dialogRef.componentInstance?.results),
         ),
       );
   }

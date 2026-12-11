@@ -256,6 +256,34 @@ describe('BatchExecutionModalComponent', () => {
       expect(rows[2].statusLabel).toBe('FAILED');
       expect(rows[2].error).toBe('Invalid row data');
     });
+
+    it('closes with false when no batch results exist', () => {
+      component.close();
+
+      expect(dialogRefSpy.close).toHaveBeenCalledOnceWith(false);
+    });
+
+    it('closes with false when every batch row failed', () => {
+      component.results = [
+        {row_index: 0, status: 'FAILED', error: 'Invalid row 1'},
+        {row_index: 1, status: 'FAILED', error: 'Invalid row 2'},
+      ];
+
+      component.close();
+
+      expect(dialogRefSpy.close).toHaveBeenCalledOnceWith(false);
+    });
+
+    it('closes with true when at least one batch row was submitted', () => {
+      component.results = [
+        {row_index: 0, status: 'FAILED', error: 'Invalid row 1'},
+        {row_index: 1, status: 'QUEUED', run_id: 'run-2'},
+      ];
+
+      component.close();
+
+      expect(dialogRefSpy.close).toHaveBeenCalledOnceWith(true);
+    });
   });
 
   describe('with a Loop step', () => {

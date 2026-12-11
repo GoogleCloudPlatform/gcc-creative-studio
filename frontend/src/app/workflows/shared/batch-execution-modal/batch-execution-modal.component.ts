@@ -64,8 +64,15 @@ export const LOOP_BATCH_WARNING: ConfirmationDialogData = {
   confirmColor: 'primary',
 };
 
-/** `true` when the dialog closes after a batch was submitted. */
+/** `true` when the dialog closes after at least one batch row was submitted. */
 export type BatchExecutionModalResult = boolean;
+
+/** Returns `true` when at least one batch row was submitted (not `FAILED`). */
+export function hasSubmittedBatchResults(
+  results: readonly BatchItemResult[] | null | undefined,
+): boolean {
+  return Boolean(results?.some(r => r.status !== 'FAILED'));
+}
 
 export interface BatchResultRowViewModel {
   rowNumber: number;
@@ -744,6 +751,6 @@ export class BatchExecutionModalComponent {
   }
 
   close(): void {
-    this.dialogRef.close(this.results.length > 0);
+    this.dialogRef.close(hasSubmittedBatchResults(this.results));
   }
 }

@@ -235,10 +235,45 @@ describe('WorkflowRunLauncherService', () => {
       const afterClosed: Observable<undefined> = of(undefined);
       dialogSpy.open.and.returnValue({
         afterClosed: () => afterClosed,
-        componentInstance: {results: [{rowIndex: 0, status: 'SUCCESS'}]},
+        componentInstance: {
+          results: [
+            {rowIndex: 0, status: 'FAILED'},
+            {rowIndex: 1, status: 'SUCCESS'},
+          ],
+        },
       } as never);
 
       expect(collect(service.openBatch(workflow))).toEqual([true]);
+    });
+
+    it('emits false when closed via button and every batch row failed', () => {
+      const afterClosed: Observable<boolean> = of(false);
+      dialogSpy.open.and.returnValue({
+        afterClosed: () => afterClosed,
+        componentInstance: {
+          results: [
+            {rowIndex: 0, status: 'FAILED'},
+            {rowIndex: 1, status: 'FAILED'},
+          ],
+        },
+      } as never);
+
+      expect(collect(service.openBatch(workflow))).toEqual([false]);
+    });
+
+    it('emits false when dismissed via Escape or backdrop and every batch row failed', () => {
+      const afterClosed: Observable<undefined> = of(undefined);
+      dialogSpy.open.and.returnValue({
+        afterClosed: () => afterClosed,
+        componentInstance: {
+          results: [
+            {rowIndex: 0, status: 'FAILED'},
+            {rowIndex: 1, status: 'FAILED'},
+          ],
+        },
+      } as never);
+
+      expect(collect(service.openBatch(workflow))).toEqual([false]);
     });
   });
 
