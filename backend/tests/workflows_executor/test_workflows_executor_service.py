@@ -739,6 +739,87 @@ async def test_generate_video_trims_and_deduplicates_reference_images_to_model_c
         assert submitted_total == expected_cap
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("generate_audio", [True, False])
+async def test_generate_video_forwards_generate_audio(service, generate_audio):
+    request = MagicMock()
+    request.workspace_id = 1
+    request.inputs.prompt = "A calm ocean at sunset"
+    request.inputs.input_images = None
+    request.inputs.input_video = None
+    request.inputs.input_audio = None
+    request.inputs.start_frame = None
+    request.inputs.end_frame = None
+    request.inputs.source_video = None
+    request.inputs.output_folder = None
+    request.config.model = "veo-3.1-generate-001"
+    request.config.aspect_ratio = "16:9"
+    request.config.brand_guidelines = False
+    request.config.resolution = "1K"
+    request.config.duration_seconds = 8
+    request.config.input_mode = "Text to Video"
+    request.config.generate_audio = generate_audio
+
+    with patch.object(
+        service,
+        "_submit_job",
+        AsyncMock(return_value=901),
+    ) as mock_submit:
+        result = await service._generate_video(request)
+        assert result["generated_video"] == 901
+        mock_submit.assert_awaited_once()
+        _, kwargs = mock_submit.call_args
+        assert kwargs["json_body"]["generate_audio"] is generate_audio
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("model", "requested_resolution", "expected_resolution"),
+    [
+        ("veo-3.1-generate-001", "1K", "1K"),
+        ("veo-3.1-generate-001", "2K", "2K"),
+        ("veo-3.1-generate-001", "4K", "4K"),
+        ("gemini-omni-1.2-flash", "2K", "1K"),
+        ("gemini-omni-1.2-flash", "4K", "1K"),
+        ("veo-3.1-lite-generate-001", "1K", "1K"),
+        ("veo-3.1-lite-generate-001", "2K", "2K"),
+        ("veo-3.1-lite-generate-001", "4K", "2K"),
+        ("veo-3.1-lite-generate-preview", "4K", "2K"),
+    ],
+)
+async def test_generate_video_resolution_forwarding_and_clamping(
+    service, model, requested_resolution, expected_resolution
+):
+    request = MagicMock()
+    request.workspace_id = 1
+    request.inputs.prompt = "A scenic mountain vista"
+    request.inputs.input_images = None
+    request.inputs.input_video = None
+    request.inputs.input_audio = None
+    request.inputs.start_frame = None
+    request.inputs.end_frame = None
+    request.inputs.source_video = None
+    request.inputs.output_folder = None
+    request.config.model = model
+    request.config.aspect_ratio = "16:9"
+    request.config.brand_guidelines = False
+    request.config.resolution = requested_resolution
+    request.config.duration_seconds = 8
+    request.config.input_mode = "Text to Video"
+    request.config.generate_audio = True
+
+    with patch.object(
+        service,
+        "_submit_job",
+        AsyncMock(return_value=902),
+    ) as mock_submit:
+        result = await service._generate_video(request)
+        assert result["generated_video"] == 902
+        mock_submit.assert_awaited_once()
+        _, kwargs = mock_submit.call_args
+        assert kwargs["json_body"]["resolution"] == expected_resolution
+
+
 def test_map_to_asset_reference_helper(service):
     from src.workflows.schema.workflow_model import (
         ReferenceMediaOrAsset,
