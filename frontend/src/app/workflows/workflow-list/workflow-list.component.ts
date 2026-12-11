@@ -80,8 +80,8 @@ export class WorkflowListComponent implements OnInit, OnDestroy, AfterViewInit {
   public isLoading = false;
   public errorMessage: string | null = null;
   public obs$!: Observable<WorkflowModel[]>;
-  /** Id of the workflow whose run request is in flight; disables its buttons. */
-  readonly runningWorkflowId = signal<string | null>(null);
+  /** Batch execution is restricted to admins and workflows-role users. */
+  readonly canRunBatch = signal(false);
 
   constructor(
     private workflowService: WorkflowService,
@@ -91,7 +91,9 @@ export class WorkflowListComponent implements OnInit, OnDestroy, AfterViewInit {
     private cdr: ChangeDetectorRef,
     private runLauncher: WorkflowRunLauncherService,
     private snackBar: MatSnackBar,
-  ) {}
+  ) {
+    this.canRunBatch.set(this.runLauncher.canRunBatch());
+  }
 
   ngOnInit(): void {
     this.subscriptions.add(
@@ -167,15 +169,11 @@ export class WorkflowListComponent implements OnInit, OnDestroy, AfterViewInit {
 
   runWorkflow(workflow: WorkflowModel, event: MouseEvent): void {
     event.stopPropagation();
-    if (this.runningWorkflowId()) return;
-    this.runLauncher
-      .openRun(workflow, () => this.runningWorkflowId.set(workflow.id))
-      .subscribe(() => this.runningWorkflowId.set(null));
+    this.runLauncher.openRun(workflow).subscribe();
   }
 
   batchRunWorkflow(workflow: WorkflowModel, event: MouseEvent): void {
     event.stopPropagation();
-    if (this.runningWorkflowId()) return;
     this.runLauncher.openBatch(workflow).subscribe(submitted => {
       if (submitted)
         handleSuccessSnackbar(this.snackBar, BATCH_SUBMITTED_MESSAGE);

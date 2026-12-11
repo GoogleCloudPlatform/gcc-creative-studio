@@ -88,8 +88,9 @@ describe('ExecutionHistoryComponent', () => {
     dialogSpy = jasmine.createSpyObj<MatDialog>('MatDialog', ['open']);
     runLauncherSpy = jasmine.createSpyObj<WorkflowRunLauncherService>(
       'WorkflowRunLauncherService',
-      ['openRun', 'openBatch'],
+      ['openRun', 'openBatch', 'canRunBatch'],
     );
+    runLauncherSpy.canRunBatch.and.returnValue(true);
     snackBarSpy = jasmine.createSpyObj<MatSnackBar>('MatSnackBar', ['open']);
     authServiceSpy = jasmine.createSpyObj<AuthService>('AuthService', [
       'isUserAdmin',

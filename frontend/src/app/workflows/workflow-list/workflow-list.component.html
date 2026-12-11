@@ -95,16 +95,15 @@
                 [id]="'workflow-run-btn-' + wf.id"
                 variant="cta"
                 size="small"
-                [disabled]="runningWorkflowId() === wf.id"
                 (click)="runWorkflow(wf, $event)"
               >
                 Run
               </studio-button>
               <studio-button
+                *ngIf="canRunBatch()"
                 [id]="'workflow-batch-run-btn-' + wf.id"
                 variant="primary"
                 size="small"
-                [disabled]="runningWorkflowId() === wf.id"
                 (click)="batchRunWorkflow(wf, $event)"
               >
                 Batch run

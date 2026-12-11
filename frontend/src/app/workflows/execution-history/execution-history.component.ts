@@ -16,6 +16,7 @@
 
 import {
   Component,
+  DestroyRef,
   OnDestroy,
   OnInit,
   computed,
@@ -94,6 +95,7 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   readonly canRunBatch = signal<boolean>(false);
   /** Workspace the listed runs belong to; runs are not fetched while null. */
   private readonly activeWorkspaceId = signal<number | null>(null);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly returnUrl = computed<string>(() => {
     const id = this.workflowId();
@@ -126,12 +128,7 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
     public authService: AuthService,
     private runLauncher: WorkflowRunLauncherService,
   ) {
-    this.canRunBatch.set(
-      Boolean(
-        this.authService?.isUserAdmin?.() ||
-          this.authService?.isUserWorkflows?.(),
-      ),
-    );
+    this.canRunBatch.set(this.runLauncher.canRunBatch());
     const workspaceState = inject(WorkspaceStateService);
     this.activeWorkspaceId.set(workspaceState.getActiveWorkspaceId());
     // Skip the current value: the initial load is driven by the route params.
@@ -329,9 +326,12 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   }
 
   private openBatchDialog(workflow: WorkflowModel): void {
-    this.runLauncher.openBatch(workflow).subscribe(() => {
-      this.loadRuns(true);
-    });
+    this.runLauncher
+      .openBatch(workflow)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        this.loadRuns(true);
+      });
   }
 
   runWorkflow(): void {
@@ -361,6 +361,7 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   private openRunDialog(workflow: WorkflowModel): void {
     this.runLauncher
       .openRun(workflow, () => this.isLoading.set(true))
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(response => {
         this.isLoading.set(false);
         if (response) this.loadRuns(true);

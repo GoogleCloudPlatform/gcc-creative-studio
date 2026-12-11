@@ -31,6 +31,7 @@ import {
   WorkflowRunStatusEnum,
 } from '../workflow.models';
 import {WorkflowService} from '../workflow.service';
+import {AuthService} from '../../common/services/auth.service';
 import {
   BatchExecutionModalComponent,
   BatchExecutionModalResult,
@@ -51,6 +52,14 @@ export class WorkflowRunLauncherService {
   private readonly dialog = inject(MatDialog);
   private readonly snackBar = inject(MatSnackBar);
   private readonly workflowService = inject(WorkflowService);
+  private readonly authService = inject(AuthService);
+
+  /** Batch execution is restricted to admins and workflows-role users. */
+  canRunBatch(): boolean {
+    return Boolean(
+      this.authService.isUserAdmin() || this.authService.isUserWorkflows(),
+    );
+  }
 
   /**
    * Asks for the run inputs and executes the workflow. Emits the execute

@@ -106,8 +106,9 @@ describe('WorkflowListComponent', () => {
     mockAuthService = jasmine.createSpyObj('AuthService', ['isAuthenticated']);
     mockRunLauncher = jasmine.createSpyObj<WorkflowRunLauncherService>(
       'WorkflowRunLauncherService',
-      ['openRun', 'openBatch'],
+      ['openRun', 'openBatch', 'canRunBatch'],
     );
+    mockRunLauncher.canRunBatch.and.returnValue(true);
     mockSnackBar = jasmine.createSpyObj<MatSnackBar>('MatSnackBar', ['open']);
     mockNotification = jasmine.createSpyObj<NotificationService>(
       'NotificationService',
@@ -344,6 +345,25 @@ describe('WorkflowListComponent', () => {
       expect(host.querySelector('#workflow-batch-run-btn-wf-2')).not.toBeNull();
     });
 
+    describe('Batch run role gating', () => {
+      const renderBatchButton = (canRunBatch: boolean): HTMLElement | null => {
+        mockRunLauncher.canRunBatch.and.returnValue(canRunBatch);
+        const gatedFixture = TestBed.createComponent(WorkflowListComponent);
+        gatedFixture.detectChanges();
+        return gatedFixture.nativeElement.querySelector(
+          '#workflow-batch-run-btn-wf-1',
+        );
+      };
+
+      it('shows Batch run when the user may run batches', () => {
+        expect(renderBatchButton(true)).not.toBeNull();
+      });
+
+      it('hides Batch run when the user may not run batches', () => {
+        expect(renderBatchButton(false)).toBeNull();
+      });
+    });
+
     it('clicking Run does not open the editor', () => {
       mockRunLauncher.openRun.and.returnValue(of(null));
       const runButton: HTMLElement = fixture.nativeElement.querySelector(
@@ -352,10 +372,7 @@ describe('WorkflowListComponent', () => {
 
       runButton.click();
 
-      expect(mockRunLauncher.openRun).toHaveBeenCalledWith(
-        workflow,
-        jasmine.any(Function),
-      );
+      expect(mockRunLauncher.openRun).toHaveBeenCalledWith(workflow);
       expect(mockRouter.navigate).not.toHaveBeenCalled();
     });
 
@@ -371,34 +388,18 @@ describe('WorkflowListComponent', () => {
       expect(mockRouter.navigate).not.toHaveBeenCalled();
     });
 
-    it('marks the row busy while the run request is in flight and stays on the list', () => {
-      const response$ = new Subject<ExecutionResponse | null>();
-      mockRunLauncher.openRun.and.callFake((_wf, onStart) => {
-        onStart?.();
-        return response$;
-      });
+    it('keeps launching runs for other workflows while a run request is pending', () => {
+      const pending$ = new Subject<ExecutionResponse | null>();
+      mockRunLauncher.openRun.and.returnValue(pending$);
+      const secondWorkflow = sampleWorkflows[1];
 
       component.runWorkflow(workflow, clickEvent);
+      component.runWorkflow(secondWorkflow, clickEvent);
 
       expect(clickEvent.stopPropagation).toHaveBeenCalled();
-      expect(component.runningWorkflowId()).toBe('wf-1');
-
-      component.runWorkflow(workflow, clickEvent);
-      expect(mockRunLauncher.openRun).toHaveBeenCalledTimes(1);
-
-      response$.next({run_id: 'run-1', execution_id: 'run-1'});
-      response$.complete();
-
-      expect(component.runningWorkflowId()).toBeNull();
+      expect(mockRunLauncher.openRun).toHaveBeenCalledTimes(2);
+      expect(mockRunLauncher.openRun).toHaveBeenCalledWith(secondWorkflow);
       expect(mockRouter.navigate).not.toHaveBeenCalled();
-    });
-
-    it('resets the busy row when the run dialog is cancelled', () => {
-      mockRunLauncher.openRun.and.returnValue(of(null));
-
-      component.runWorkflow(workflow, clickEvent);
-
-      expect(component.runningWorkflowId()).toBeNull();
     });
 
     it('shows a toast after a batch is submitted', () => {

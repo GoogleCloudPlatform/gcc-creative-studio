@@ -20,6 +20,7 @@ import {MatSnackBar} from '@angular/material/snack-bar';
 import {Observable, of, throwError} from 'rxjs';
 import {NotificationService} from '../../common/services/notification.service';
 import {useTestBedAppInjector} from '../../testing/app-injector.testing';
+import {AuthService} from '../../common/services/auth.service';
 import {RunWorkflowModalComponent} from '../workflow-editor/run-workflow-modal/run-workflow-modal.component';
 import {
   ExecutionResponse,
@@ -69,7 +70,13 @@ describe('WorkflowRunLauncherService', () => {
     return values;
   };
 
+  let authServiceSpy: jasmine.SpyObj<AuthService>;
+
   beforeEach(() => {
+    authServiceSpy = jasmine.createSpyObj<AuthService>('AuthService', [
+      'isUserAdmin',
+      'isUserWorkflows',
+    ]);
     dialogSpy = jasmine.createSpyObj<MatDialog>('MatDialog', ['open']);
     workflowServiceSpy = jasmine.createSpyObj<WorkflowService>(
       'WorkflowService',
@@ -84,6 +91,7 @@ describe('WorkflowRunLauncherService', () => {
         {provide: MatDialog, useValue: dialogSpy},
         {provide: WorkflowService, useValue: workflowServiceSpy},
         {provide: NotificationService, useValue: notificationSpy},
+        {provide: AuthService, useValue: authServiceSpy},
         {
           provide: MatSnackBar,
           useValue: jasmine.createSpyObj<MatSnackBar>('MatSnackBar', ['open']),
@@ -189,6 +197,29 @@ describe('WorkflowRunLauncherService', () => {
       mockDialogClose(true);
 
       expect(collect(service.openBatch(workflow))).toEqual([true]);
+    });
+  });
+
+  describe('canRunBatch', () => {
+    const canRunBatchFor = (
+      isAdmin: boolean,
+      isWorkflows: boolean,
+    ): boolean => {
+      authServiceSpy.isUserAdmin.and.returnValue(isAdmin);
+      authServiceSpy.isUserWorkflows.and.returnValue(isWorkflows);
+      return service.canRunBatch();
+    };
+
+    it('allows admins', () => {
+      expect(canRunBatchFor(true, false)).toBeTrue();
+    });
+
+    it('allows workflows-role users', () => {
+      expect(canRunBatchFor(false, true)).toBeTrue();
+    });
+
+    it('denies users without admin or workflows role', () => {
+      expect(canRunBatchFor(false, false)).toBeFalse();
     });
   });
 });
