@@ -14,6 +14,8 @@
 
 import asyncio
 import logging
+from typing import Any
+
 from fastapi import Depends, HTTPException, status
 from src.agents.agent_session_repository import AgentSessionRepository
 from src.projects.project_auth_guard import ProjectAuth
@@ -33,11 +35,58 @@ from src.projects.dto.project_dto import (
     SceneDTO,
 )
 from src.users.user_model import UserModel
+from src.workspaces.generation_workspace import (
+    ensure_can_reference_inputs,
+    is_asset_deleted,
+)
 from src.workspaces.workspace_auth_guard import WorkspaceAuth
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_PROJECT_DELETE_DETAIL = "The default project cannot be deleted."
+
+
+def _add_positive_int(target: set[int], value: Any) -> None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        target.add(value)
+
+
+def _collect_storyboard_refs(
+    bg_music_asset_id: Any = None,
+    scenes_data: list[dict[str, Any]] | None = None,
+) -> tuple[set[int], set[int]]:
+    """Collects referenced media item and source asset IDs from storyboards."""
+    media_item_ids: set[int] = set()
+    source_asset_ids: set[int] = set()
+    _add_positive_int(media_item_ids, bg_music_asset_id)
+    for scene_data in scenes_data or ():
+        if not isinstance(scene_data, dict):
+            continue
+        for prompt_key in (
+            "first_frame_prompt",
+            "video_prompt",
+            "voiceover_prompt",
+        ):
+            prompt = scene_data.get(prompt_key)
+            if isinstance(prompt, dict):
+                _add_positive_int(media_item_ids, prompt.get("media_item_id"))
+                _add_positive_int(media_item_ids, prompt.get("asset_id"))
+                _add_positive_int(
+                    source_asset_ids, prompt.get("source_asset_id")
+                )
+        for media_key in (
+            "first_frame_media_item_id",
+            "video_media_item_id",
+            "voiceover_media_item_id",
+        ):
+            _add_positive_int(media_item_ids, scene_data.get(media_key))
+        for asset_key in (
+            "first_frame_source_asset_id",
+            "video_source_asset_id",
+            "voiceover_source_asset_id",
+        ):
+            _add_positive_int(source_asset_ids, scene_data.get(asset_key))
+    return media_item_ids, source_asset_ids
 
 
 class ProjectService:
@@ -312,20 +361,69 @@ class ProjectService:
 
     # --- Storyboards ----------------------------------------------------
 
-    async def _enrich_storyboard(self, storyboard: StoryboardResponse):
-        """Enriches a storyboard with presigned URLs."""
+    async def _enrich_storyboard(  # hygiene: allow-dynamic-attr (optional user preserves agent_service/unit-test compat)
+        self,
+        storyboard: StoryboardResponse,
+        user: UserModel | None = None,
+    ):
+        """Enriches a storyboard with presigned URLs after workspace auth checks."""
+        authorized_workspaces: dict[int, bool] = {}
+        project_ws_loaded = False
+        project_ws_id: int | None = None
+
+        async def _can_sign_media(media_ws_id: Any) -> bool:
+            nonlocal project_ws_loaded, project_ws_id
+            if not isinstance(media_ws_id, int) or isinstance(
+                media_ws_id, bool
+            ):
+                return False
+            if user is not None:
+                if media_ws_id not in authorized_workspaces:
+                    try:
+                        await self.workspace_auth.authorize(
+                            workspace_id=media_ws_id, user=user
+                        )
+                        authorized_workspaces[media_ws_id] = True
+                    except HTTPException:
+                        authorized_workspaces[media_ws_id] = False
+                return authorized_workspaces[media_ws_id]
+
+            if not project_ws_loaded:
+                project_ws_loaded = True
+                if storyboard.project_id is not None:
+                    project = await self.project_repo.get_by_id(
+                        storyboard.project_id
+                    )
+                    candidate = (
+                        project.workspace_id if project is not None else None
+                    )
+                    if isinstance(candidate, int) and not isinstance(
+                        candidate, bool
+                    ):
+                        project_ws_id = candidate
+            return project_ws_id is not None and media_ws_id == project_ws_id
+
         for scene in storyboard.scenes:
             if scene.first_frame_media_item_id:
                 media_item = await self.media_repo.get_by_id(
                     scene.first_frame_media_item_id
                 )
-                if media_item and media_item.gcs_uris:
-                    gcs_uri = media_item.gcs_uris[0]
-                    presigned_url = await asyncio.to_thread(
-                        self.iam_signer_credentials.generate_presigned_url,
-                        gcs_uri,
-                    )
-                    scene.first_frame_generated_url = presigned_url
+                if (
+                    not media_item
+                    or is_asset_deleted(media_item)
+                    or not media_item.gcs_uris
+                ):
+                    scene.first_frame_generated_url = None
+                    continue
+                if not await _can_sign_media(media_item.workspace_id):
+                    scene.first_frame_generated_url = None
+                    continue
+                gcs_uri = media_item.gcs_uris[0]
+                presigned_url = await asyncio.to_thread(
+                    self.iam_signer_credentials.generate_presigned_url,
+                    gcs_uri,
+                )
+                scene.first_frame_generated_url = presigned_url
 
     async def create_storyboard(
         self,
@@ -349,6 +447,23 @@ class ProjectService:
         Izumi sends no ``project_id``, so the chat's registered project is
         used.
         """
+        extra_scenes = (
+            storyboard_create.model_extra.get("scenes")
+            if storyboard_create.model_extra
+            else None
+        )
+        media_ids, asset_ids = _collect_storyboard_refs(
+            bg_music_asset_id=storyboard_create.bg_music_asset_id,
+            scenes_data=(
+                extra_scenes if isinstance(extra_scenes, list) else None
+            ),
+        )
+        await ensure_can_reference_inputs(
+            self.media_repo.db,
+            user,
+            media_item_ids=media_ids,
+            source_asset_ids=asset_ids,
+        )
         data = storyboard_create.model_dump()
         data["user_id"] = user.id
         session_id = storyboard_create.session_id
@@ -382,27 +497,30 @@ class ProjectService:
         data["project_id"] = project.id
         return await self.storyboard_repo.create(data)
 
-    async def get_storyboard(
-        self, storyboard_id: int
+    async def get_storyboard(  # hygiene: allow-dynamic-attr (optional user preserves agent_service/unit-test compat)
+        self,
+        storyboard_id: int,
+        user: UserModel | None = None,
     ) -> StoryboardResponse | None:
         storyboard = await self.storyboard_repo.get_by_id_with_details(
             storyboard_id
         )
         if storyboard:
-            await self._enrich_storyboard(storyboard)
+            await self._enrich_storyboard(storyboard, user=user)
         return storyboard
 
-    async def list_storyboards(
+    async def list_storyboards(  # hygiene: allow-dynamic-attr (optional user/user_id preserves agent_service/unit-test compat)
         self,
         workspace_id: int,
         session_id: str | None = None,
         user_id: int | None = None,
+        user: UserModel | None = None,
     ) -> list[StoryboardResponse]:
         storyboards = await self.storyboard_repo.find_by_workspace(
             workspace_id, session_id, user_id
         )
         for sb in storyboards:
-            await self._enrich_storyboard(sb)
+            await self._enrich_storyboard(sb, user=user)
         return storyboards
 
     async def list_storyboards_for_user(
@@ -419,16 +537,39 @@ class ProjectService:
         await self.workspace_auth.authorize(
             workspace_id=workspace_id, user=user
         )
-        return await self.list_storyboards(workspace_id, session_id, user.id)
+        return await self.list_storyboards(
+            workspace_id, session_id, user.id, user=user
+        )
 
-    async def update_storyboard(
-        self, storyboard_id: int, storyboard_update: StoryboardUpdate
+    async def update_storyboard(  # hygiene: allow-dynamic-attr (optional user preserves unit-test compat)
+        self,
+        storyboard_id: int,
+        storyboard_update: StoryboardUpdate,
+        user: UserModel | None = None,
     ) -> StoryboardResponse | None:
         storyboard = await self.storyboard_repo.get_by_id_with_details(
             storyboard_id
         )
         if not storyboard:
             return None
+
+        scenes_data = storyboard_update.scenes
+
+        if storyboard_update.storyboard is not None:
+            if scenes_data is None:
+                scenes_data = storyboard_update.storyboard.get("scenes")
+
+        if user is not None:
+            media_ids, asset_ids = _collect_storyboard_refs(
+                bg_music_asset_id=storyboard_update.bg_music_asset_id,
+                scenes_data=scenes_data,
+            )
+            await ensure_can_reference_inputs(
+                self.media_repo.db,
+                user,
+                media_item_ids=media_ids,
+                source_asset_ids=asset_ids,
+            )
 
         if storyboard_update.template_name is not None:
             await self.storyboard_repo.update(
@@ -441,12 +582,6 @@ class ProjectService:
                 storyboard_id,
                 {"bg_music_asset_id": storyboard_update.bg_music_asset_id},
             )
-
-        scenes_data = storyboard_update.scenes
-
-        if storyboard_update.storyboard is not None:
-            if scenes_data is None:
-                scenes_data = storyboard_update.storyboard.get("scenes")
 
         if (
             scenes_data is not None
@@ -547,14 +682,14 @@ class ProjectService:
                 )
             )
             if updated_storyboard:
-                await self._enrich_storyboard(updated_storyboard)
+                await self._enrich_storyboard(updated_storyboard, user=user)
             return updated_storyboard
 
         refreshed = await self.storyboard_repo.get_by_id_with_details(
             storyboard_id
         )
         if refreshed:
-            await self._enrich_storyboard(refreshed)
+            await self._enrich_storyboard(refreshed, user=user)
         return refreshed
 
     async def assign_scene_ids(

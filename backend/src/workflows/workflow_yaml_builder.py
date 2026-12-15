@@ -531,6 +531,25 @@ def _field_access(variable: str, name: str) -> str:
     return f"${{{variable}[{json.dumps(name)}]}}"
 
 
+def _escape_literal_string(value: str) -> str:
+    """Escapes ``${`` in user literals so Workflows will not eval them."""
+    if "${" not in value:
+        return value
+    parts = [json.dumps(part) for part in value.split("${")]
+    return "${" + ' + "$" + "{" + '.join(parts) + "}"
+
+
+def _escape_literals(value: Any) -> Any:
+    """Recursively escapes literal ``${`` strings in config dicts/lists."""
+    if isinstance(value, str):
+        return _escape_literal_string(value)
+    if isinstance(value, Mapping):
+        return {key: _escape_literals(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_escape_literals(item) for item in value]
+    return value
+
+
 def _resolve_value(value: Any, user_input_ids: frozenset[str]) -> Any:
     """Replaces step output references with YAML expressions.
 
@@ -550,6 +569,8 @@ def _resolve_value(value: Any, user_input_ids: frozenset[str]) -> Any:
         }
     if isinstance(value, (list, tuple)):
         return [_resolve_value(item, user_input_ids) for item in value]
+    if isinstance(value, str):
+        return _escape_literal_string(value)
     return value
 
 
@@ -737,7 +758,7 @@ def _call_steps(
             for name, value in _dump_model(step.inputs).items()
             if not (_is_generate_video(step) and name == "input_audio")
         },
-        "config": _dump_model(step.settings),
+        "config": _escape_literals(_dump_model(step.settings)),
     }
     steps: list[dict[str, Any]] = []
     if loop_id is None:
@@ -843,7 +864,7 @@ def _loop_steps(
         "execution_id": "${exec_id}",
         "workspace_id": "${args.workspace_id}",
         "inputs": inputs,
-        "config": settings,
+        "config": _escape_literals(settings),
     }
     iteration_steps: list[dict[str, Any]] = [
         {

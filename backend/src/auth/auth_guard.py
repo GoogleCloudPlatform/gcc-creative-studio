@@ -18,6 +18,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 import inspect
 import logging
+import os
 import re
 from typing import Any, NoReturn
 
@@ -100,6 +101,20 @@ _CANT_PARSE_SEG_RE = re.compile(
     r"(Can't parse segment:\s*)b(['\"])(?:\\.|.)*?\2"
 )
 _AUTH_UNAVAILABLE_DETAIL = "Failed to contact Google authentication server."
+
+
+def _allowed_google_access_token_audiences() -> set[str]:
+    """Returns configured OAuth client IDs allowed for ``ya29.`` tokens."""
+    allowed: set[str] = set()
+    primary = (config_service.GOOGLE_TOKEN_AUDIENCE or "").strip()
+    if primary:
+        allowed.add(primary)
+    extra = os.getenv("GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES", "")
+    for item in extra.split(","):
+        cleaned = item.strip()
+        if cleaned:
+            allowed.add(cleaned)
+    return allowed
 
 
 def _raise_auth_service_unavailable(cause: Exception | None = None) -> NoReturn:
@@ -245,7 +260,8 @@ async def get_current_user(
             try:
                 response = await asyncio.to_thread(
                     requests.get,
-                    f"https://oauth2.googleapis.com/tokeninfo?access_token={token}",
+                    "https://oauth2.googleapis.com/tokeninfo",
+                    params={"access_token": token},
                     timeout=10,
                 )
                 if response.status_code != 200:
@@ -275,6 +291,24 @@ async def get_current_user(
                 _raise_auth_service_unavailable(req_err)
 
             if not decoded_token or "email" not in decoded_token:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid Google access token.",
+                )
+
+            allowed_audiences = _allowed_google_access_token_audiences()
+            aud = decoded_token.get("aud")
+            azp = decoded_token.get("azp")
+            aud_match = isinstance(aud, str) and aud in allowed_audiences
+            azp_match = isinstance(azp, str) and azp in allowed_audiences
+            if not allowed_audiences or (not aud_match and not azp_match):
+                logger.warning(
+                    "Google access token rejected due to audience mismatch "
+                    "(aud=%r azp=%r allowlist_configured=%s)",
+                    aud,
+                    azp,
+                    bool(allowed_audiences),
+                )
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Invalid Google access token.",

@@ -122,7 +122,14 @@ async def test_post_auth_hook_invoked_with_exp_for_id_token():
     assert called_with[0] == (user, jwt_token, 1890000000)
 
 
-async def test_post_auth_hook_skipped_for_ya29_access_token():
+async def test_post_auth_hook_skipped_for_ya29_access_token(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from src.config.config_service import config_service
+
+    monkeypatch.setattr(
+        config_service, "GOOGLE_TOKEN_AUDIENCE", "test-client-id"
+    )
     hook = AsyncMock()
     register_post_auth_hook(hook)
 
@@ -131,6 +138,7 @@ async def test_post_auth_hook_skipped_for_ya29_access_token():
     mock_resp.json.return_value = {
         "email": "u@example.com",
         "name": "Agent User",
+        "aud": "test-client-id",
     }
 
     with patch("requests.get", return_value=mock_resp):

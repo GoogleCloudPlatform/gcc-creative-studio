@@ -968,6 +968,161 @@ class TestGetCurrentUser:
             == "Failed to contact Google authentication server."
         )
 
+    @staticmethod
+    def _build_ya29_test_client(mock_user_service: AsyncMock) -> TestClient:
+        mini_app = FastAPI()
+        mini_app.dependency_overrides[UserService] = lambda: mock_user_service
+
+        @mini_app.get("/protected")
+        async def protected(user: UserModel = Depends(get_current_user)):
+            return {"email": user.email}
+
+        return TestClient(mini_app)
+
+    @pytest.mark.parametrize(
+        "tokeninfo_payload",
+        [
+            {
+                "email": "test@example.com",
+                "aud": "foreign-client-id",
+                "azp": "foreign-azp-id",
+            },
+            {
+                "email": "test@example.com",
+            },
+            {
+                "email": "test@example.com",
+                "aud": ["test-client-id"],
+                "azp": {"nested": "test-client-id"},
+            },
+        ],
+        ids=["foreign_aud_and_azp", "missing_aud_and_azp", "non_str_claims"],
+    )
+    def test_ya29_rejects_foreign_or_missing_audience_with_401(
+        self, mock_user_service, tokeninfo_payload
+    ):
+        config_service.ENVIRONMENT = "prod"
+        client = self._build_ya29_test_client(mock_user_service)
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = tokeninfo_payload
+
+        with patch("requests.get", return_value=mock_resp):
+            resp = client.get(
+                "/protected",
+                headers={
+                    "Authorization": "Bearer " + "ya29" + ".foreign_token"
+                },
+            )
+
+        assert resp.status_code == 401
+        assert resp.json() == {"detail": "Invalid Google access token."}
+        mock_user_service.create_user_if_not_exists.assert_not_called()
+
+    def test_ya29_empty_allowlist_fails_closed_with_401(
+        self, mock_user_service, monkeypatch
+    ):
+        config_service.ENVIRONMENT = "prod"
+        monkeypatch.setattr(config_service, "GOOGLE_TOKEN_AUDIENCE", "")
+        monkeypatch.delenv(
+            "GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES", raising=False
+        )
+        client = self._build_ya29_test_client(mock_user_service)
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {
+            "email": "test@example.com",
+            "aud": "test-client-id",
+            "azp": "test-client-id",
+        }
+
+        with patch("requests.get", return_value=mock_resp):
+            resp = client.get(
+                "/protected",
+                headers={"Authorization": "Bearer " + "ya29" + ".valid_token"},
+            )
+
+        assert resp.status_code == 401
+        assert resp.json() == {"detail": "Invalid Google access token."}
+
+    def test_ya29_matching_aud_returns_200(
+        self, mock_user_service, monkeypatch
+    ):
+        config_service.ENVIRONMENT = "prod"
+        monkeypatch.delenv(
+            "GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES", raising=False
+        )
+        client = self._build_ya29_test_client(mock_user_service)
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {
+            "email": "test@example.com",
+            "aud": "test-client-id",
+        }
+
+        with patch("requests.get", return_value=mock_resp):
+            resp = client.get(
+                "/protected",
+                headers={
+                    "Authorization": "Bearer " + "ya29" + ".valid_aud_token"
+                },
+            )
+
+        assert resp.status_code == 200
+        assert resp.json() == {"email": "test@example.com"}
+
+    def test_ya29_matching_azp_from_extra_allowlist_returns_200(
+        self, mock_user_service, monkeypatch
+    ):
+        config_service.ENVIRONMENT = "prod"
+        monkeypatch.setenv(
+            "GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES",
+            " other-client , agent-azp-client ",
+        )
+        client = self._build_ya29_test_client(mock_user_service)
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {
+            "email": "test@example.com",
+            "aud": "unrelated-aud",
+            "azp": "agent-azp-client",
+        }
+
+        with patch("requests.get", return_value=mock_resp):
+            resp = client.get(
+                "/protected",
+                headers={
+                    "Authorization": "Bearer " + "ya29" + ".valid_azp_token"
+                },
+            )
+
+        assert resp.status_code == 200
+        assert resp.json() == {"email": "test@example.com"}
+
+    def test_ya29_query_param_injection_sent_via_params(
+        self, mock_user_service, monkeypatch
+    ):
+        config_service.ENVIRONMENT = "prod"
+        monkeypatch.delenv(
+            "GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES", raising=False
+        )
+        client = self._build_ya29_test_client(mock_user_service)
+        injected_token = "ya29" + ".abc&id_token=evil"
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {
+            "email": "test@example.com",
+            "aud": "test-client-id",
+        }
+
+        with patch("requests.get", return_value=mock_resp) as mock_get:
+            resp = client.get(
+                "/protected",
+                headers={"Authorization": f"Bearer {injected_token}"},
+            )
+
+        assert resp.status_code == 200
+        mock_get.assert_called_once_with(
+            "https://oauth2.googleapis.com/tokeninfo",
+            params={"access_token": injected_token},
+            timeout=10,
+        )
+
 
 class TestRoleChecker:
     """Tests for RoleChecker class."""

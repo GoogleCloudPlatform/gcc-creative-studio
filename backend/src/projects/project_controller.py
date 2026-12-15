@@ -177,7 +177,9 @@ async def get_storyboard(
     project_service: ProjectService = Depends(),
 ):
     await project_service.authorize_storyboard(current_user, storyboard_id)
-    storyboard = await project_service.get_storyboard(storyboard_id)
+    storyboard = await project_service.get_storyboard(
+        storyboard_id, user=current_user
+    )
     if not storyboard:
         raise HTTPException(status_code=404, detail="Storyboard not found")
     return storyboard
@@ -211,7 +213,7 @@ async def update_storyboard(
         current_user, storyboard_id, write=True
     )
     updated_storyboard = await project_service.update_storyboard(
-        storyboard_id, storyboard_update
+        storyboard_id, storyboard_update, user=current_user
     )
     if not updated_storyboard:
         raise HTTPException(status_code=404, detail="Storyboard not found")

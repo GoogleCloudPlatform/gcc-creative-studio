@@ -128,7 +128,9 @@ class TestStoryboardById:
             )
         )
         mock_project_service.get_storyboard.side_effect = (
-            lambda storyboard_id: calls.append(("load", storyboard_id))
+            lambda storyboard_id, **_kwargs: calls.append(
+                ("load", storyboard_id)
+            )
             or _storyboard()
         )
 

@@ -1513,7 +1513,9 @@ class TestSessionDetailStoryboardAuthorization:
         self, registry, workspace_auth, storyboards, projects, signer
     ):
         media = AsyncMock()
-        media.get_by_id.return_value = SimpleNamespace(gcs_uris=["gs://b/f"])
+        media.get_by_id.return_value = SimpleNamespace(
+            gcs_uris=["gs://b/f"], workspace_id=10
+        )
         project_service = ProjectService(
             storyboard_repo=storyboards,
             media_repo=media,
