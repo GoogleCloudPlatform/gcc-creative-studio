@@ -980,39 +980,33 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
       const resolutionSetting = this.localConfig.settings.find(
         s => s.name === 'resolution',
       );
-      if (resolutionSetting) {
-        if (modelMeta.supportedResolutions.length > 0) {
-          resolutionSetting.options = modelMeta.supportedResolutions.map(
-            res => ({
-              value: res,
-              label: res,
-            }),
-          );
+      if (resolutionSetting && modelMeta.supportedResolutions.length > 0) {
+        resolutionSetting.options = modelMeta.supportedResolutions.map(res => ({
+          value: res,
+          label: res,
+        }));
 
-          // Reset value if current value is invalid
-          const currentResolution = this.stepForm.get(
-            'settings.resolution',
-          )?.value;
-          if (
-            currentResolution &&
-            !modelMeta.supportedResolutions.includes(currentResolution)
-          ) {
-            const firstOption = resolutionSetting.options?.[0]?.value;
-            if (firstOption) {
-              this.stepForm.get('settings.resolution')?.setValue(firstOption);
-            }
-          }
-        } else if (this.localConfig.type === NodeTypes.GENERATE_VIDEO) {
-          resolutionSetting.options = [{value: '1K', label: '1K'}];
-          if (this.stepForm.get('settings.resolution')) {
-            this.resetVideoResolutionTo1K();
+        // Reset value if current value is invalid
+        const currentResolution = this.stepForm.get(
+          'settings.resolution',
+        )?.value;
+        if (
+          currentResolution &&
+          !modelMeta.supportedResolutions.includes(currentResolution)
+        ) {
+          const firstOption = resolutionSetting.options?.[0]?.value;
+          if (firstOption) {
+            this.stepForm.get('settings.resolution')?.setValue(firstOption);
           }
         }
       } else if (
         this.localConfig.type === NodeTypes.GENERATE_VIDEO &&
-        modelMeta.supportedResolutions.length === 0 &&
-        this.stepForm.get('settings.resolution')
+        modelMeta.supportedResolutions.length === 0
       ) {
+        // Video models without resolution tiers (Gemini Omni) are 1K-only.
+        if (resolutionSetting) {
+          resolutionSetting.options = [{value: '1K', label: '1K'}];
+        }
         this.resetVideoResolutionTo1K();
       }
     }
@@ -1175,7 +1169,9 @@ export class GenericStepComponent implements OnInit, OnChanges, OnDestroy {
     const generateAudioControl = this.stepForm?.get('settings.generate_audio');
     if (generateAudioControl) {
       if (isGeminiOmniModel(resolvedModel)) {
-        if (canEnable && generateAudioControl.value !== true) {
+        // Omni always generates audio; show it as on even in read-only view
+        // and for legacy steps saved with audio off.
+        if (generateAudioControl.value !== true) {
           generateAudioControl.setValue(true, {emitEvent: false});
         }
         generateAudioControl.disable({emitEvent: false});

@@ -667,6 +667,20 @@ def test_is_gemini_omni_model_false_for_non_omni(model):
     assert not model.is_gemini_omni_model
 
 
+@pytest.mark.parametrize(
+    "model, expected",
+    [
+        *[(m, ("1K",)) for m in OMNI_MODELS],
+        (GenerationModelEnum.VEO_3_1_LITE_GENERATE_001, ("1K", "2K")),
+        (GenerationModelEnum.VEO_3_1_LITE_PREVIEW, ("1K", "2K")),
+        (GenerationModelEnum.VEO_3_1_GENERATE_001, ("1K", "2K", "4K")),
+        (GenerationModelEnum.VEO_3_1_FAST_GENERATE_001, ("1K", "2K", "4K")),
+    ],
+)
+def test_supported_video_resolutions(model, expected):
+    assert model.supported_video_resolutions == expected
+
+
 def test_folder_id_defaults_to_root():
     assert CreateVeoDto(prompt="Test", workspace_id=1).folder_id is None
 

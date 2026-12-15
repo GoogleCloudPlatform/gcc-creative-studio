@@ -1192,19 +1192,14 @@ class WorkflowsExecutorService:
         except ValueError:
             video_model = None
 
-        if video_model and video_model.is_gemini_omni_model:
-            resolution = "1K"
-        elif (
-            video_model
-            in (
-                GenerationModelEnum.VEO_3_1_LITE_GENERATE_001,
-                GenerationModelEnum.VEO_3_1_LITE_PREVIEW,
-            )
-            and request.config.resolution == "4K"
-        ):
-            resolution = "2K"
-        else:
-            resolution = request.config.resolution
+        resolution = request.config.resolution
+        if video_model:
+            supported = video_model.supported_video_resolutions
+            if len(supported) == 1:
+                resolution = supported[0]
+            elif resolution and resolution not in supported:
+                # Clamp to the highest tier the model supports (e.g. Lite 4K -> 2K).
+                resolution = supported[-1]
 
         mapped_source_video = self._map_to_asset_reference(
             getattr(request.inputs, "source_video", None)

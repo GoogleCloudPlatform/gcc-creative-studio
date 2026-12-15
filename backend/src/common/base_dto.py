@@ -170,6 +170,23 @@ class GenerationModelEnum(str, Enum):
         )
 
     @property
+    def supported_video_resolutions(self) -> tuple[str, ...]:
+        """Returns the video resolutions this model accepts, lowest first.
+
+        Gemini Omni is 1K-only and Veo 3.1 Lite tops out at 2K; every other
+        video model accepts up to 4K. Mirrors `supportedResolutions` in the
+        frontend model-config.ts.
+        """
+        if self.is_gemini_omni_model:
+            return ("1K",)
+        if self in (
+            GenerationModelEnum.VEO_3_1_LITE_GENERATE_001,
+            GenerationModelEnum.VEO_3_1_LITE_PREVIEW,
+        ):
+            return ("1K", "2K")
+        return ("1K", "2K", "4K")
+
+    @property
     def supports_omni_video_refs_and_extend(self) -> bool:
         """Returns True if the Omni model supports up to 3 video references and Extend Video."""
         return self in (

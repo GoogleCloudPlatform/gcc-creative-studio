@@ -118,7 +118,7 @@ export const GENERATE_VIDEO_STEP_CONFIG: StepConfig = {
       name: 'generate_audio',
       label: 'Generate audio',
       type: 'checkbox',
-      defaultValue: true,
+      defaultValue: false,
     },
     {
       name: 'brand_guidelines',

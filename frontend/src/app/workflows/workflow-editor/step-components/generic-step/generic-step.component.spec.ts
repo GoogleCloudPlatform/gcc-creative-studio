@@ -3245,7 +3245,7 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       if (overrides.generate_audio !== null) {
         settings.addControl(
           'generate_audio',
-          fb.control(overrides.generate_audio ?? true),
+          fb.control(overrides.generate_audio ?? false),
         );
       }
       return fb.group({
@@ -3285,7 +3285,7 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       fb = TestBed.inject(FormBuilder);
     });
 
-    it('initializes resolution as 1K (visible) and generate_audio as true (enabled)', () => {
+    it('initializes resolution as 1K (visible) and generate_audio as false (enabled)', () => {
       const stepForm = buildVideoStepForm({
         resolution: null,
         generate_audio: null,
@@ -3307,7 +3307,7 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       ]);
       expect(resolutionControl?.value).toBe('1K');
       expect(resolutionControl?.disabled).toBeFalse();
-      expect(generateAudioControl?.value).toBeTrue();
+      expect(generateAudioControl?.value).toBeFalse();
       expect(generateAudioControl?.disabled).toBeFalse();
     });
 
@@ -3427,6 +3427,19 @@ describe('GenericStepComponent - Image Node Dynamic Mode Selection', () => {
       stepForm.get('settings.model')?.setValue('veo-3.1-generate-001');
       expect(resolutionControl?.disabled).toBeTrue();
       expect(generateAudioControl?.disabled).toBeTrue();
+    });
+
+    it('shows generate_audio as on in read-only view for a legacy Gemini Omni step saved with audio off', () => {
+      const stepForm = buildVideoStepForm({
+        model: 'gemini-omni-1.2-flash',
+        generate_audio: false,
+      });
+      mountVideoStep(stepForm, true);
+      const generateAudioControl = stepForm.get('settings.generate_audio');
+
+      expect(generateAudioControl?.value).toBeTrue();
+      expect(generateAudioControl?.disabled).toBeTrue();
+      expect(stepForm.dirty).toBeFalse();
     });
   });
 });
