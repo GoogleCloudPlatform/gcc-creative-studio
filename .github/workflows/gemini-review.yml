@@ -34,6 +34,8 @@ defaults:
   run:
     shell: 'bash'
 
+permissions: {}
+
 jobs:
   # GitHub refuses PR diffs above 20,000 lines (HTTP 406 "too_large"), and one
   # agent session cannot review tens of thousands of lines within the timeout.
@@ -174,6 +176,8 @@ jobs:
         uses: 'google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489' # v0
         id: 'gemini_pr_review'
         continue-on-error: true
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         with:
           gemini_api_key: '${{ secrets.GEMINI_API_KEY_V2 || secrets.GEMINI_API_KEY }}'
           gemini_debug: true
@@ -206,6 +210,9 @@ jobs:
                     "run",
                     "-i",
                     "--rm",
+                    "--read-only",
+                    "--cap-drop=ALL",
+                    "--security-opt=no-new-privileges",
                     "-e",
                     "GITHUB_PERSONAL_ACCESS_TOKEN",
                     "-e",
@@ -218,7 +225,7 @@ jobs:
                     "add_comment_to_pending_review"
                   ],
                   "env": {
-                    "GITHUB_PERSONAL_ACCESS_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+                    "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}",
                     "GITHUB_TOOLSETS": "pull_requests"
                   }
                 }
