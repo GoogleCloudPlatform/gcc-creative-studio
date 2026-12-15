@@ -183,6 +183,22 @@ jobs:
                 "name": "gemini-3.8-flash",
                 "maxSessionTurns": 100
               },
+              "tools": {
+                "core": [
+                  "read_file",
+                  "read_many_files",
+                  "list_directory",
+                  "glob",
+                  "grep_search"
+                ],
+                "exclude": [
+                  "run_shell_command",
+                  "write_file",
+                  "replace",
+                  "web_fetch",
+                  "google_web_search"
+                ]
+              },
               "mcpServers": {
                 "github": {
                   "command": "docker",
@@ -194,7 +210,12 @@ jobs:
                     "GITHUB_PERSONAL_ACCESS_TOKEN",
                     "-e",
                     "GITHUB_TOOLSETS",
-                    "ghcr.io/github/github-mcp-server"
+                    "ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6"
+                  ],
+                  "includeTools": [
+                    "pull_request_read",
+                    "pull_request_review_write",
+                    "add_comment_to_pending_review"
                   ],
                   "env": {
                     "GITHUB_PERSONAL_ACCESS_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
