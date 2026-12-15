@@ -60,7 +60,7 @@ jobs:
       chunks: '${{ steps.plan.outputs.chunks }}'
       has_chunks: '${{ steps.plan.outputs.has_chunks }}'
     steps:
-      # Checks out the trusted BASE branch only (default for pull_request_target),
+      # Checks out the trusted BASE branch only (pull_request trigger),
       # so the chunking script executed below is the base-branch copy. Never
       # check out `github.event.pull_request.head.sha` here: that would execute
       # untrusted fork code with a privileged token.
@@ -140,7 +140,7 @@ jobs:
       GEMINI_CLI_TRUST_WORKSPACE: 'true'
       GEMINI_DEBUG: 'true'
     steps:
-      # Checks out the trusted BASE branch only (default for pull_request_target).
+      # Checks out the trusted BASE branch only (pull_request trigger).
       # Never check out `github.event.pull_request.head.sha` here: that would put
       # untrusted fork code (and its GEMINI.md) in the agent's workspace with a
       # privileged token. The agent reviews the diff file built below instead.
@@ -180,6 +180,7 @@ jobs:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         with:
           gemini_api_key: '${{ secrets.GEMINI_API_KEY_V2 || secrets.GEMINI_API_KEY }}'
+          gemini_cli_version: '0.73.0'
           gemini_debug: true
           settings: |-
             {
@@ -254,9 +255,9 @@ jobs:
 
             4. **Tool Exclusivity:** All interactions with GitHub **MUST** be performed using the provided GitHub tools.
 
-            5. **No Environment Inspection:** The environment variables `REPOSITORY` and `PULL_REQUEST_NUMBER` are guaranteed to be present and populated in your environment. You **MUST NOT** run any shell commands (such as `env`, `printenv`, `set`, `echo`) or execute any scripts to inspect the environment or check these variables. Use their values directly in your tool calls.
+            5. **No Environment or Shell Inspection:** The repository and pull request number are provided directly in **Input Data** below. You **MUST NOT** inspect environment variables or attempt to execute shell commands; use the **Input Data** values directly in your tool calls.
 
-            6. **MCP Function Calls:** The tools `pull_request_read`, `pull_request_review_write`, and `add_comment_to_pending_review` are registered as native MCP function calls (model tools) in your tool definitions. They are **NOT** shell CLI commands, environment binaries, or scripts. You **MUST** call them as native functions (using your model tool-calling interface) and you **MUST NOT** attempt to execute them as shell commands via `run_shell_command` (e.g., do **NOT** run `pull_request_read --help` or `pull_request_review_write`).
+            6. **MCP Function Calls:** The tools `pull_request_read`, `pull_request_review_write`, and `add_comment_to_pending_review` are registered as native MCP function calls (model tools) in your tool definitions. They are **NOT** shell CLI commands, environment binaries, or scripts. You **MUST** call them as native functions (using your model tool-calling interface). When calling `pull_request_review_write`, use only `create` and `submit_pending` (never `delete_pending`, `resolve_thread`, or `unresolve_thread`).
 
             7. **Fact-Based Review:** You **MUST** only add a review comment or suggested edit if there is a verifiable issue, bug, or concrete improvement based on the review criteria. **DO NOT** add comments that ask the author to "check," "verify," or "confirm" something. **DO NOT** add comments that simply explain or validate what the code does.
 
@@ -265,9 +266,9 @@ jobs:
 
             ## Input Data
 
-            - Retrieve the GitHub repository name from the environment variable "${REPOSITORY}".
-            - Retrieve the GitHub pull request number from the environment variable "${PULL_REQUEST_NUMBER}".
-            - Use `pull_request_read` (method: `get`) to get the title, body, and metadata about the pull request.
+            - Repository: `${{ github.repository }}`
+            - Pull Request Number: `${{ github.event.pull_request.number }}`
+            - Use `pull_request_read` (method: `get`) with the owner, repo, and pullNumber above to get the title, body, and metadata about the pull request.
             - **Do NOT call `pull_request_read` with method `get_files` or `get_diff`.** The diff to review has already been written to the local file `.gemini-review/pr.diff` (standard unified `git diff` of the pull request, with `@@ -LEFT +RIGHT @@` hunk headers giving the before (LEFT) and after (RIGHT) line numbers). Read it with your file reading tool. The file can be long: keep reading with offset/limit pagination until you reach its end.
             - **Review scope:** this run is review pass #${{ matrix.chunk.id }} ("${{ matrix.chunk.label }}", ${{ matrix.chunk.changes }} changed lines). Large pull requests are split into several passes, each reviewed separately. Only review and comment on files present in `.gemini-review/pr.diff`; other files are covered by other passes. You may read other repository files for context only.
 
