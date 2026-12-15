@@ -533,8 +533,9 @@ def _field_access(variable: str, name: str) -> str:
 
 
 def _escape_literal_string(value: str) -> str:
-    """Escapes ``${`` in user literals so Workflows will not eval them."""
-    if "${" not in value:
+    """Escapes whole-value ``${...}`` strings so Workflows will not eval them."""
+    stripped = value.strip()
+    if not (stripped.startswith("${") and stripped.endswith("}")):
         return value
     parts = [json.dumps(part, ensure_ascii=False) for part in value.split("${")]
     escaped = "${" + ' + "$" + "{" + '.join(parts) + "}"

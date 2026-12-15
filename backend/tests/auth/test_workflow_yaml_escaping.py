@@ -11,7 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Tests that literal ``${`` in user-supplied workflow values is escaped."""
+"""Tests that whole-value ``${...}`` expressions in workflow values are escaped."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import yaml
@@ -30,6 +33,7 @@ from src.workflows.schema.workflow_model import (
     StepOutputReference,
     UserInputStep,
 )
+from src.workflows.workflow_service import WorkflowService
 from src.workflows.workflow_yaml_builder import (
     _linked_loop_entry,
     build_workflow_yaml,
@@ -52,10 +56,12 @@ def test_literal_dollar_brace_in_step_input_is_escaped_in_yaml():
     step_a = GenerateTextStep(
         step_id="step_a",
         inputs={
-            "prompt": "Leak ${args.user_auth_header} and ${sys.get_env('SECRET')}",
+            "prompt": "${args.user_auth_header}",
+            "padded_expr": "  ${sys.get_env('SECRET')}  ",
             "safe_literal": "Price $100 {USD}",
-            "utf8_mixed": "café ${args.x}",
-            "quoted": 'say "hi" \\ ${args.token}',
+            "mid_string_template": "See ${PRICE} for details",
+            "utf8_mixed": "${café}",
+            "quoted": '${say "hi" \\ ${args.token}}',
             "${args.user_auth_header}": {
                 "${args.nested_key}": ["${args.item}"]
             },
@@ -75,20 +81,22 @@ def test_literal_dollar_brace_in_step_input_is_escaped_in_yaml():
 
     # Intentional wire expression stays intact.
     assert inputs["extra_ref"] == "${args.topic}"
-    # Literal strings without "${" are left untouched.
+    # Literal strings not wrapped as whole-value ${...} are untouched.
     assert inputs["safe_literal"] == "Price $100 {USD}"
-    # Exact escaped expression output without ASCII backslash escapes for UTF-8.
+    assert inputs["mid_string_template"] == "See ${PRICE} for details"
+    # Whole-value ${...} expressions are escaped, preserving UTF-8 and quotes.
+    assert inputs["prompt"] == '${"" + "$" + "{" + "args.user_auth_header}"}'
     assert (
-        inputs["prompt"]
-        == '${"Leak " + "$" + "{" + "args.user_auth_header} and " + "$" + "{" + "sys.get_env(\'SECRET\')}"}'
+        inputs["padded_expr"]
+        == '${"  " + "$" + "{" + "sys.get_env(\'SECRET\')}  "}'
     )
-    assert inputs["utf8_mixed"] == '${"café " + "$" + "{" + "args.x}"}'
+    assert inputs["utf8_mixed"] == '${"" + "$" + "{" + "café}"}'
     assert "\\u00e9" not in inputs["utf8_mixed"]
     assert (
         inputs["quoted"]
-        == '${"say \\"hi\\" \\\\ " + "$" + "{" + "args.token}"}'
+        == '${"" + "$" + "{" + "say \\"hi\\" \\\\ " + "$" + "{" + "args.token}}"}'
     )
-    # Extra mapping keys & nested dict/list items also escape "${".
+    # Extra mapping keys & nested dict/list items also escape whole-value ${...}.
     escaped_key = '${"" + "$" + "{" + "args.user_auth_header}"}'
     escaped_nested_key = '${"" + "$" + "{" + "args.nested_key}"}'
     assert escaped_key in inputs
@@ -124,7 +132,7 @@ def test_settings_config_and_loop_step_escape_literal_dollar_brace():
         inputs=GenerateAudioInputs(prompt="ambient rain"),
         settings=GenerateAudioSettings(
             model="lyria-002",
-            negative_prompt="bad ${args.user_auth_header}",
+            negative_prompt="${args.user_auth_header}",
         ),
     )
     loop_body = GenerateTextStep(
@@ -140,7 +148,7 @@ def test_settings_config_and_loop_step_escape_literal_dollar_brace():
     loop = LoopStep(
         step_id="loop_1",
         inputs=LoopInputs(
-            items_text="a\n${args.user_auth_header}",
+            items_text="${args.user_auth_header}",
             loop_ending=StepOutputReference(
                 step="body_text", output="loop_ending"
             ),
@@ -155,17 +163,17 @@ def test_settings_config_and_loop_step_escape_literal_dollar_brace():
     audio_cfg = bodies["audio_1"]["try"]["args"]["body"]["config"]
     assert (
         audio_cfg["negative_prompt"]
-        == '${"bad " + "$" + "{" + "args.user_auth_header}"}'
+        == '${"" + "$" + "{" + "args.user_auth_header}"}'
     )
 
     loop_inputs = bodies["loop_1"]["try"]["args"]["body"]["inputs"]
     assert (
         loop_inputs["items_text"]
-        == '${"a\\n" + "$" + "{" + "args.user_auth_header}"}'
+        == '${"" + "$" + "{" + "args.user_auth_header}"}'
     )
 
 
-def test_linked_items_loop_and_expression_length_limit():
+def test_linked_items_loop_long_prose_preserved_and_expression_limit():
     user_in = UserInputStep(step_id="user_in")
     loop_body = GenerateTextStep(
         step_id="body_text",
@@ -202,7 +210,29 @@ def test_linked_items_loop_and_expression_length_limit():
         {"sourceAssetId": "${args.user_auth_header}"}, frozenset()
     ) == {"sourceAssetId": '${"" + "$" + "{" + "args.user_auth_header}"}'}
 
-    too_long = ("x" * 390) + "${args.token}"
+    # Long prose containing mid-string "${PRICE}" is not an expression and stays intact.
+    long_prose = ("Please include ${PRICE} in the tagline. " * 15).strip()
+    assert len(long_prose) > 450
+    prose_step = GenerateTextStep(
+        step_id="step_prose",
+        inputs=GenerateTextInputs(prompt=long_prose),
+        settings=GenerateTextSettings(
+            model="gemini-4-hydrogen",
+            temperature=0.7,
+        ),
+    )
+    prose_yaml = build_workflow_yaml(
+        [user_in, prose_step], executor_url=EXECUTOR_URL
+    )
+    assert (
+        _step_bodies(prose_yaml)["step_prose"]["try"]["args"]["body"]["inputs"][
+            "prompt"
+        ]
+        == long_prose
+    )
+
+    # Whole-value ${...} exceeding 400 chars fails closed.
+    too_long = "${" + ("x" * 395) + "}"
     long_step = GenerateTextStep(
         step_id="step_long",
         inputs=GenerateTextInputs(prompt=too_long),
@@ -213,3 +243,23 @@ def test_linked_items_loop_and_expression_length_limit():
     )
     with pytest.raises(ValueError, match="400-character expression limit"):
         build_workflow_yaml([user_in, long_step], executor_url=EXECUTOR_URL)
+
+
+@pytest.mark.anyio
+async def test_ensure_gcp_workflow_is_current_fails_closed_on_value_error():
+    svc = WorkflowService(
+        workflow_repository=AsyncMock(),
+        workflow_run_repository=AsyncMock(),
+        source_asset_service=MagicMock(),
+        folder_repository=AsyncMock(),
+        workspace_auth=AsyncMock(),
+    )
+    svc._generate_workflow_yaml = MagicMock(
+        side_effect=ValueError("expression limit")
+    )
+    svc._get_gcp_workflow = MagicMock()
+
+    with pytest.raises(ValueError, match="expression limit"):
+        await svc._ensure_gcp_workflow_is_current(SimpleNamespace(id="wf-1"))
+
+    svc._get_gcp_workflow.assert_not_called()

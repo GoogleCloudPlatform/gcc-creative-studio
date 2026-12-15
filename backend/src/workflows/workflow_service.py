@@ -305,6 +305,8 @@ class WorkflowService:
                 self._update_gcp_workflow, expected_yaml, workflow_id
             )
             logger.info("Cloud Workflow %s re-deployed.", workflow_id)
+        except ValueError:
+            raise
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.exception(
                 "Could not verify/heal Cloud Workflow %s before execution: %s",
