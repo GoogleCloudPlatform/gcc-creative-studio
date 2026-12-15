@@ -63,6 +63,8 @@ def _malicious_gcs_uri_templates() -> list[str]:
         "gs://{bucket}/a\x7f.png",
         "gs://{bucket}/a\n.png",
         "gs://{bucket}/a\tb.png",
+        "gs://{bucket}/a\x85.png",
+        "gs://{bucket}/a\u202fb.png",
         "gs://{bucket}/a\u00a0b.png",
         " gs://{bucket}/a.png",
         "gs://{bucket}/a.png ",
@@ -522,3 +524,34 @@ async def test_create_from_gcs_uri_allows_prefix_system_source_asset_and_fallbac
     deps_fb["gcs_service"].download_bytes_from_gcs.assert_called_once_with(
         shared_uri
     )
+
+    # 4. DB-tracked legacy URIs with U+202F or # succeed via strict=False once authorized
+    for legacy_uri in (
+        f"gs://{bucket}/source_assets/99/Screenshot at 10.30.00\u202fAM.png",
+        f"gs://{bucket}/source_assets/99/Logo #2.png",
+    ):
+        svc_legacy, deps_legacy = _build_source_asset_service()
+        leg_asset_res = MagicMock()
+        leg_asset_res.all.return_value = [(22, AssetScopeEnum.PRIVATE)]
+        leg_media_res = MagicMock()
+        leg_media_res.all.return_value = []
+        deps_legacy["repo"].db.execute = AsyncMock(
+            side_effect=[leg_asset_res, leg_media_res]
+        )
+        deps_legacy["repo"].create.return_value = SourceAssetModel(
+            id=73,
+            workspace_id=10,
+            user_id=1,
+            gcs_uri=f"gs://{bucket}/source_assets/1/out.png",
+            original_filename="legacy.png",
+            file_hash="h73",
+            mime_type=MimeTypeEnum.IMAGE_PNG,
+        )
+        with patch(
+            "src.source_assets.source_asset_service.WorkspaceAuth.authorize",
+            new=AsyncMock(return_value=MagicMock(spec=WorkspaceModel)),
+        ):
+            res_leg = await svc_legacy.create_from_gcs_uri(
+                user=user, workspace_id=10, gcs_uri=legacy_uri
+            )
+        assert res_leg.id == 73

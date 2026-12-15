@@ -1850,9 +1850,24 @@ def _process_upload_upscale_in_background(
                                     else GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE
                                 )
                                 active_upscale_model = preview_model.value
-                                upscale_dto = UpscaleImagenDto(
+                                raw_bucket = (
+                                    imagen_service.gcs_service.bucket_name
+                                )
+                                target_bucket = (
+                                    raw_bucket.strip()
+                                    if isinstance(raw_bucket, str)
+                                    and raw_bucket.strip()
+                                    else None
+                                )
+                                validate_app_gcs_uri(
+                                    final_original_uri,
+                                    target_bucket,
+                                    strict=False,
+                                )
+                                upscale_dto = UpscaleImagenDto.model_construct(
                                     user_image=final_original_uri,
                                     upscale_factor=upscale_factor,
+                                    include_rai_reason=True,
                                     mime_type=resolved_input_mime,
                                     generation_model=preview_model,
                                     enhance_input_image=enhance_input_image
@@ -2848,7 +2863,9 @@ class ImagenService:
             )
             if is_gcs_uri:
                 validate_app_gcs_uri(
-                    user_image_input, self.gcs_service.bucket_name
+                    user_image_input,
+                    self.gcs_service.bucket_name,
+                    strict=False,
                 )
                 image_for_api = types.Image(
                     gcs_uri=user_image_input,

@@ -399,7 +399,11 @@ class BrandGuidelineService:
         fallback: str | None = None,
     ) -> str:
         """Extracts a safe single-segment filename for upload object paths."""
-        raw = os.path.basename((filename or "").strip().replace("\\", "/"))
+        normalized = "".join(
+            " " if (ch.isspace() and ord(ch) >= 128) else ch
+            for ch in (filename or "")
+        )
+        raw = os.path.basename(normalized.strip().replace("\\", "/"))
         if any(
             ord(ch) < 32
             or 127 <= ord(ch) <= 159

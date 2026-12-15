@@ -372,8 +372,6 @@ def test_store_to_gcs_invalid_type(gcs_service):
         "gs://test-bucket/file\x00.txt",
         "gs://test-bucket/file\x1f.txt",
         "gs://test-bucket/file\x7f.txt",
-        "gs://test-bucket/file\x85.txt",
-        "gs://test-bucket/file\u00a0name.txt",
         "gs://test-bucket/file\nname.txt",
         "gs://test-bucket/file\tname.txt",
         " gs://test-bucket/file.txt",
@@ -388,13 +386,16 @@ def test_store_to_gcs_invalid_type(gcs_service):
 )
 def test_parse_gcs_uri_for_bucket_rejects_malicious_inputs(bad_uri):
     assert parse_gcs_uri_for_bucket(bad_uri, "test-bucket") is None
+
+
+def test_parse_gcs_uri_for_bucket_rejects_whitespace_bucket():
     assert (
         parse_gcs_uri_for_bucket("gs://test bucket/file.txt", "test bucket")
         is None
     )
 
 
-def test_parse_gcs_uri_for_bucket_allows_valid_consecutive_dots_and_internal_spaces():
+def test_parse_gcs_uri_for_bucket_allows_valid_consecutive_dots_and_legacy_names():
     assert (
         parse_gcs_uri_for_bucket(
             "gs://test-bucket/brand-guidelines/5/Acme..Brand.pdf",
@@ -404,11 +405,30 @@ def test_parse_gcs_uri_for_bucket_allows_valid_consecutive_dots_and_internal_spa
     )
     assert (
         parse_gcs_uri_for_bucket(
-            "gs://test-bucket/source_assets/1/uploads/Screenshot 2026-04-15.png",
+            "gs://test-bucket/source_assets/1/uploads/Screenshot 2026-04-15 at 10.30.00\u202fAM.png",
             "test-bucket",
         )
-        == "source_assets/1/uploads/Screenshot 2026-04-15.png"
+        == "source_assets/1/uploads/Screenshot 2026-04-15 at 10.30.00\u202fAM.png"
     )
+    assert (
+        parse_gcs_uri_for_bucket(
+            "gs://test-bucket/source_assets/1/Logo #2.png",
+            "test-bucket",
+        )
+        == "source_assets/1/Logo #2.png"
+    )
+
+
+def test_validate_app_gcs_uri_strict_vs_legacy(monkeypatch):
+    bucket = config_service.GENMEDIA_BUCKET
+    macos_uri = f"gs://{bucket}/source_assets/1/uploads/Screenshot 2026 at 10.30.00\u202fAM.png"
+    hash_uri = f"gs://{bucket}/source_assets/1/Logo #2.png"
+    query_uri = f"gs://{bucket}/source_assets/1/img?v=1.png"
+
+    for legacy_uri in (macos_uri, hash_uri, query_uri):
+        assert validate_app_gcs_uri(legacy_uri, strict=False) == legacy_uri
+        with pytest.raises(ValueError):
+            validate_app_gcs_uri(legacy_uri, strict=True)
 
 
 def test_validate_app_gcs_uri_and_annotated_type(monkeypatch):

@@ -351,11 +351,11 @@ async def test_generate_signed_upload_url_sanitizes_filename_and_rejects_invalid
         assert "#" not in blob_arg
         assert ".." not in blob_arg
 
-        # Real-world filename with internal space stays valid at finalize-upload boundary
+        # Real-world macOS/space filenames stay valid at finalize-upload boundary
         space_name = BrandGuidelineService._sanitize_upload_filename(
-            "Acme Brand Guide 2026.pdf"
+            "Acme Brand Guide 2026 at 10.30.00\u202fAM.pdf"
         )
-        assert space_name == "Acme Brand Guide 2026.pdf"
+        assert space_name == "Acme Brand Guide 2026 at 10.30.00 AM.pdf"
         service._validate_upload_gcs_uri(
             "gs://genmedia-bucket/brand-guidelines/5/uploads/uuid-1/"
             + space_name,

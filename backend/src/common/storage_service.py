@@ -36,10 +36,18 @@ def _has_bucket_forbidden_chars(value: str) -> bool:
     )
 
 
-def _has_blob_forbidden_chars(value: str) -> bool:
-    """Returns True if blob name has C0/C1 control chars or non-space whitespace."""
+def _has_blob_read_forbidden_chars(value: str) -> bool:
+    """Returns True if stored blob name contains C0 control chars or DEL."""
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _has_blob_strict_forbidden_chars(value: str) -> bool:
+    """Returns True if API-input blob name has disallowed spaces/controls/delims."""
     return any(
-        ord(ch) < 32 or 127 <= ord(ch) <= 159 or (ch.isspace() and ch != " ")
+        ord(ch) < 32
+        or 127 <= ord(ch) <= 159
+        or (ch.isspace() and ch != " ")
+        or ch in {"?", "#"}
         for ch in value
     )
 
@@ -56,7 +64,7 @@ def parse_gcs_uri_for_bucket(gcs_uri: str, expected_bucket: str) -> str | None:
     if (
         not isinstance(gcs_uri, str)
         or not gcs_uri
-        or gcs_uri != gcs_uri.strip()
+        or gcs_uri != gcs_uri.strip(" \t\r\n")
         or not gcs_uri.startswith("gs://")
     ):
         logger.error("Invalid GCS URI provided: %r", gcs_uri)
@@ -68,9 +76,9 @@ def parse_gcs_uri_for_bucket(gcs_uri: str, expected_bucket: str) -> str | None:
         return None
 
     bucket_name, blob_name = parts
-    if _has_bucket_forbidden_chars(bucket_name) or _has_blob_forbidden_chars(
-        blob_name
-    ):
+    if _has_bucket_forbidden_chars(
+        bucket_name
+    ) or _has_blob_read_forbidden_chars(blob_name):
         logger.error("Invalid characters in GCS URI: %r", gcs_uri)
         return None
 
@@ -94,6 +102,8 @@ def parse_gcs_uri_for_bucket(gcs_uri: str, expected_bucket: str) -> str | None:
 def validate_app_gcs_uri(
     gcs_uri: str,
     expected_bucket: str | None = None,
+    *,
+    strict: bool = True,
 ) -> str:
     """Validates that gcs_uri is a safe gs:// URI within the app bucket."""
     target_bucket = (
@@ -104,12 +114,9 @@ def validate_app_gcs_uri(
     if not isinstance(target_bucket, str) or not target_bucket:
         raise ValueError("Storage bucket is not configured.")
     blob_name = parse_gcs_uri_for_bucket(gcs_uri, target_bucket)
-    if (
-        blob_name is None
-        or "?" in blob_name
-        or "#" in blob_name
-        or any(seg == "" for seg in blob_name.split("/"))
-    ):
+    if blob_name is None or any(seg == "" for seg in blob_name.split("/")):
+        raise ValueError("Invalid or disallowed GCS URI.")
+    if strict and _has_blob_strict_forbidden_chars(blob_name):
         raise ValueError("Invalid or disallowed GCS URI.")
     return gcs_uri
 

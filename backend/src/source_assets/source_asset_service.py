@@ -1169,7 +1169,7 @@ class SourceAssetService:
         unauth_detail = "Not authorized to access the requested GCS URI."
         app_bucket = self._resolve_app_bucket()
         try:
-            validate_app_gcs_uri(gcs_uri, app_bucket)
+            validate_app_gcs_uri(gcs_uri, app_bucket, strict=False)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
