@@ -47,7 +47,7 @@ from src.brand_guidelines.schema.brand_guideline_model import (
     BrandGuidelineModel,
 )
 from src.common.schema.media_item_model import JobStatusEnum
-from src.common.storage_service import GcsService
+from src.common.storage_service import GcsService, validate_app_gcs_uri
 from src.multimodal.gemini_service import GeminiService
 from src.users.user_model import UserModel, UserRoleEnum
 from src.workspaces.repository.workspace_repository import WorkspaceRepository
@@ -399,12 +399,21 @@ class BrandGuidelineService:
         fallback: str | None = None,
     ) -> str:
         """Extracts a safe single-segment filename for upload object paths."""
-        safe_name = os.path.basename(
-            (filename or "").strip().replace("\\", "/")
-        )
-        if safe_name in ("", ".", "..") or any(
-            ord(ch) < 32 for ch in safe_name
+        raw = os.path.basename((filename or "").strip().replace("\\", "/"))
+        if any(
+            ord(ch) < 32
+            or 127 <= ord(ch) <= 159
+            or (ch.isspace() and ch != " ")
+            for ch in raw
         ):
+            if fallback is not None:
+                return fallback
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid filename.",
+            )
+        safe_name = raw.replace("?", "").replace("#", "").strip()
+        if safe_name in ("", ".", ".."):
             if fallback is not None:
                 return fallback
             raise HTTPException(
@@ -430,6 +439,14 @@ class BrandGuidelineService:
     ) -> None:
         """Validates that gcs_uri belongs to the configured bucket and upload prefix."""
         bucket_name = self._configured_bucket_name()
+        try:
+            validate_app_gcs_uri(gcs_uri, bucket_name)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid GCS URI path.",
+            ) from exc
+
         scope_segment = (
             str(workspace_id) if workspace_id is not None else "global"
         )
@@ -443,16 +460,6 @@ class BrandGuidelineService:
             )
 
         relative_path = gcs_uri[len(expected_prefix) :]
-        if (
-            not relative_path
-            or "\\" in relative_path
-            or any(ord(ch) < 32 for ch in relative_path)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid GCS URI path.",
-            )
-
         segments = relative_path.split("/")
         if len(segments) != 2 or any(
             seg in ("", ".", "..") for seg in segments

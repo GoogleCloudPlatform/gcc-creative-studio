@@ -2723,22 +2723,13 @@ class ImagenService:
                 detail="You do not have permission to access this image URI.",
             )
 
-        relative_path = gcs_uri[len(expected_prefix) :]
-        if (
-            not relative_path
-            or "\\" in relative_path
-            or "?" in relative_path
-            or "#" in relative_path
-            or any(
-                ch.isspace() or ord(ch) < 32 or ord(ch) == 127
-                for ch in relative_path
-            )
-            or any(seg in ("", ".", "..") for seg in relative_path.split("/"))
-        ):
+        try:
+            validate_app_gcs_uri(gcs_uri, bucket_name)
+        except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid GCS URI path.",
-            )
+            ) from exc
 
         db = self.media_repo.db
         asset_q = select(SourceAsset.workspace_id, SourceAsset.scope).where(

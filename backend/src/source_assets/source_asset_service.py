@@ -14,7 +14,6 @@
 """Service module for source asset operations including uploads, details, and delete."""
 
 import asyncio
-from collections.abc import Iterable
 import hashlib
 import io
 import logging
@@ -45,7 +44,11 @@ from src.common.media_utils import (
     get_video_dimensions,
 )
 from src.common.schema.media_item_model import MediaItem
-from src.common.storage_service import GcsService, validate_app_gcs_uri
+from src.common.storage_service import (
+    GcsService,
+    parse_gcs_uri_for_bucket,
+    validate_app_gcs_uri,
+)
 from src.config.config_service import config_service
 from src.images.dto.upscale_imagen_dto import UpscaleImagenDto
 from src.images.imagen_service import ImagenService
@@ -92,26 +95,17 @@ logger = logging.getLogger(__name__)
 MAX_INLINE_THUMBNAIL_BYTES = 50 * 1024 * 1024
 
 
-def _extract_int_ids(rows: object) -> list[int]:
-    """Extracts integer primary keys from query result rows."""
-    if isinstance(rows, (str, bytes)) or not isinstance(rows, Iterable):
-        return []
-    ids: list[int] = []
-    for row in rows:
-        try:
-            value = row[0]
-        except (TypeError, IndexError, KeyError):
-            continue
-        if isinstance(value, int) and not isinstance(value, bool):
-            ids.append(value)
-    return ids
-
-
 def _sanitize_filename(filename: str | None, default: str = "asset") -> str:
     """Returns a single-segment filename safe for temp files and GCS paths."""
     if not filename:
         return default
-    cleaned = "".join(ch for ch in filename if ord(ch) >= 32).replace("\\", "/")
+    cleaned = "".join(
+        " " if (ch.isspace() and ch != " ") else ch
+        for ch in filename
+        if ord(ch) >= 32
+        and not (127 <= ord(ch) <= 159)
+        and ch not in {"?", "#"}
+    ).replace("\\", "/")
     base = os.path.basename(cleaned).strip()
     if not base or base in {".", ".."}:
         return default
@@ -941,15 +935,23 @@ class SourceAssetService:
 
         return await self._create_asset_response(new_asset)
 
+    def _resolve_app_bucket(self) -> str:
+        """Returns configured bucket on the injected GCS client or app config."""
+        bucket_name = (
+            self.gcs_service.bucket_name.strip()
+            if isinstance(self.gcs_service.bucket_name, str)
+            else ""
+        )
+        return bucket_name or config_service.GENMEDIA_BUCKET
+
     def _get_gcs_blob_size(self, gcs_uri: str) -> int | None:
         """Returns GCS blob size in bytes, reloading metadata when absent."""
-        if not gcs_uri.startswith("gs://"):
+        expected_bucket = self._resolve_app_bucket()
+        blob_name = parse_gcs_uri_for_bucket(gcs_uri, expected_bucket)
+        if blob_name is None:
             return None
-        parts = gcs_uri[5:].split("/", 1)
-        if len(parts) != 2 or not parts[1]:
-            return None
-        bucket = self.gcs_service.client.bucket(parts[0])
-        blob = bucket.blob(parts[1])
+        bucket = self.gcs_service.client.bucket(expected_bucket)
+        blob = bucket.blob(blob_name)
         if blob.size is None:
             blob.reload()
         return blob.size if isinstance(blob.size, int) else None
@@ -1165,22 +1167,22 @@ class SourceAssetService:
     ) -> None:
         """Validates app-bucket GCS URI and enforces prefix or workspace access."""
         unauth_detail = "Not authorized to access the requested GCS URI."
+        app_bucket = self._resolve_app_bucket()
         try:
-            validate_app_gcs_uri(gcs_uri)
+            validate_app_gcs_uri(gcs_uri, app_bucket)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=unauth_detail,
             ) from exc
 
-        app_bucket = config_service.GENMEDIA_BUCKET
         if user.id is not None and gcs_uri.startswith(
             f"gs://{app_bucket}/source_assets/{user.id}/"
         ):
             return
 
         db = self.repo.db
-        asset_q = select(SourceAsset.id).where(
+        asset_q = select(SourceAsset.workspace_id, SourceAsset.scope).where(
             SourceAsset.deleted_at.is_(None),
             or_(
                 SourceAsset.gcs_uri == gcs_uri,
@@ -1188,9 +1190,10 @@ class SourceAssetService:
             ),
         )
         asset_rows = (await db.execute(asset_q)).all()
-        asset_ids = _extract_int_ids(asset_rows)
+        if any(scope == AssetScopeEnum.SYSTEM for _, scope in asset_rows):
+            return
 
-        media_q = select(MediaItem.id).where(
+        media_q = select(MediaItem.workspace_id).where(
             MediaItem.deleted_at.is_(None),
             or_(
                 MediaItem.gcs_uris.contains([gcs_uri]),
@@ -1198,22 +1201,20 @@ class SourceAssetService:
             ),
         )
         media_rows = (await db.execute(media_q)).all()
-        media_ids = _extract_int_ids(media_rows)
 
-        for asset_id in asset_ids:
-            try:
-                await ensure_can_reference_inputs(
-                    db, user, source_asset_ids=[asset_id]
+        candidate_ws_ids = sorted(
+            {
+                ws_id
+                for ws_id in (
+                    [ws for ws, _ in asset_rows] + [ws for (ws,) in media_rows]
                 )
-                return
-            except HTTPException:
-                continue
-
-        for media_id in media_ids:
+                if isinstance(ws_id, int) and not isinstance(ws_id, bool)
+            }
+        )
+        workspace_auth = WorkspaceAuth(WorkspaceRepository(db))
+        for ws_id in candidate_ws_ids:
             try:
-                await ensure_can_reference_inputs(
-                    db, user, media_item_ids=[media_id]
-                )
+                await workspace_auth.authorize(ws_id, user)
                 return
             except HTTPException:
                 continue

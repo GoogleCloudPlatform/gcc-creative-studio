@@ -23,6 +23,7 @@ from fastapi import HTTPException
 from PIL import Image as PILImage
 
 from src.common.base_dto import AspectRatioEnum, MimeTypeEnum
+from src.common.storage_service import validate_app_gcs_uri
 from src.config.config_service import config_service
 from src.source_assets.dto.finalize_upload_dto import (
     FinalizeSourceAssetUploadDto,
@@ -36,6 +37,7 @@ from src.source_assets.source_asset_service import (
     MAX_INLINE_THUMBNAIL_BYTES,
     SourceAssetService,
     _resolve_safe_temp_path,
+    _sanitize_filename,
 )
 from src.users.user_model import UserModel
 
@@ -466,6 +468,9 @@ async def test_create_from_gcs_uri_success(
     service, mock_dependencies, sample_user
 ):
     # Mock download_bytes_from_gcs returning real image bytes
+    mock_dependencies["gcs_service"].bucket_name = (
+        config_service.GENMEDIA_BUCKET
+    )
     mock_dependencies["gcs_service"].download_bytes_from_gcs.return_value = (
         get_dummy_image_bytes()
     )
@@ -516,6 +521,9 @@ async def test_create_from_gcs_uri_video(
     sample_user,
 ):
     # Mock download_bytes_from_gcs returning dummy video bytes
+    mock_dependencies["gcs_service"].bucket_name = (
+        config_service.GENMEDIA_BUCKET
+    )
     mock_dependencies["gcs_service"].download_bytes_from_gcs.return_value = (
         b"dummy_video_bytes"
     )
@@ -738,25 +746,22 @@ async def test_generate_signed_upload_url_error(
 async def test_finalize_direct_upload_success_image(
     service, mock_dependencies, sample_user
 ):
-    mock_dependencies["gcs_service"].bucket_name = "bucket"
     mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
         "https://signed.url"
     )
-
+    bucket = config_service.GENMEDIA_BUCKET
     saved_asset = SourceAssetModel(
         id=101,
         workspace_id=1,
         user_id=sample_user.id,
-        gcs_uri="gs://bucket/source_assets/1/uploads/uuid/image.png",
+        gcs_uri=f"gs://{bucket}/source_assets/1/uploads/uuid/image.png",
         original_filename="image.png",
         file_hash="hash101",
         mime_type=MimeTypeEnum.IMAGE_PNG,
     )
     mock_dependencies["repo"].create.return_value = saved_asset
 
-    mock_dependencies["gcs_service"].bucket_name = (
-        config_service.GENMEDIA_BUCKET
-    )
+    mock_dependencies["gcs_service"].bucket_name = bucket
     dto = FinalizeSourceAssetUploadDto(
         workspace_id=1,
         gcs_uri=f"gs://{config_service.GENMEDIA_BUCKET}/source_assets/1/uploads/uuid/image.png",
@@ -1166,12 +1171,20 @@ async def test_finalize_direct_upload_skips_oversize_thumbnail_and_reloads_blob(
 
     assert service._get_gcs_blob_size("https://example.com/a.png") is None
     assert service._get_gcs_blob_size("gs://bucket-only") is None
+    mock_dependencies["gcs_service"].client.bucket.reset_mock()
+    assert service._get_gcs_blob_size("gs://wrong-bucket/secret.png") is None
+    mock_dependencies["gcs_service"].client.bucket.assert_not_called()
     non_int_blob = MagicMock()
     non_int_blob.size = "not-an-int"
     mock_dependencies[
         "gcs_service"
     ].client.bucket.return_value.blob.return_value = non_int_blob
-    assert service._get_gcs_blob_size("gs://bucket/invalid.png") is None
+    assert (
+        service._get_gcs_blob_size(
+            f"gs://{config_service.GENMEDIA_BUCKET}/invalid.png"
+        )
+        is None
+    )
 
 
 @pytest.mark.anyio
@@ -1341,6 +1354,7 @@ async def test_create_from_gcs_uri_video_sanitizes_filename(
 ):
     monkeypatch.chdir(tmp_path)
     bucket = config_service.GENMEDIA_BUCKET
+    mock_dependencies["gcs_service"].bucket_name = bucket
     mock_dependencies["gcs_service"].download_bytes_from_gcs.return_value = (
         b"dummy_video_bytes"
     )
@@ -1356,21 +1370,20 @@ async def test_create_from_gcs_uri_video_sanitizes_filename(
     )
     mock_thumb.return_value = None
 
-    # Traversal attempts are rejected before downloading from GCS
-    empty_res_1 = MagicMock()
-    empty_res_1.all.return_value = []
-    empty_res_2 = MagicMock()
-    empty_res_2.all.return_value = []
-    mock_dependencies["repo"].db.execute = AsyncMock(
-        side_effect=[empty_res_1, empty_res_2]
-    )
-    with pytest.raises(HTTPException) as exc:
-        await service.create_from_gcs_uri(
-            user=sample_user,
-            workspace_id=1,
-            gcs_uri=f"gs://{bucket}/source_assets/{sample_user.id}/sub/../evil.mp4",
-        )
-    assert exc.value.status_code == 403
+    # Traversal attempts (forward & backslash) are rejected before DB or GCS calls
+    mock_dependencies["repo"].db.execute = AsyncMock()
+    for traversal_uri in (
+        f"gs://{bucket}/source_assets/{sample_user.id}/sub/../evil.mp4",
+        f"gs://{bucket}/source_assets/{sample_user.id}/sub\\..\\evil.mp4",
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await service.create_from_gcs_uri(
+                user=sample_user,
+                workspace_id=1,
+                gcs_uri=traversal_uri,
+            )
+        assert exc.value.status_code == 403
+    mock_dependencies["repo"].db.execute.assert_not_called()
     mock_dependencies["gcs_service"].download_bytes_from_gcs.assert_not_called()
 
     # Valid authorized URI sanitizes/isolates filename strictly inside temp/source_assets
@@ -1765,3 +1778,49 @@ async def test_upload_asset_records_crop_lineage_for_authorized_shared_parent(
         mock_dependencies["repo"].db, sample_user, source_asset_ids=[56]
     )
     mock_record_lineage.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_finalize_direct_upload_service_defense_in_depth_rejects_bad_uris(
+    service, mock_dependencies, sample_user
+):
+    bucket = config_service.GENMEDIA_BUCKET
+    mock_dependencies["gcs_service"].bucket_name = bucket
+
+    bad_uris = [
+        f"gs://wrong-bucket/source_assets/{sample_user.id}/uploads/u/a.png",
+        f"gs://{bucket}-evil/source_assets/{sample_user.id}/uploads/u/a.png",
+        f"gs://{bucket}/source_assets/{sample_user.id}/uploads/../evil.png",
+        f"gs://{bucket}/source_assets/{sample_user.id}/uploads/u\\evil.png",
+        f"gs://{bucket}/source_assets/{sample_user.id}/uploads/u/a\x00.png",
+        f"gs://{bucket}/source_assets/{sample_user.id}/uploads/u/a\x7f.png",
+        f"gs://{bucket}/source_assets/{sample_user.id}/uploads/u/a?x=1.png",
+        f"gs://{bucket}/source_assets/{sample_user.id}/uploads/u/a#frag.png",
+        f"gs://{bucket}/source_assets/2/uploads/u/other.png",
+        f"gs://{bucket}/source_assets/10/uploads/u/other.png",
+    ]
+    for bad_uri in bad_uris:
+        dto = FinalizeSourceAssetUploadDto.model_construct(
+            workspace_id=1,
+            gcs_uri=bad_uri,
+            filename="a.png",
+            mime_type="image/png",
+            size=1024,
+        )
+        with pytest.raises(HTTPException) as exc:
+            await service.finalize_direct_upload(dto, sample_user)
+        assert exc.value.status_code == 400
+        assert exc.value.detail == "Invalid GCS URI path."
+
+    mock_dependencies["repo"].create.assert_not_called()
+
+
+def test_sanitize_filename_strips_uri_breaking_chars_and_keeps_spaces():
+    bucket = config_service.GENMEDIA_BUCKET
+    cleaned = _sanitize_filename("../../Screenshot 2026?v=1#top\x7f\t.png")
+    assert "?" not in cleaned
+    assert "#" not in cleaned
+    assert "\x7f" not in cleaned
+    assert "\t" not in cleaned
+    minted = f"gs://{bucket}/source_assets/1/uploads/uuid/{cleaned}"
+    assert validate_app_gcs_uri(minted, bucket) == minted

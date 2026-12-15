@@ -291,7 +291,7 @@ def test_finalize_upload_endpoint_blocks_cross_bucket_confused_deputy(
     with patch(
         "src.brand_guidelines.brand_guideline_service.WorkspaceAuth.authorize",
         new=AsyncMock(return_value=ws_owned),
-    ):
+    ) as mock_ws_auth:
         response = client.post(
             "/api/brand-guidelines/finalize-upload",
             json={
@@ -303,6 +303,10 @@ def test_finalize_upload_endpoint_blocks_cross_bucket_confused_deputy(
         )
 
     assert response.status_code == 422
+    assert any(
+        "gcs_uri" in err.get("loc", ()) for err in response.json()["detail"]
+    )
+    mock_ws_auth.assert_not_awaited()
     real_service.repo.create.assert_not_awaited()
     real_service.iam_signer_credentials.generate_presigned_url.assert_not_called()
     test_app.state.executor.submit.assert_not_called()
@@ -331,7 +335,7 @@ async def test_generate_signed_upload_url_sanitizes_filename_and_rejects_invalid
         new=AsyncMock(return_value=ws_owned),
     ):
         dto = GenerateUploadUrlDto(
-            filename="../../nested\\dir/brand.pdf",
+            filename="../../nested\\dir/brand?v=1#top.pdf",
             content_type="application/pdf",
             size=1024,
             workspace_id=5,
@@ -342,10 +346,41 @@ async def test_generate_signed_upload_url_sanitizes_filename_and_rejects_invalid
             0
         ]
         assert blob_arg.startswith("brand-guidelines/5/uploads/")
-        assert blob_arg.endswith("/brand.pdf")
+        assert blob_arg.endswith("/brandv=1top.pdf")
+        assert "?" not in blob_arg
+        assert "#" not in blob_arg
         assert ".." not in blob_arg
 
-        for bad_name in ("", "   ", ".", "..", "../.."):
+        # Real-world filename with internal space stays valid at finalize-upload boundary
+        space_name = BrandGuidelineService._sanitize_upload_filename(
+            "Acme Brand Guide 2026.pdf"
+        )
+        assert space_name == "Acme Brand Guide 2026.pdf"
+        service._validate_upload_gcs_uri(
+            "gs://genmedia-bucket/brand-guidelines/5/uploads/uuid-1/"
+            + space_name,
+            5,
+        )
+
+        for bad_uri in (
+            "gs://genmedia-bucket/brand-guidelines/5/uploads/uuid-1/a?b.pdf",
+            "gs://genmedia-bucket/brand-guidelines/5/uploads/uuid-1/a#b.pdf",
+            "gs://genmedia-bucket/brand-guidelines/5/uploads/uuid-1/a\x7f.pdf",
+        ):
+            with pytest.raises(HTTPException) as uri_exc:
+                service._validate_upload_gcs_uri(bad_uri, 5)
+            assert uri_exc.value.status_code == 400
+
+        for bad_name in (
+            "",
+            "   ",
+            ".",
+            "..",
+            "../..",
+            "a\x7f.pdf",
+            "a\tb.pdf",
+            "?#",
+        ):
             with pytest.raises(HTTPException) as exc:
                 await service.generate_signed_upload_url(
                     GenerateUploadUrlDto(

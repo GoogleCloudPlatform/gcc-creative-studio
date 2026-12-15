@@ -372,7 +372,8 @@ def test_store_to_gcs_invalid_type(gcs_service):
         "gs://test-bucket/file\x00.txt",
         "gs://test-bucket/file\x1f.txt",
         "gs://test-bucket/file\x7f.txt",
-        "gs://test-bucket/file name.txt",
+        "gs://test-bucket/file\x85.txt",
+        "gs://test-bucket/file\u00a0name.txt",
         "gs://test-bucket/file\nname.txt",
         "gs://test-bucket/file\tname.txt",
         " gs://test-bucket/file.txt",
@@ -387,9 +388,13 @@ def test_store_to_gcs_invalid_type(gcs_service):
 )
 def test_parse_gcs_uri_for_bucket_rejects_malicious_inputs(bad_uri):
     assert parse_gcs_uri_for_bucket(bad_uri, "test-bucket") is None
+    assert (
+        parse_gcs_uri_for_bucket("gs://test bucket/file.txt", "test bucket")
+        is None
+    )
 
 
-def test_parse_gcs_uri_for_bucket_allows_valid_and_consecutive_dots():
+def test_parse_gcs_uri_for_bucket_allows_valid_consecutive_dots_and_internal_spaces():
     assert (
         parse_gcs_uri_for_bucket(
             "gs://test-bucket/brand-guidelines/5/Acme..Brand.pdf",
@@ -397,12 +402,23 @@ def test_parse_gcs_uri_for_bucket_allows_valid_and_consecutive_dots():
         )
         == "brand-guidelines/5/Acme..Brand.pdf"
     )
+    assert (
+        parse_gcs_uri_for_bucket(
+            "gs://test-bucket/source_assets/1/uploads/Screenshot 2026-04-15.png",
+            "test-bucket",
+        )
+        == "source_assets/1/uploads/Screenshot 2026-04-15.png"
+    )
 
 
-def test_validate_app_gcs_uri_and_annotated_type():
+def test_validate_app_gcs_uri_and_annotated_type(monkeypatch):
     bucket = config_service.GENMEDIA_BUCKET
     valid_uri = f"gs://{bucket}/source_assets/1/uploads/uuid/photo.png"
     assert validate_app_gcs_uri(valid_uri) == valid_uri
+    space_uri = (
+        f"gs://{bucket}/source_assets/1/uploads/uuid/Screenshot 2026.png"
+    )
+    assert validate_app_gcs_uri(space_uri) == space_uri
     assert (
         validate_app_gcs_uri(
             "gs://custom-bucket/dir/file.png", expected_bucket="custom-bucket"
@@ -412,6 +428,7 @@ def test_validate_app_gcs_uri_and_annotated_type():
 
     adapter = TypeAdapter(AppGcsUri)
     assert adapter.validate_python(valid_uri) == valid_uri
+    assert adapter.validate_python(space_uri) == space_uri
 
     invalid_uris = [
         "gs://other-bucket/a.png",
@@ -422,9 +439,14 @@ def test_validate_app_gcs_uri_and_annotated_type():
         f"gs://{bucket}/a\x00.png",
         f"gs://{bucket}/a\x1f.png",
         f"gs://{bucket}/a\x7f.png",
-        f"gs://{bucket}/a b.png",
+        f"gs://{bucket}/a\x85.png",
+        f"gs://{bucket}/a\u00a0b.png",
+        f"gs://{bucket}/a\tb.png",
         f"gs://{bucket}/a\nb.png",
+        f" gs://{bucket}/a.png",
+        f"gs://{bucket}/a.png ",
         f"gs://{bucket}/dir//img.png",
+        f"gs://{bucket}/dir/",
         f"gs://{bucket}/img.png?alt=media",
         f"gs://{bucket}/img.png#frag",
         f"gs://{bucket}/",
@@ -442,3 +464,10 @@ def test_validate_app_gcs_uri_and_annotated_type():
 
     with pytest.raises(ValueError):
         validate_app_gcs_uri("gs://any/a.png", expected_bucket="")
+    with pytest.raises(ValueError):
+        validate_app_gcs_uri(
+            "gs://test bucket/a.png", expected_bucket="test bucket"
+        )
+    monkeypatch.setattr(config_service, "GENMEDIA_BUCKET", "")
+    with pytest.raises(ValueError):
+        validate_app_gcs_uri(valid_uri)

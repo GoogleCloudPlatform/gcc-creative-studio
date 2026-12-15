@@ -469,10 +469,14 @@ class TestImagenServiceMethods:
         [
             "gs://other-bucket/secret.png",
             "gs://test-bucket-evil/secret.png",
-            " gs://other-bucket/secret.png",
+            f" gs://{config_service.GENMEDIA_BUCKET}/secret.png",
+            f"gs://{config_service.GENMEDIA_BUCKET}/secret.png ",
             "GS://other-bucket/secret.png",
             "gs://test-bucket/",
             "gs://test-bucket",
+            "http://example.com/secret.png",
+            "javascript:alert(1)",
+            "blob:https://example.com/123",
             "not-valid-base64!!!",
         ],
     )
@@ -4976,13 +4980,15 @@ class TestUpscaleSecurity:
             )
         assert exc_untracked.value.status_code == 403
 
-        # 6. Path traversal, query, fragment, backslash, control-char, double-slash, and empty-path URIs rejected
+        # 6. Path traversal, query, fragment, backslash, control/non-space whitespace, double-slash, and empty-path URIs rejected
         for bad_uri in (
             "gs://app-bucket/dir/../secret.png",
             "gs://app-bucket/dir/img.png?alt=media",
             "gs://app-bucket/dir/img.png#frag",
             "gs://app-bucket/dir\\img.png",
             "gs://app-bucket/dir/\x00img.png",
+            "gs://app-bucket/dir/\nimg.png",
+            "gs://app-bucket/dir/\x7fimg.png",
             "gs://app-bucket/dir//img.png",
             "gs://app-bucket/",
         ):
@@ -4994,6 +5000,32 @@ class TestUpscaleSecurity:
                     user=sample_user,
                 )
             assert exc_bad_path.value.status_code == 400
+
+        # 6b. Existing persisted filenames with internal ASCII spaces are allowed
+        space_asset = MagicMock()
+        space_asset.all.return_value = [(10, AssetScopeEnum.PRIVATE)]
+        space_media = MagicMock()
+        space_media.all.return_value = []
+        mock_media_repo.db.execute = AsyncMock(
+            side_effect=[space_asset, space_media]
+        )
+        with (
+            patch(
+                "src.images.imagen_service.WorkspaceAuth.authorize",
+                new=AsyncMock(return_value=MagicMock()),
+            ),
+            patch.object(
+                imagen_service,
+                "upscale_image",
+                new=AsyncMock(return_value=None),
+            ),
+        ):
+            await imagen_service.upscale_image_for_user(
+                UpscaleImagenDto(
+                    user_image="gs://app-bucket/source_assets/1/Screenshot 2026.png"
+                ),
+                user=sample_user,
+            )
 
         # 7. Uppercase GS://, whitespace/empty input, null workspace_id, unconfigured bucket
         with pytest.raises(ValidationError):

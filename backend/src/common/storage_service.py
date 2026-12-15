@@ -29,9 +29,19 @@ from src.config.config_service import config_service
 logger = logging.getLogger(__name__)
 
 
-def _has_control_or_whitespace(value: str) -> bool:
-    """Returns True if value contains whitespace or ASCII control chars."""
-    return any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)
+def _has_bucket_forbidden_chars(value: str) -> bool:
+    """Returns True if bucket name contains whitespace or C0/C1 control chars."""
+    return any(
+        ch.isspace() or ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in value
+    )
+
+
+def _has_blob_forbidden_chars(value: str) -> bool:
+    """Returns True if blob name has C0/C1 control chars or non-space whitespace."""
+    return any(
+        ord(ch) < 32 or 127 <= ord(ch) <= 159 or (ch.isspace() and ch != " ")
+        for ch in value
+    )
 
 
 def parse_gcs_uri_for_bucket(gcs_uri: str, expected_bucket: str) -> str | None:
@@ -39,28 +49,34 @@ def parse_gcs_uri_for_bucket(gcs_uri: str, expected_bucket: str) -> str | None:
     if (
         not isinstance(expected_bucket, str)
         or not expected_bucket
-        or _has_control_or_whitespace(expected_bucket)
+        or _has_bucket_forbidden_chars(expected_bucket)
     ):
         logger.error("GCS bucket name is not configured.")
         return None
     if (
         not isinstance(gcs_uri, str)
         or not gcs_uri
+        or gcs_uri != gcs_uri.strip()
         or not gcs_uri.startswith("gs://")
-        or _has_control_or_whitespace(gcs_uri)
     ):
-        logger.error("Invalid GCS URI provided: %s", gcs_uri)
+        logger.error("Invalid GCS URI provided: %r", gcs_uri)
         return None
 
     parts = gcs_uri.removeprefix("gs://").split("/", 1)
     if len(parts) != 2 or not parts[0] or not parts[1]:
-        logger.error("Invalid GCS URI provided: %s", gcs_uri)
+        logger.error("Invalid GCS URI provided: %r", gcs_uri)
         return None
 
     bucket_name, blob_name = parts
+    if _has_bucket_forbidden_chars(bucket_name) or _has_blob_forbidden_chars(
+        blob_name
+    ):
+        logger.error("Invalid characters in GCS URI: %r", gcs_uri)
+        return None
+
     if bucket_name != expected_bucket:
         logger.error(
-            "GCS URI '%s' does not belong to bucket '%s'.",
+            "GCS URI %r does not belong to bucket %r.",
             gcs_uri,
             expected_bucket,
         )
@@ -69,7 +85,7 @@ def parse_gcs_uri_for_bucket(gcs_uri: str, expected_bucket: str) -> str | None:
     if "\\" in blob_name or any(
         seg in (".", "..") for seg in blob_name.split("/")
     ):
-        logger.error("Unsafe path segment in GCS URI: %s", gcs_uri)
+        logger.error("Unsafe path segment in GCS URI: %r", gcs_uri)
         return None
 
     return blob_name
