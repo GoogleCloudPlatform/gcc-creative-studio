@@ -14,6 +14,7 @@
 """Service module for source asset operations including uploads, details, and delete."""
 
 import asyncio
+from collections.abc import Iterable
 import hashlib
 import io
 import logging
@@ -24,6 +25,7 @@ import uuid
 
 from fastapi import Depends, HTTPException, UploadFile, status
 from PIL import Image as PILImage
+from sqlalchemy import or_, select
 
 from src.auth.iam_signer_credentials_service import IamSignerCredentials
 from src.common.base_dto import (
@@ -42,7 +44,9 @@ from src.common.media_utils import (
     generate_video_thumbnail_from_gcs,
     get_video_dimensions,
 )
-from src.common.storage_service import GcsService
+from src.common.schema.media_item_model import MediaItem
+from src.common.storage_service import GcsService, validate_app_gcs_uri
+from src.config.config_service import config_service
 from src.images.dto.upscale_imagen_dto import UpscaleImagenDto
 from src.images.imagen_service import ImagenService
 from src.images.repository.media_item_repository import MediaRepository
@@ -72,6 +76,7 @@ from src.tags.repository.tags_repository import TagsRepository
 from src.source_assets.schema.source_asset_model import (
     AssetScopeEnum,
     AssetTypeEnum,
+    SourceAsset,
     SourceAssetModel,
 )
 from src.users.repository.user_repository import UserRepository
@@ -85,6 +90,21 @@ from src.workspaces.workspace_auth_guard import WorkspaceAuth
 
 logger = logging.getLogger(__name__)
 MAX_INLINE_THUMBNAIL_BYTES = 50 * 1024 * 1024
+
+
+def _extract_int_ids(rows: object) -> list[int]:
+    """Extracts integer primary keys from query result rows."""
+    if isinstance(rows, (str, bytes)) or not isinstance(rows, Iterable):
+        return []
+    ids: list[int] = []
+    for row in rows:
+        try:
+            value = row[0]
+        except (TypeError, IndexError, KeyError):
+            continue
+        if isinstance(value, int) and not isinstance(value, bool):
+            ids.append(value)
+    return ids
 
 
 def _sanitize_filename(filename: str | None, default: str = "asset") -> str:
@@ -811,11 +831,17 @@ class SourceAssetService:
         current_user: UserModel,
     ) -> SourceAssetResponseDto:
         """Finalizes registration of a source asset uploaded directly to GCS."""
+        try:
+            validate_app_gcs_uri(
+                request_dto.gcs_uri, self.gcs_service.bucket_name
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid GCS URI path.",
+            ) from exc
         expected_prefix = f"gs://{self.gcs_service.bucket_name}/source_assets/{current_user.id}/"
-        if (
-            not request_dto.gcs_uri.startswith(expected_prefix)
-            or ".." in request_dto.gcs_uri
-        ):
+        if not request_dto.gcs_uri.startswith(expected_prefix):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid GCS URI path.",
@@ -1132,6 +1158,71 @@ class SourceAssetService:
         response.tags = await self.tags_repo.get_tags_for_source_asset(asset_id)
         return response
 
+    async def _authorize_source_gcs_uri(
+        self,
+        user: UserModel,
+        gcs_uri: str,
+    ) -> None:
+        """Validates app-bucket GCS URI and enforces prefix or workspace access."""
+        unauth_detail = "Not authorized to access the requested GCS URI."
+        try:
+            validate_app_gcs_uri(gcs_uri)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=unauth_detail,
+            ) from exc
+
+        app_bucket = config_service.GENMEDIA_BUCKET
+        if user.id is not None and gcs_uri.startswith(
+            f"gs://{app_bucket}/source_assets/{user.id}/"
+        ):
+            return
+
+        db = self.repo.db
+        asset_q = select(SourceAsset.id).where(
+            SourceAsset.deleted_at.is_(None),
+            or_(
+                SourceAsset.gcs_uri == gcs_uri,
+                SourceAsset.original_gcs_uri == gcs_uri,
+            ),
+        )
+        asset_rows = (await db.execute(asset_q)).all()
+        asset_ids = _extract_int_ids(asset_rows)
+
+        media_q = select(MediaItem.id).where(
+            MediaItem.deleted_at.is_(None),
+            or_(
+                MediaItem.gcs_uris.contains([gcs_uri]),
+                MediaItem.original_gcs_uris.contains([gcs_uri]),
+            ),
+        )
+        media_rows = (await db.execute(media_q)).all()
+        media_ids = _extract_int_ids(media_rows)
+
+        for asset_id in asset_ids:
+            try:
+                await ensure_can_reference_inputs(
+                    db, user, source_asset_ids=[asset_id]
+                )
+                return
+            except HTTPException:
+                continue
+
+        for media_id in media_ids:
+            try:
+                await ensure_can_reference_inputs(
+                    db, user, media_item_ids=[media_id]
+                )
+                return
+            except HTTPException:
+                continue
+
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=unauth_detail,
+        )
+
     async def create_from_gcs_uri(
         self,
         user: UserModel,
@@ -1141,6 +1232,8 @@ class SourceAssetService:
         """Creates a source asset from a GCS URI.
         Downloads the file, validates it, and re-uploads it to the system bucket.
         """
+        await self._authorize_source_gcs_uri(user, gcs_uri)
+
         # 1. Download bytes
         contents = await asyncio.to_thread(
             self.gcs_service.download_bytes_from_gcs,

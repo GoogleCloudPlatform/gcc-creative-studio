@@ -18,21 +18,37 @@ import base64
 import logging
 import os
 import pathlib
+from typing import Annotated
 
 from google.api_core import exceptions
 from google.cloud import storage
+from pydantic import AfterValidator
 
 from src.config.config_service import config_service
 
 logger = logging.getLogger(__name__)
 
 
+def _has_control_or_whitespace(value: str) -> bool:
+    """Returns True if value contains whitespace or ASCII control chars."""
+    return any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
 def parse_gcs_uri_for_bucket(gcs_uri: str, expected_bucket: str) -> str | None:
     """Validates that gcs_uri targets expected_bucket and returns blob name."""
-    if not expected_bucket:
+    if (
+        not isinstance(expected_bucket, str)
+        or not expected_bucket
+        or _has_control_or_whitespace(expected_bucket)
+    ):
         logger.error("GCS bucket name is not configured.")
         return None
-    if not gcs_uri or not gcs_uri.startswith("gs://"):
+    if (
+        not isinstance(gcs_uri, str)
+        or not gcs_uri
+        or not gcs_uri.startswith("gs://")
+        or _has_control_or_whitespace(gcs_uri)
+    ):
         logger.error("Invalid GCS URI provided: %s", gcs_uri)
         return None
 
@@ -50,7 +66,39 @@ def parse_gcs_uri_for_bucket(gcs_uri: str, expected_bucket: str) -> str | None:
         )
         return None
 
+    if "\\" in blob_name or any(
+        seg in (".", "..") for seg in blob_name.split("/")
+    ):
+        logger.error("Unsafe path segment in GCS URI: %s", gcs_uri)
+        return None
+
     return blob_name
+
+
+def validate_app_gcs_uri(
+    gcs_uri: str,
+    expected_bucket: str | None = None,
+) -> str:
+    """Validates that gcs_uri is a safe gs:// URI within the app bucket."""
+    target_bucket = (
+        expected_bucket
+        if expected_bucket is not None
+        else config_service.GENMEDIA_BUCKET
+    )
+    if not isinstance(target_bucket, str) or not target_bucket:
+        raise ValueError("Storage bucket is not configured.")
+    blob_name = parse_gcs_uri_for_bucket(gcs_uri, target_bucket)
+    if (
+        blob_name is None
+        or "?" in blob_name
+        or "#" in blob_name
+        or any(seg == "" for seg in blob_name.split("/"))
+    ):
+        raise ValueError("Invalid or disallowed GCS URI.")
+    return gcs_uri
+
+
+AppGcsUri = Annotated[str, AfterValidator(validate_app_gcs_uri)]
 
 
 class GcsService:

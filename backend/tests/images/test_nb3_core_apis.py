@@ -770,9 +770,11 @@ def test_nb3_normalization_and_gallery_model_alias_filter() -> None:
         == "image/jpeg"
     )
 
+    from src.config.config_service import config_service
+
     up_dto = UpscaleImagenDto(
         generation_model="  GEMINI-NANO-BANANA-3 ",
-        user_image="gs://test-bucket/img.png",
+        user_image=f"gs://{config_service.GENMEDIA_BUCKET}/img.png",
     )
     assert up_dto.generation_model == GenerationModelEnum.GEMINI_NANO_BANANA_3
 

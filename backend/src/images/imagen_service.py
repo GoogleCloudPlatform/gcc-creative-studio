@@ -56,7 +56,10 @@ from src.common.schema.media_item_model import (
     SourceAssetLink,
     SourceMediaItemLink,
 )
-from src.common.storage_service import GcsService, parse_gcs_uri_for_bucket
+from src.common.storage_service import (
+    GcsService,
+    validate_app_gcs_uri,
+)
 from src.common.vertex_error_utils import format_vertex_model_error
 from src.config.config_service import config_service
 from src.database import WorkerDatabase
@@ -2726,7 +2729,10 @@ class ImagenService:
             or "\\" in relative_path
             or "?" in relative_path
             or "#" in relative_path
-            or any(ord(ch) < 32 for ch in relative_path)
+            or any(
+                ch.isspace() or ord(ch) < 32 or ord(ch) == 127
+                for ch in relative_path
+            )
             or any(seg in ("", ".", "..") for seg in relative_path.split("/"))
         ):
             raise HTTPException(
@@ -2850,13 +2856,9 @@ class ImagenService:
                 request_dto.user_image
             )
             if is_gcs_uri:
-                if (
-                    parse_gcs_uri_for_bucket(
-                        user_image_input, self.gcs_service.bucket_name
-                    )
-                    is None
-                ):
-                    raise ValueError("Invalid or disallowed GCS URI.")
+                validate_app_gcs_uri(
+                    user_image_input, self.gcs_service.bucket_name
+                )
                 image_for_api = types.Image(
                     gcs_uri=user_image_input,
                     mime_type=mime_type_str,

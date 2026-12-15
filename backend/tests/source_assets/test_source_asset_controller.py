@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from src.auth.auth_guard import get_current_user
 from src.common.base_dto import MimeTypeEnum
+from src.config.config_service import config_service
 from src.source_assets.dto.source_asset_response_dto import (
     SourceAssetResponseDto,
 )
@@ -357,11 +358,13 @@ def test_generate_source_asset_upload_url_invalid_format(client):
 def test_finalize_source_asset_upload_success(
     client, mock_service, mock_workspace_auth, mock_user
 ):
+    bucket = config_service.GENMEDIA_BUCKET
+    gcs_uri = f"gs://{bucket}/source_assets/1/uploads/uuid/test.png"
     mock_response = SourceAssetResponseDto(
         id=10,
         workspace_id=1,
         user_id=mock_user.id,
-        gcs_uri="gs://b/source_assets/1/uploads/uuid/test.png",
+        gcs_uri=gcs_uri,
         original_filename="test.png",
         mime_type=MimeTypeEnum.IMAGE_PNG,
         aspect_ratio="1:1",
@@ -377,7 +380,7 @@ def test_finalize_source_asset_upload_success(
 
     payload = {
         "workspaceId": 1,
-        "gcsUri": "gs://b/source_assets/1/uploads/uuid/test.png",
+        "gcsUri": gcs_uri,
         "filename": "test.png",
         "mimeType": "image/png",
         "size": 1024,

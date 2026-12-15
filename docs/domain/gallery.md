@@ -46,3 +46,13 @@ Source files:
 
 - **`GET /api/gallery/item/{item_id}/audio-analysis` (`GalleryService.get_media_audio_analysis`):**
   - Verifies workspace access through `_get_authorized_media_item(item_id, current_user)` (`WorkspaceAuth.authorize` on `item.workspace_id`; raises `HTTP 404` when missing) and returns `normalize_audio_analysis(item.audio_analysis)` without generating presigned GCS URLs.
+
+## GCS URI API Boundary Invariant
+
+- **Shared validation (`backend/src/common/storage_service.py`):**
+  - `parse_gcs_uri_for_bucket(gcs_uri, expected_bucket)` enforces exact bucket equality (blocking prefix-confused buckets like `gs://<bucket>-evil/...`) and rejects empty object paths, whitespace/newlines, ASCII control characters (`\x00-\x1f`, `\x7f`), backslashes, and `.`/`..` path segments.
+  - `validate_app_gcs_uri(gcs_uri, expected_bucket=None)` and `AppGcsUri` (`Annotated[str, AfterValidator(validate_app_gcs_uri)]`) enforce `config_service.GENMEDIA_BUCKET` plus rejection of `?`, `#`, and empty path segments at Pydantic request validation time.
+- **No unvalidated client `gs://` URI downstream:**
+  - All client-supplied `gs://` fields on owned API DTOs (`FinalizeUploadDto.gcs_uri`, `FinalizeSourceAssetUploadDto.gcs_uri`, and `UpscaleImagenDto.user_image` whenever scheme-bearing / `gs://`) are validated before any service call, background worker, GCS client, IAM signer, `types.Image(gcs_uri=...)`, `Part.from_uri(...)`, or `gemini_service` call runs.
+- **`SourceAssetService.create_from_gcs_uri` authorization:**
+  - Before downloading from GCS, validates `gcs_uri` via `validate_app_gcs_uri(gcs_uri)` and requires either (a) the caller's own prefix `gs://<bucket>/source_assets/{user.id}/`, or (b) an existing non-deleted `SourceAsset` or `MediaItem` whose workspace passes `ensure_can_reference_inputs` / `WorkspaceAuth.authorize` for `user` (`SYSTEM` source assets excepted). All invalid, off-bucket, untracked, or unauthorized URIs fail with a uniform `HTTP 403` (`"Not authorized to access the requested GCS URI."`) without leaking object existence.

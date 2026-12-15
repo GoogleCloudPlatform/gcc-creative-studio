@@ -23,6 +23,7 @@ from fastapi import HTTPException
 from PIL import Image as PILImage
 
 from src.common.base_dto import AspectRatioEnum, MimeTypeEnum
+from src.config.config_service import config_service
 from src.source_assets.dto.finalize_upload_dto import (
     FinalizeSourceAssetUploadDto,
 )
@@ -291,9 +292,10 @@ async def test_upload_asset_video(
 async def test_upload_asset_with_upscale(
     service, mock_dependencies, sample_user
 ):
+    bucket = config_service.GENMEDIA_BUCKET
     mock_dependencies["repo"].find_by_hash.return_value = None
     mock_dependencies["gcs_service"].store_to_gcs.return_value = (
-        "gs://bucket/orig.png"
+        f"gs://{bucket}/orig.png"
     )
     mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
         "https://signed.url"
@@ -301,7 +303,7 @@ async def test_upload_asset_with_upscale(
 
     # Mock Upscale Result
     mock_upscaled = MagicMock()
-    mock_upscaled.image.gcs_uri = "gs://bucket/upscaled.png"
+    mock_upscaled.image.gcs_uri = f"gs://{bucket}/upscaled.png"
     mock_dependencies["imagen_service"].upscale_image.return_value = (
         mock_upscaled
     )
@@ -489,14 +491,14 @@ async def test_create_from_gcs_uri_success(
     response = await service.create_from_gcs_uri(
         user=sample_user,
         workspace_id=1,
-        gcs_uri="gs://input/in.png",
+        gcs_uri=f"gs://{config_service.GENMEDIA_BUCKET}/source_assets/{sample_user.id}/in.png",
     )
 
     assert response.id == 50
     mock_dependencies[
         "gcs_service"
     ].download_bytes_from_gcs.assert_called_once_with(
-        "gs://input/in.png",
+        f"gs://{config_service.GENMEDIA_BUCKET}/source_assets/{sample_user.id}/in.png",
     )
     assert mock_dependencies["gcs_service"].store_to_gcs.call_count == 2
     thumb_call = mock_dependencies["gcs_service"].store_to_gcs.call_args_list[1]
@@ -545,14 +547,14 @@ async def test_create_from_gcs_uri_video(
         response = await service.create_from_gcs_uri(
             user=sample_user,
             workspace_id=1,
-            gcs_uri="gs://input/in.mp4",
+            gcs_uri=f"gs://{config_service.GENMEDIA_BUCKET}/source_assets/{sample_user.id}/in.mp4",
         )
 
     assert response.id == 55
     mock_dependencies[
         "gcs_service"
     ].download_bytes_from_gcs.assert_called_once_with(
-        "gs://input/in.mp4",
+        f"gs://{config_service.GENMEDIA_BUCKET}/source_assets/{sample_user.id}/in.mp4",
     )
     assert mock_dependencies["gcs_service"].upload_file_to_gcs.call_count >= 1
     mock_dependencies["repo"].create.assert_called_once()
@@ -752,9 +754,12 @@ async def test_finalize_direct_upload_success_image(
     )
     mock_dependencies["repo"].create.return_value = saved_asset
 
+    mock_dependencies["gcs_service"].bucket_name = (
+        config_service.GENMEDIA_BUCKET
+    )
     dto = FinalizeSourceAssetUploadDto(
         workspace_id=1,
-        gcs_uri="gs://bucket/source_assets/1/uploads/uuid/image.png",
+        gcs_uri=f"gs://{config_service.GENMEDIA_BUCKET}/source_assets/1/uploads/uuid/image.png",
         filename="image.png",
         mime_type="image/png",
         size=2048,
@@ -777,7 +782,9 @@ async def test_finalize_direct_upload_success_image(
 async def test_finalize_direct_upload_video_and_audio(
     service, mock_dependencies, sample_user
 ):
-    mock_dependencies["gcs_service"].bucket_name = "bucket"
+    mock_dependencies["gcs_service"].bucket_name = (
+        config_service.GENMEDIA_BUCKET
+    )
     mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
         "https://signed.url"
     )
@@ -786,7 +793,7 @@ async def test_finalize_direct_upload_video_and_audio(
         id=102,
         workspace_id=1,
         user_id=sample_user.id,
-        gcs_uri="gs://bucket/source_assets/1/uploads/uuid/video.mp4",
+        gcs_uri=f"gs://{config_service.GENMEDIA_BUCKET}/source_assets/1/uploads/uuid/video.mp4",
         original_filename="video.mp4",
         file_hash="hash102",
         mime_type=MimeTypeEnum.VIDEO_MP4,
@@ -796,7 +803,7 @@ async def test_finalize_direct_upload_video_and_audio(
 
     video_dto = FinalizeSourceAssetUploadDto(
         workspace_id=1,
-        gcs_uri="gs://bucket/source_assets/1/uploads/uuid/video.mp4",
+        gcs_uri=f"gs://{config_service.GENMEDIA_BUCKET}/source_assets/1/uploads/uuid/video.mp4",
         filename="video.mp4",
         mime_type="video/mp4",
         size=50000,
@@ -808,7 +815,7 @@ async def test_finalize_direct_upload_video_and_audio(
         id=103,
         workspace_id=1,
         user_id=sample_user.id,
-        gcs_uri="gs://bucket/source_assets/1/uploads/uuid/audio.mp3",
+        gcs_uri=f"gs://{config_service.GENMEDIA_BUCKET}/source_assets/1/uploads/uuid/audio.mp3",
         original_filename="audio.mp3",
         file_hash="hash103",
         mime_type=MimeTypeEnum.AUDIO_MPEG,
@@ -817,7 +824,7 @@ async def test_finalize_direct_upload_video_and_audio(
 
     audio_dto = FinalizeSourceAssetUploadDto(
         workspace_id=1,
-        gcs_uri="gs://bucket/source_assets/1/uploads/uuid/audio.mp3",
+        gcs_uri=f"gs://{config_service.GENMEDIA_BUCKET}/source_assets/1/uploads/uuid/audio.mp3",
         filename="audio.mp3",
         mime_type="audio/mp3",
         size=30000,
@@ -830,11 +837,13 @@ async def test_finalize_direct_upload_video_and_audio(
 async def test_finalize_direct_upload_non_admin_scope_error(
     service, mock_dependencies, sample_user
 ):
-    mock_dependencies["gcs_service"].bucket_name = "bucket"
+    mock_dependencies["gcs_service"].bucket_name = (
+        config_service.GENMEDIA_BUCKET
+    )
 
     dto = FinalizeSourceAssetUploadDto(
         workspace_id=1,
-        gcs_uri="gs://bucket/source_assets/1/file.png",
+        gcs_uri=f"gs://{config_service.GENMEDIA_BUCKET}/source_assets/1/file.png",
         filename="file.png",
         mime_type="image/png",
         size=100,
@@ -914,7 +923,9 @@ async def test_finalize_direct_upload_generates_image_and_video_thumbnails(
     mock_dependencies["iam_signer"].generate_presigned_url.side_effect = (
         lambda u: f"https://signed/{u}"
     )
-    mock_dependencies["gcs_service"].bucket_name = "test-bucket"
+    mock_dependencies["gcs_service"].bucket_name = (
+        config_service.GENMEDIA_BUCKET
+    )
     mock_dependencies["repo"].create.side_effect = (
         lambda model: model.model_copy(update={"id": 91})
     )
@@ -923,14 +934,15 @@ async def test_finalize_direct_upload_generates_image_and_video_thumbnails(
         "src.source_assets.source_asset_service."
         "generate_image_thumbnail_from_gcs"
     )
+    bucket = config_service.GENMEDIA_BUCKET
     expected_img_thumb = (
-        "gs://test-bucket/source_assets/1/uploads/pic_thumbnail.webp"
+        f"gs://{bucket}/source_assets/1/uploads/pic_thumbnail.webp"
     )
     with patch(thumb_fn, return_value=expected_img_thumb) as mock_img_thumb:
         img_res = await service.finalize_direct_upload(
             FinalizeSourceAssetUploadDto(
                 workspace_id=1,
-                gcs_uri="gs://test-bucket/source_assets/1/uploads/pic.png",
+                gcs_uri=f"gs://{bucket}/source_assets/1/uploads/pic.png",
                 filename="pic.png",
                 mime_type="image/png",
                 size=1024,
@@ -939,7 +951,7 @@ async def test_finalize_direct_upload_generates_image_and_video_thumbnails(
         )
     mock_img_thumb.assert_called_once_with(
         mock_dependencies["gcs_service"],
-        "gs://test-bucket/source_assets/1/uploads/pic.png",
+        f"gs://{bucket}/source_assets/1/uploads/pic.png",
     )
     assert img_res.thumbnail_gcs_uri == expected_img_thumb
 
@@ -948,13 +960,13 @@ async def test_finalize_direct_upload_generates_image_and_video_thumbnails(
         "generate_video_thumbnail_from_gcs"
     )
     expected_vid_thumb = (
-        "gs://test-bucket/source_assets/1/uploads/vid_thumbnail.jpg"
+        f"gs://{bucket}/source_assets/1/uploads/vid_thumbnail.jpg"
     )
     with patch(vid_thumb_fn, return_value=expected_vid_thumb) as mock_vid_thumb:
         vid_res = await service.finalize_direct_upload(
             FinalizeSourceAssetUploadDto(
                 workspace_id=1,
-                gcs_uri="gs://test-bucket/source_assets/1/uploads/vid.mp4",
+                gcs_uri=f"gs://{bucket}/source_assets/1/uploads/vid.mp4",
                 filename="vid.mp4",
                 mime_type="video/mp4",
                 size=2048,
@@ -963,7 +975,7 @@ async def test_finalize_direct_upload_generates_image_and_video_thumbnails(
         )
     mock_vid_thumb.assert_called_once_with(
         mock_dependencies["gcs_service"],
-        "gs://test-bucket/source_assets/1/uploads/vid.mp4",
+        f"gs://{bucket}/source_assets/1/uploads/vid.mp4",
     )
     assert vid_res.thumbnail_gcs_uri == expected_vid_thumb
 
@@ -975,7 +987,8 @@ async def test_finalize_direct_upload_thumbnail_failure_is_nonfatal(
     mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
         "https://signed.url"
     )
-    mock_dependencies["gcs_service"].bucket_name = "test-bucket"
+    bucket = config_service.GENMEDIA_BUCKET
+    mock_dependencies["gcs_service"].bucket_name = bucket
     mock_dependencies["repo"].create.side_effect = (
         lambda model: model.model_copy(update={"id": 92})
     )
@@ -986,7 +999,7 @@ async def test_finalize_direct_upload_thumbnail_failure_is_nonfatal(
     img_res = await service.finalize_direct_upload(
         FinalizeSourceAssetUploadDto(
             workspace_id=1,
-            gcs_uri="gs://test-bucket/source_assets/1/uploads/pic.png",
+            gcs_uri=f"gs://{bucket}/source_assets/1/uploads/pic.png",
             filename="pic.png",
             mime_type="image/png",
             size=1024,
@@ -1002,7 +1015,7 @@ async def test_finalize_direct_upload_thumbnail_failure_is_nonfatal(
     vid_res = await service.finalize_direct_upload(
         FinalizeSourceAssetUploadDto(
             workspace_id=1,
-            gcs_uri="gs://test-bucket/source_assets/1/uploads/clip.mp4",
+            gcs_uri=f"gs://{bucket}/source_assets/1/uploads/clip.mp4",
             filename="clip.mp4",
             mime_type="video/mp4",
             size=4096,
@@ -1047,15 +1060,16 @@ async def test_upload_asset_image_thumbnail_failure_is_nonfatal(
 async def test_upload_asset_upscaled_image_generates_thumbnail_from_gcs(
     service, mock_dependencies, sample_user
 ):
+    bucket = config_service.GENMEDIA_BUCKET
     mock_dependencies["repo"].find_by_hash.return_value = None
     mock_dependencies["gcs_service"].store_to_gcs.return_value = (
-        "gs://bucket/orig.png"
+        f"gs://{bucket}/orig.png"
     )
     mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
         "https://signed.url"
     )
     mock_upscaled = MagicMock()
-    mock_upscaled.image.gcs_uri = "gs://bucket/upscaled.png"
+    mock_upscaled.image.gcs_uri = f"gs://{bucket}/upscaled.png"
     mock_dependencies["imagen_service"].upscale_image.return_value = (
         mock_upscaled
     )
@@ -1069,7 +1083,7 @@ async def test_upload_asset_upscaled_image_generates_thumbnail_from_gcs(
     )
     with patch(
         thumb_fn,
-        return_value="gs://bucket/upscaled_thumbnail.webp",
+        return_value=f"gs://{bucket}/upscaled_thumbnail.webp",
     ) as mock_thumb_from_gcs:
         res = await service.upload_asset(
             user=sample_user,
@@ -1081,10 +1095,10 @@ async def test_upload_asset_upscaled_image_generates_thumbnail_from_gcs(
         )
 
     assert res.id == 94
-    assert res.thumbnail_gcs_uri == "gs://bucket/upscaled_thumbnail.webp"
+    assert res.thumbnail_gcs_uri == f"gs://{bucket}/upscaled_thumbnail.webp"
     mock_thumb_from_gcs.assert_called_once_with(
         mock_dependencies["gcs_service"],
-        "gs://bucket/upscaled.png",
+        f"gs://{bucket}/upscaled.png",
     )
     mock_dependencies["gcs_service"].store_to_gcs.assert_called_once()
 
@@ -1096,7 +1110,8 @@ async def test_finalize_direct_upload_skips_oversize_thumbnail_and_reloads_blob(
     mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
         "https://signed.url"
     )
-    mock_dependencies["gcs_service"].bucket_name = "test-bucket"
+    bucket = config_service.GENMEDIA_BUCKET
+    mock_dependencies["gcs_service"].bucket_name = bucket
     mock_dependencies["repo"].create.side_effect = (
         lambda model: model.model_copy(update={"id": 95})
     )
@@ -1116,7 +1131,7 @@ async def test_finalize_direct_upload_skips_oversize_thumbnail_and_reloads_blob(
         img_res = await service.finalize_direct_upload(
             FinalizeSourceAssetUploadDto(
                 workspace_id=1,
-                gcs_uri="gs://test-bucket/source_assets/1/uploads/huge.png",
+                gcs_uri=f"gs://{bucket}/source_assets/1/uploads/huge.png",
                 filename="huge.png",
                 mime_type="image/png",
                 size=1024,
@@ -1137,7 +1152,7 @@ async def test_finalize_direct_upload_skips_oversize_thumbnail_and_reloads_blob(
     vid_res = await service.finalize_direct_upload(
         FinalizeSourceAssetUploadDto(
             workspace_id=1,
-            gcs_uri="gs://test-bucket/source_assets/1/uploads/huge.mp4",
+            gcs_uri=f"gs://{bucket}/source_assets/1/uploads/huge.mp4",
             filename="huge.mp4",
             mime_type="video/mp4",
             size=MAX_INLINE_THUMBNAIL_BYTES + 4096,
@@ -1200,7 +1215,8 @@ async def test_finalize_direct_upload_persists_validated_folder_id(
     mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
         "https://signed.url"
     )
-    mock_dependencies["gcs_service"].bucket_name = "test-bucket"
+    bucket = config_service.GENMEDIA_BUCKET
+    mock_dependencies["gcs_service"].bucket_name = bucket
     mock_dependencies["repo"].create.side_effect = (
         lambda model: model.model_copy(update={"id": 96})
     )
@@ -1217,7 +1233,7 @@ async def test_finalize_direct_upload_persists_validated_folder_id(
         res = await service.finalize_direct_upload(
             FinalizeSourceAssetUploadDto(
                 workspace_id=1,
-                gcs_uri="gs://test-bucket/source_assets/1/uploads/foldered.png",
+                gcs_uri=f"gs://{bucket}/source_assets/1/uploads/foldered.png",
                 filename="foldered.png",
                 mime_type="image/png",
                 size=1024,
@@ -1324,12 +1340,13 @@ async def test_create_from_gcs_uri_video_sanitizes_filename(
     monkeypatch,
 ):
     monkeypatch.chdir(tmp_path)
+    bucket = config_service.GENMEDIA_BUCKET
     mock_dependencies["gcs_service"].download_bytes_from_gcs.return_value = (
         b"dummy_video_bytes"
     )
     mock_dependencies["repo"].find_by_hash.return_value = None
     mock_dependencies["gcs_service"].upload_file_to_gcs.return_value = (
-        "gs://bucket/out.mp4"
+        f"gs://{bucket}/out.mp4"
     )
     mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
         "https://signed.url"
@@ -1339,6 +1356,24 @@ async def test_create_from_gcs_uri_video_sanitizes_filename(
     )
     mock_thumb.return_value = None
 
+    # Traversal attempts are rejected before downloading from GCS
+    empty_res_1 = MagicMock()
+    empty_res_1.all.return_value = []
+    empty_res_2 = MagicMock()
+    empty_res_2.all.return_value = []
+    mock_dependencies["repo"].db.execute = AsyncMock(
+        side_effect=[empty_res_1, empty_res_2]
+    )
+    with pytest.raises(HTTPException) as exc:
+        await service.create_from_gcs_uri(
+            user=sample_user,
+            workspace_id=1,
+            gcs_uri=f"gs://{bucket}/source_assets/{sample_user.id}/sub/../evil.mp4",
+        )
+    assert exc.value.status_code == 403
+    mock_dependencies["gcs_service"].download_bytes_from_gcs.assert_not_called()
+
+    # Valid authorized URI sanitizes/isolates filename strictly inside temp/source_assets
     with patch.object(
         service,
         "_get_and_validate_aspect_ratio",
@@ -1347,19 +1382,19 @@ async def test_create_from_gcs_uri_video_sanitizes_filename(
         res = await service.create_from_gcs_uri(
             user=sample_user,
             workspace_id=1,
-            gcs_uri="gs://input/sub\\..\\evil.mp4",
+            gcs_uri=f"gs://{bucket}/source_assets/{sample_user.id}/uploads/clip.mp4",
         )
 
     assert res.id == 202
     upload_call = mock_dependencies["gcs_service"].upload_file_to_gcs.call_args
     local_path = Path(upload_call.kwargs["local_path"])
-    assert local_path.name == "evil.mp4"
+    assert local_path.name == "clip.mp4"
     assert (tmp_path / "temp" / "source_assets").resolve() in (
         local_path.resolve().parents
     )
-    assert upload_call.kwargs["destination_blob_name"].endswith("/evil.mp4")
+    assert upload_call.kwargs["destination_blob_name"].endswith("/clip.mp4")
     created_asset = mock_dependencies["repo"].create.call_args.args[0]
-    assert created_asset.original_filename == "evil.mp4"
+    assert created_asset.original_filename == "clip.mp4"
 
 
 def test_resolve_safe_temp_path_rejects_symlink_escape(tmp_path):
@@ -1431,7 +1466,8 @@ async def test_generate_signed_upload_url_sanitizes_filename(
 async def test_finalize_direct_upload_sanitizes_original_filename(
     service, mock_dependencies, sample_user, raw_filename, expected_original
 ):
-    mock_dependencies["gcs_service"].bucket_name = "test-bucket"
+    bucket = config_service.GENMEDIA_BUCKET
+    mock_dependencies["gcs_service"].bucket_name = bucket
     mock_dependencies["iam_signer"].generate_presigned_url.return_value = (
         "https://signed.url"
     )
@@ -1447,7 +1483,7 @@ async def test_finalize_direct_upload_sanitizes_original_filename(
     res = await service.finalize_direct_upload(
         FinalizeSourceAssetUploadDto(
             workspace_id=1,
-            gcs_uri="gs://test-bucket/source_assets/1/uploads/uuid/evil.png",
+            gcs_uri=f"gs://{bucket}/source_assets/1/uploads/uuid/evil.png",
             filename=raw_filename,
             mime_type="image/png",
             size=1024,

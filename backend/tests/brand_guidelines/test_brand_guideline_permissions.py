@@ -302,8 +302,7 @@ def test_finalize_upload_endpoint_blocks_cross_bucket_confused_deputy(
             },
         )
 
-    assert response.status_code == 400
-    assert response.json()["detail"] == "Invalid GCS URI path."
+    assert response.status_code == 422
     real_service.repo.create.assert_not_awaited()
     real_service.iam_signer_credentials.generate_presigned_url.assert_not_called()
     test_app.state.executor.submit.assert_not_called()

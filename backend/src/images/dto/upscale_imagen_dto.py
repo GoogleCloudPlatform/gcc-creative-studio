@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 from typing import Literal
 
 from pydantic import Field, field_validator
@@ -22,6 +23,7 @@ from src.common.base_dto import (
     GenerationModelEnum,
     MimeTypeEnum,
 )
+from src.common.storage_service import validate_app_gcs_uri
 
 
 class UpscaleImagenDto(BaseDto):
@@ -97,6 +99,32 @@ class UpscaleImagenDto(BaseDto):
         if value not in valid_mime_types:
             raise ValueError("Invalid mime type for imagen.")
         return value
+
+    @field_validator("user_image")
+    @classmethod
+    def validate_user_image(cls, value: str) -> str:
+        """Preserves base64/data URIs while validating gs:// URIs at boundary."""
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Image input is required.")
+        stripped = value.strip()
+        lower = stripped.lower()
+        if lower.startswith("gs://"):
+            if not value.startswith("gs://") or value != stripped:
+                raise ValueError("Invalid or disallowed GCS URI.")
+            return validate_app_gcs_uri(value)
+        if lower.startswith("data:"):
+            return stripped
+        if lower.startswith(("http://", "https://")):
+            raise ValueError(
+                "HTTP/HTTPS image URIs are not supported for upscaling."
+            )
+        if "://" in stripped or re.match(
+            r"^[a-zA-Z][a-zA-Z0-9+.-]*:", stripped
+        ):
+            raise ValueError(
+                "Only gs:// GCS URIs or base64 image payloads are supported."
+            )
+        return stripped
 
     @field_validator("image_preservation_factor")
     def validate_imagen_preservation_factor(

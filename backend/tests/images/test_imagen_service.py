@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from PIL import Image as PILImage
+from pydantic import ValidationError
 
 from src.common.base_dto import AspectRatioEnum, GenerationModelEnum
 from src.common.schema.media_item_model import (
@@ -29,6 +30,7 @@ from src.common.schema.media_item_model import (
     MediaItemModel,
     MimeTypeEnum,
 )
+from src.config.config_service import config_service
 from src.galleries.revision_lineage import RevisionLineage
 from src.images.dto.create_imagen_dto import CreateImagenDto
 from src.images.dto.upscale_imagen_dto import UpscaleImagenDto
@@ -69,7 +71,8 @@ def fixture_mock_gemini_service():
 
 
 @pytest.fixture(name="mock_gcs_service")
-def fixture_mock_gcs_service():
+def fixture_mock_gcs_service(monkeypatch):
+    monkeypatch.setattr(config_service, "GENMEDIA_BUCKET", "test-bucket")
     service = MagicMock()
     service.download_bytes_from_gcs.return_value = b"fake_bytes"
     service.store_to_gcs.return_value = "gs://bucket/uploaded.png"
@@ -476,7 +479,15 @@ class TestImagenServiceMethods:
     async def test_upscale_image_rejects_disallowed_or_malformed_user_image(
         self, imagen_service, bad_user_image
     ):
-        request_dto = UpscaleImagenDto(
+        if bad_user_image != "not-valid-base64!!!":
+            with pytest.raises(ValidationError):
+                UpscaleImagenDto(
+                    user_image=bad_user_image,
+                    upscale_factor="x2",
+                    generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
+                )
+
+        request_dto = UpscaleImagenDto.model_construct(
             user_image=bad_user_image,
             upscale_factor="x2",
             generation_model=GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
@@ -1027,17 +1038,21 @@ def test_process_image_in_background_sync_with_upscale(
         mock_gemini_service_class.return_value = mock_gemini_service
 
         mock_gcs = AsyncMock()
-        mock_gcs.bucket_name = "test-bucket"
+        mock_gcs.bucket_name = config_service.GENMEDIA_BUCKET
         mock_gcs_class.return_value = mock_gcs
 
         mock_result = MagicMock()
-        mock_result.image.gcs_uri = "gs://b/generated.png"
+        mock_result.image.gcs_uri = (
+            f"gs://{config_service.GENMEDIA_BUCKET}/generated.png"
+        )
         mock_result.image.mime_type = MimeTypeEnum.IMAGE_PNG
         mock_gemini_gen.return_value = (mock_result, None)
 
         # Mock upscale result
         mock_upscale_result = MagicMock()
-        mock_upscale_result.image.gcs_uri = "gs://b/upscaled.png"
+        mock_upscale_result.image.gcs_uri = (
+            f"gs://{config_service.GENMEDIA_BUCKET}/upscaled.png"
+        )
         mock_upscale_method.return_value = mock_upscale_result
 
         _process_image_in_background(
@@ -1050,7 +1065,10 @@ def test_process_image_in_background_sync_with_upscale(
         mock_media_repo.update.assert_called_once()
         args, kwargs = mock_media_repo.update.call_args
         update_data = args[1]
-        assert "gs://b/upscaled.png" in update_data["gcs_uris"]
+        assert (
+            f"gs://{config_service.GENMEDIA_BUCKET}/upscaled.png"
+            in update_data["gcs_uris"]
+        )
 
 
 @patch("src.images.imagen_service.generate_image_thumbnail_from_gcs")
@@ -1882,7 +1900,9 @@ def test_process_upload_upscale_in_background_sync(
         existing_asset.workspace_id = 1
         existing_asset.deleted_at = None
         existing_asset.scope = "private"
-        existing_asset.gcs_uri = "gs://bucket/original.png"
+        existing_asset.gcs_uri = (
+            f"gs://{config_service.GENMEDIA_BUCKET}/original.png"
+        )
         mock_sa_repo.get_by_id.return_value = existing_asset
 
         # Call the worker
@@ -1890,7 +1910,7 @@ def test_process_upload_upscale_in_background_sync(
             media_item_id=333,
             workspace_id=1,
             user=sample_user,
-            gcs_uri="gs://bucket/original.png",
+            gcs_uri=f"gs://{config_service.GENMEDIA_BUCKET}/original.png",
             file_bytes=None,
             filename=None,
             upscale_factor="x4",
@@ -1960,7 +1980,9 @@ def test_process_upload_upscale_in_background_metadata_uses_configured_model(
         existing_asset.workspace_id = 1
         existing_asset.deleted_at = None
         existing_asset.scope = "private"
-        existing_asset.gcs_uri = "gs://bucket/original.png"
+        existing_asset.gcs_uri = (
+            f"gs://{config_service.GENMEDIA_BUCKET}/original.png"
+        )
         existing_asset.titles = None
         existing_asset.descriptions = None
         existing_asset.original_filename = None
@@ -1977,7 +1999,7 @@ def test_process_upload_upscale_in_background_metadata_uses_configured_model(
             media_item_id=334,
             workspace_id=1,
             user=sample_user,
-            gcs_uri="gs://bucket/original.png",
+            gcs_uri=f"gs://{config_service.GENMEDIA_BUCKET}/original.png",
             file_bytes=None,
             filename=None,
             upscale_factor="x4",
@@ -1995,14 +2017,18 @@ def test_process_upload_upscale_in_background_metadata_uses_configured_model(
 
         # JPEG upload-upscale forwards image/jpeg to generate_media_metadata
         mock_gemini_service.generate_media_metadata.reset_mock()
-        existing_asset.gcs_uri = "gs://bucket/original.jpg"
+        existing_asset.gcs_uri = (
+            f"gs://{config_service.GENMEDIA_BUCKET}/original.jpg"
+        )
         existing_asset.mime_type = MimeTypeEnum.IMAGE_JPEG
-        mock_result.image.gcs_uri = "gs://bucket/upscaled.jpg"
+        mock_result.image.gcs_uri = (
+            f"gs://{config_service.GENMEDIA_BUCKET}/upscaled.jpg"
+        )
         _process_upload_upscale_in_background(
             media_item_id=335,
             workspace_id=1,
             user=sample_user,
-            gcs_uri="gs://bucket/original.jpg",
+            gcs_uri=f"gs://{config_service.GENMEDIA_BUCKET}/original.jpg",
             file_bytes=None,
             filename=None,
             upscale_factor="x4",
@@ -4373,12 +4399,13 @@ class TestImagenWorkersRejectUnauthorizedReferences:
     def test_upload_upscale_worker_allows_system_asset_and_coerces_str_id(
         self, sample_user
     ):
+        bucket = config_service.GENMEDIA_BUCKET
         system_asset = MagicMock(
             id=777,
             workspace_id=999,
             scope="system",
             deleted_at=None,
-            gcs_uri="gs://b/system.png",
+            gcs_uri=f"gs://{bucket}/system.png",
             titles=["System asset"],
             descriptions=["Authorized system image"],
             original_filename="system.png",
@@ -4386,7 +4413,7 @@ class TestImagenWorkersRejectUnauthorizedReferences:
         media_repo = AsyncMock()
         sa_repo = AsyncMock(get_by_id=AsyncMock(return_value=system_asset))
         imagen_inst = AsyncMock()
-        upscale_img = MagicMock(gcs_uri="gs://b/upscaled.png")
+        upscale_img = MagicMock(gcs_uri=f"gs://{bucket}/upscaled.png")
         imagen_inst.upscale_image.return_value = MagicMock(image=upscale_img)
         with patch.multiple(
             "src.images.imagen_service",
@@ -4398,7 +4425,7 @@ class TestImagenWorkersRejectUnauthorizedReferences:
             IamSignerCredentials=MagicMock(),
             GeminiService=MagicMock(),
             generate_image_thumbnail_from_gcs=MagicMock(
-                return_value="gs://b/thumb.png"
+                return_value=f"gs://{bucket}/thumb.png"
             ),
         ):
             _process_upload_upscale_in_background(
@@ -4415,7 +4442,7 @@ class TestImagenWorkersRejectUnauthorizedReferences:
 
         sa_repo.get_by_id.assert_awaited_once_with(777)
         upscale_dto = imagen_inst.upscale_image.call_args.args[0]
-        assert upscale_dto.user_image == "gs://b/system.png"
+        assert upscale_dto.user_image == f"gs://{bucket}/system.png"
         assert media_repo.update.call_args.args[1]["status"] == (
             JobStatusEnum.COMPLETED
         )
@@ -4870,22 +4897,31 @@ class TestUpscaleSecurity:
 
     @pytest.mark.anyio
     async def test_upscale_image_rejects_foreign_bucket_and_unauthorized_gcs_uri(
-        self, imagen_service, mock_media_repo, sample_user
+        self, imagen_service, mock_media_repo, sample_user, monkeypatch
     ):
+        monkeypatch.setattr(config_service, "GENMEDIA_BUCKET", "app-bucket")
         imagen_service.gcs_service.bucket_name = "app-bucket"
 
-        # 1. Foreign bucket rejected
+        # 1. Foreign bucket rejected at DTO boundary and service defense-in-depth
+        with pytest.raises(ValidationError):
+            UpscaleImagenDto(user_image="gs://victim-bucket/secret.png")
         with pytest.raises(HTTPException) as exc_foreign:
             await imagen_service.upscale_image_for_user(
-                UpscaleImagenDto(user_image="gs://victim-bucket/secret.png"),
+                UpscaleImagenDto.model_construct(
+                    user_image="gs://victim-bucket/secret.png"
+                ),
                 user=sample_user,
             )
         assert exc_foreign.value.status_code == 403
 
-        # 2. HTTP/HTTPS SSRF URI rejected
+        # 2. HTTP/HTTPS SSRF URI rejected at DTO boundary and service layer
+        with pytest.raises(ValidationError):
+            UpscaleImagenDto(user_image="https://example.com/secret.png")
         with pytest.raises(ValueError, match="HTTP/HTTPS"):
             await imagen_service.upscale_image_for_user(
-                UpscaleImagenDto(user_image="https://example.com/secret.png"),
+                UpscaleImagenDto.model_construct(
+                    user_image="https://example.com/secret.png"
+                ),
                 user=sample_user,
             )
 
@@ -4950,22 +4986,30 @@ class TestUpscaleSecurity:
             "gs://app-bucket/dir//img.png",
             "gs://app-bucket/",
         ):
+            with pytest.raises(ValidationError):
+                UpscaleImagenDto(user_image=bad_uri)
             with pytest.raises(HTTPException) as exc_bad_path:
                 await imagen_service.upscale_image_for_user(
-                    UpscaleImagenDto(user_image=bad_uri),
+                    UpscaleImagenDto.model_construct(user_image=bad_uri),
                     user=sample_user,
                 )
             assert exc_bad_path.value.status_code == 400
 
         # 7. Uppercase GS://, whitespace/empty input, null workspace_id, unconfigured bucket
+        with pytest.raises(ValidationError):
+            UpscaleImagenDto(user_image="GS://app-bucket/img.png")
         with pytest.raises(ValueError, match="lowercase gs://"):
             await imagen_service.upscale_image_for_user(
-                UpscaleImagenDto(user_image="GS://app-bucket/img.png"),
+                UpscaleImagenDto.model_construct(
+                    user_image="GS://app-bucket/img.png"
+                ),
                 user=sample_user,
             )
+        with pytest.raises(ValidationError):
+            UpscaleImagenDto(user_image="   ")
         with pytest.raises(ValueError, match="Image input is required"):
             await imagen_service.upscale_image_for_user(
-                UpscaleImagenDto(user_image="   "),
+                UpscaleImagenDto.model_construct(user_image="   "),
                 user=sample_user,
             )
 
@@ -4993,8 +5037,9 @@ class TestUpscaleSecurity:
 
     @pytest.mark.anyio
     async def test_upscale_image_allows_authorized_media_and_system_asset(
-        self, imagen_service, mock_media_repo, sample_user
+        self, imagen_service, mock_media_repo, sample_user, monkeypatch
     ):
+        monkeypatch.setattr(config_service, "GENMEDIA_BUCKET", "app-bucket")
         imagen_service.gcs_service.bucket_name = "app-bucket"
 
         # 1. SYSTEM SourceAsset allowed without WorkspaceAuth
@@ -5211,11 +5256,12 @@ class TestUpscaleSecurity:
             ) as mock_ws_auth,
         ):
             mock_media_repo = AsyncMock()
+            bucket = config_service.GENMEDIA_BUCKET
             mock_media_repo.get_by_id.return_value = MagicMock(
                 id=403,
                 workspace_id=99,
                 deleted_at=None,
-                gcs_uris=["gs://bucket/shared_media.png"],
+                gcs_uris=[f"gs://{bucket}/shared_media.png"],
                 original_gcs_uris=[],
                 titles=["Shared"],
                 descriptions=["Shared desc"],
@@ -5224,7 +5270,7 @@ class TestUpscaleSecurity:
             mock_source_asset_repo_class.return_value = AsyncMock()
             mock_imagen_inst = AsyncMock()
             mock_imagen_inst.upscale_image.return_value = MagicMock(
-                image=MagicMock(gcs_uri="gs://bucket/upscaled_shared.png")
+                image=MagicMock(gcs_uri=f"gs://{bucket}/upscaled_shared.png")
             )
             mock_imagen_service_class.return_value = mock_imagen_inst
 
@@ -5245,7 +5291,9 @@ class TestUpscaleSecurity:
         assert mock_media_repo.update.call_args.args[0] == 707
         update_payload = mock_media_repo.update.call_args.args[1]
         assert update_payload["status"] == JobStatusEnum.COMPLETED
-        assert update_payload["gcs_uris"] == ["gs://bucket/upscaled_shared.png"]
+        assert update_payload["gcs_uris"] == [
+            f"gs://{bucket}/upscaled_shared.png"
+        ]
         assert update_payload["source_media_items"][0]["media_item_id"] == 403
 
     @pytest.mark.anyio
@@ -5353,12 +5401,13 @@ class TestUpscaleSecurity:
                     return_value="gs://bucket/thumb.webp",
                 ),
             ):
+                bucket = config_service.GENMEDIA_BUCKET
                 mr_cls.return_value = AsyncMock()
                 sar = AsyncMock()
                 sar_cls.return_value = sar
                 is_inst = AsyncMock()
                 is_inst.upscale_image.return_value = MagicMock(
-                    image=MagicMock(gcs_uri="gs://bucket/up.png")
+                    image=MagicMock(gcs_uri=f"gs://{bucket}/up.png")
                 )
                 is_cls.return_value = is_inst
 
@@ -5368,7 +5417,7 @@ class TestUpscaleSecurity:
                     deleted_at=None,
                     scope="private",
                     mime_type=MimeTypeEnum.IMAGE_JPEG,
-                    gcs_uri="gs://test-bucket/photo.jpg",
+                    gcs_uri=f"gs://{bucket}/photo.jpg",
                     titles=["T"],
                     descriptions=["D"],
                     original_filename="photo.jpg",
@@ -5397,7 +5446,7 @@ class TestUpscaleSecurity:
                     deleted_at=None,
                     scope="private",
                     mime_type=MimeTypeEnum.IMAGE_WEBP,
-                    gcs_uri="gs://test-bucket/legacy.webp",
+                    gcs_uri=f"gs://{bucket}/legacy.webp",
                     titles=["W"],
                     descriptions=["D"],
                     original_filename="legacy.webp",
@@ -5427,7 +5476,7 @@ class TestUpscaleSecurity:
                     deleted_at=None,
                     scope="private",
                     mime_type=MimeTypeEnum.IMAGE_JPEG,
-                    gcs_uri="gs://bucket/source_assets/1/originals/abc.png",
+                    gcs_uri=f"gs://{bucket}/source_assets/1/originals/abc.png",
                     titles=["Legacy"],
                     descriptions=["D"],
                     original_filename="abc.jpg",

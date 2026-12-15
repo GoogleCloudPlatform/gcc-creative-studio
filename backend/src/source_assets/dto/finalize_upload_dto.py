@@ -15,6 +15,7 @@
 from pydantic import Field
 
 from src.common.base_dto import AspectRatioEnum, BaseDto
+from src.common.storage_service import AppGcsUri
 from src.source_assets.schema.source_asset_model import (
     AssetScopeEnum,
     AssetTypeEnum,
@@ -25,7 +26,7 @@ class FinalizeSourceAssetUploadDto(BaseDto):
     """Request DTO to complete asset registration after successful GCS upload."""
 
     workspace_id: int = Field(description="The target workspace ID.")
-    gcs_uri: str = Field(
+    gcs_uri: AppGcsUri = Field(
         description="The gs:// path where the file was uploaded."
     )
     filename: str = Field(description="The original filename of the asset.")

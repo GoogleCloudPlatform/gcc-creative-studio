@@ -13,6 +13,8 @@
 # limitations under the License.
 """Canonical frontend mutation payloads used by API DTO contract tests."""
 
+from src.config.config_service import config_service
+
 CANONICAL_BROWSER_PAYLOADS: list[tuple[str, str, dict]] = [
     ("POST", "/api/workbench/render", {"timeline_id": 7}),
     (
@@ -275,7 +277,7 @@ CANONICAL_BROWSER_PAYLOADS: list[tuple[str, str, dict]] = [
         "/api/brand-guidelines/finalize-upload",
         {
             "workspace_id": 1,
-            "gcs_uri": "gs://b/brand.pdf",
+            "gcs_uri": f"gs://{config_service.GENMEDIA_BUCKET}/brand.pdf",
             "name": "Brand Book",
             "original_filename": "brand.pdf",
         },
@@ -296,7 +298,7 @@ CANONICAL_BROWSER_PAYLOADS: list[tuple[str, str, dict]] = [
         {
             "workspaceId": 1,
             "folderId": 3,
-            "gcsUri": "gs://b/photo.png",
+            "gcsUri": f"gs://{config_service.GENMEDIA_BUCKET}/photo.png",
             "filename": "photo.png",
             "mimeType": "image/png",
             "size": 2048,

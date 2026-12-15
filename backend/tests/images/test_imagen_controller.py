@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from src.auth.auth_guard import get_current_user
 from src.common.base_dto import GenerationModelEnum
 from src.common.schema.media_item_model import JobStatusEnum, MimeTypeEnum
+from src.config.config_service import config_service
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
 from src.images.imagen_controller import router
 from src.images.imagen_service import ImagenService
@@ -314,7 +315,10 @@ def test_upscale_image_api_success(client, mock_service):
     )
     mock_service.upscale_image_for_user.return_value = mock_result
 
-    payload = {"user_image": "gs://b/i.png", "upscale_factor": "x2"}
+    payload = {
+        "user_image": f"gs://{config_service.GENMEDIA_BUCKET}/i.png",
+        "upscale_factor": "x2",
+    }
 
     response = client.post("/api/images/upscale-image", json=payload)
 
@@ -404,7 +408,10 @@ def test_upscale_image_api_http_exception(client, mock_service):
         detail="Upscale Failed",
     )
 
-    payload = {"user_image": "gs://b/i.png", "upscale_factor": "x2"}
+    payload = {
+        "user_image": f"gs://{config_service.GENMEDIA_BUCKET}/i.png",
+        "upscale_factor": "x2",
+    }
 
     response = client.post("/api/images/upscale-image", json=payload)
 
@@ -440,14 +447,20 @@ def test_upscale_image_api_value_error(client, mock_service):
     mock_service.upscale_image_for_user.side_effect = ValueError(
         "Upscale Invalid"
     )
-    payload = {"user_image": "gs://b/i.png", "upscale_factor": "x2"}
+    payload = {
+        "user_image": f"gs://{config_service.GENMEDIA_BUCKET}/i.png",
+        "upscale_factor": "x2",
+    }
     response = client.post("/api/images/upscale-image", json=payload)
     assert response.status_code == 400
 
 
 def test_upscale_image_api_general_exception(client, mock_service):
     mock_service.upscale_image_for_user.side_effect = Exception("Upscale Crash")
-    payload = {"user_image": "gs://b/i.png", "upscale_factor": "x2"}
+    payload = {
+        "user_image": f"gs://{config_service.GENMEDIA_BUCKET}/i.png",
+        "upscale_factor": "x2",
+    }
     response = client.post("/api/images/upscale-image", json=payload)
     assert response.status_code == 500
 
@@ -513,15 +526,16 @@ def test_upscale_image_controller_passes_current_user(
         ),
     )
 
+    input_uri = f"gs://{config_service.GENMEDIA_BUCKET}/i.png"
     response = client.post(
         "/api/images/upscale-image",
-        json={"user_image": "gs://b/i.png", "upscale_factor": "x2"},
+        json={"user_image": input_uri, "upscale_factor": "x2"},
     )
 
     assert response.status_code == 200
     call_kwargs = mock_service.upscale_image_for_user.call_args.kwargs
     assert call_kwargs["user"] == mock_user
-    assert call_kwargs["request_dto"].user_image == "gs://b/i.png"
+    assert call_kwargs["request_dto"].user_image == input_uri
 
 
 def test_upload_upscale_maps_value_error_to_400(client, mock_service):

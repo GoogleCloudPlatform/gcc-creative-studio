@@ -15,6 +15,8 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.common.storage_service import AppGcsUri
+
 
 class FinalizeUploadDto(BaseModel):
     """Request body to finalize an upload and start processing."""
@@ -30,7 +32,7 @@ class FinalizeUploadDto(BaseModel):
         None,
         description="The ID of the workspace to associate the guideline with.",
     )
-    gcs_uri: str = Field(
+    gcs_uri: AppGcsUri = Field(
         description="The GCS URI of the successfully uploaded PDF file.",
     )
     original_filename: str = Field(
