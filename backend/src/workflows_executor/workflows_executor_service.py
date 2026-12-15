@@ -1192,11 +1192,14 @@ class WorkflowsExecutorService:
         except ValueError:
             video_model = None
 
-        resolution = (
-            "1K"
-            if video_model and video_model.is_gemini_omni_model
-            else request.config.resolution
-        )
+        resolution = request.config.resolution
+        if video_model:
+            supported = video_model.supported_video_resolutions
+            if len(supported) == 1:
+                resolution = supported[0]
+            elif resolution and resolution not in supported:
+                # Clamp to the highest tier the model supports (e.g. Lite 4K -> 2K).
+                resolution = supported[-1]
 
         mapped_source_video = self._map_to_asset_reference(
             getattr(request.inputs, "source_video", None)
@@ -1374,6 +1377,7 @@ class WorkflowsExecutorService:
             "generation_model": request.config.model,
             "aspect_ratio": request.config.aspect_ratio or "16:9",
             "resolution": resolution,
+            "generate_audio": request.config.generate_audio,
             "use_brand_guidelines": request.config.brand_guidelines,
             "reference_images": reference_images,
             "source_media_items": media_items,

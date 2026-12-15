@@ -1108,3 +1108,30 @@ def test_generate_video_step_supports_source_video_multi_video_and_legacy_audio(
         step="legacy_audio", output="generated_audio"
     )
     assert isinstance(step.inputs.input_video, list)
+
+
+def test_generate_video_settings_defaults():
+    """Verify GenerateVideoSettings defaults generate_audio to False and resolution to 1K."""
+    settings = GenerateVideoSettings(model="veo-3.1-generate-001")
+    assert settings.generate_audio is False
+    assert settings.resolution == "1K"
+
+
+@pytest.mark.parametrize("resolution", ["1K", "2K", "4K"])
+def test_generate_video_settings_accepts_valid_resolution_and_audio_true(
+    resolution,
+):
+    """Verify GenerateVideoSettings accepts valid resolutions and generate_audio=True."""
+    settings = GenerateVideoSettings(
+        model="veo-3.1-generate-001",
+        resolution=resolution,
+        generate_audio=True,
+    )
+    assert settings.resolution == resolution
+    assert settings.generate_audio is True
+
+
+def test_generate_video_settings_rejects_invalid_resolution():
+    """Verify GenerateVideoSettings rejects unsupported resolution values."""
+    with pytest.raises(ValidationError):
+        GenerateVideoSettings(model="veo-3.1-generate-001", resolution="8K")
