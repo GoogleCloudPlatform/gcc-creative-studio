@@ -84,6 +84,7 @@ MAX_ASSIGNMENTS_PER_STEP = 50
 MAX_SOURCE_BYTES = 128 * 1024
 MAX_STEP_ID_LENGTH = 128
 MAX_HTTP_TIMEOUT_SECONDS = 1800
+MAX_EXPRESSION_LENGTH = 400
 _YAML_LINE_WIDTH = 4096
 
 PREDICATE_NAME = "is_transient"
@@ -536,7 +537,13 @@ def _escape_literal_string(value: str) -> str:
     if "${" not in value:
         return value
     parts = [json.dumps(part, ensure_ascii=False) for part in value.split("${")]
-    return "${" + ' + "$" + "{" + '.join(parts) + "}"
+    escaped = "${" + ' + "$" + "{" + '.join(parts) + "}"
+    if len(escaped) > MAX_EXPRESSION_LENGTH:
+        raise ValueError(
+            f"Escaped literal expression exceeds GCP Workflows' "
+            f"{MAX_EXPRESSION_LENGTH}-character expression limit."
+        )
+    return escaped
 
 
 def _escape_dict_key(key: Any) -> Any:

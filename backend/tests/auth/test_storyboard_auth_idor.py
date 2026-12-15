@@ -259,6 +259,16 @@ class TestStoryboardCreateAndUpdateReferenceAuth:
         assert exc_bool.value.status_code == 422
         ctx.storyboard_repo.create.assert_not_called()
 
+        for bad_str in ("++1", "+-42", "--1", "²"):
+            create_bad_str = StoryboardCreate(
+                workspace_id=10,
+                scenes=[{"first_frame_media_item_id": bad_str}],
+            )
+            with pytest.raises(HTTPException) as exc_bad_str:
+                await ctx.service.create_storyboard(create_bad_str, user=user)
+            assert exc_bad_str.value.status_code == 422
+        ctx.storyboard_repo.create.assert_not_called()
+
 
 class TestStoryboardEnrichAuth:
     """Presigning in _enrich_storyboard fails closed on unauthorized media."""

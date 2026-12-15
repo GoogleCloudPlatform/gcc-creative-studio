@@ -14,6 +14,7 @@
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from fastapi import Depends, HTTPException, status
@@ -89,7 +90,7 @@ def _add_positive_int(
     if strict_parse:
         if isinstance(value, str):
             stripped = value.strip()
-            if stripped and stripped.lstrip("+-").isdigit():
+            if re.fullmatch(r"[+-]?[0-9]+", stripped):
                 parsed = int(stripped)
                 if parsed > 0:
                     target.add(parsed)

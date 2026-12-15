@@ -26,10 +26,14 @@ from src.workflows.schema.workflow_model import (
     LoopInputs,
     LoopSettings,
     LoopStep,
+    ReferenceMediaOrAsset,
     StepOutputReference,
     UserInputStep,
 )
-from src.workflows.workflow_yaml_builder import build_workflow_yaml
+from src.workflows.workflow_yaml_builder import (
+    _linked_loop_entry,
+    build_workflow_yaml,
+)
 
 EXECUTOR_URL = "https://executor.example.com/api/workflows-executor"
 
@@ -159,3 +163,53 @@ def test_settings_config_and_loop_step_escape_literal_dollar_brace():
         loop_inputs["items_text"]
         == '${"a\\n" + "$" + "{" + "args.user_auth_header}"}'
     )
+
+
+def test_linked_items_loop_and_expression_length_limit():
+    user_in = UserInputStep(step_id="user_in")
+    loop_body = GenerateTextStep(
+        step_id="body_text",
+        inputs=GenerateTextInputs(
+            prompt=StepOutputReference(step="loop_1", output="current_item")
+        ),
+        settings=GenerateTextSettings(
+            model="gemini-4-hydrogen",
+            temperature=0.7,
+        ),
+    )
+    loop = LoopStep(
+        step_id="loop_1",
+        inputs=LoopInputs(
+            linked_items=[
+                ReferenceMediaOrAsset(
+                    previewUrl="https://example.com/${args.user_auth_header}",
+                    sourceAssetId=42,
+                )
+            ],
+            loop_ending=StepOutputReference(
+                step="body_text", output="loop_ending"
+            ),
+        ),
+        settings=LoopSettings(mode="linked_items"),
+    )
+    loop_yaml = build_workflow_yaml(
+        [user_in, loop, loop_body], executor_url=EXECUTOR_URL
+    )
+    bodies = _step_bodies(loop_yaml)
+    linked = bodies["loop_1"]["try"]["args"]["body"]["inputs"]["linked_items"]
+    assert linked == [{"sourceAssetId": 42}]
+    assert _linked_loop_entry(
+        {"sourceAssetId": "${args.user_auth_header}"}, frozenset()
+    ) == {"sourceAssetId": '${"" + "$" + "{" + "args.user_auth_header}"}'}
+
+    too_long = ("x" * 390) + "${args.token}"
+    long_step = GenerateTextStep(
+        step_id="step_long",
+        inputs=GenerateTextInputs(prompt=too_long),
+        settings=GenerateTextSettings(
+            model="gemini-4-hydrogen",
+            temperature=0.7,
+        ),
+    )
+    with pytest.raises(ValueError, match="400-character expression limit"):
+        build_workflow_yaml([user_in, long_step], executor_url=EXECUTOR_URL)
