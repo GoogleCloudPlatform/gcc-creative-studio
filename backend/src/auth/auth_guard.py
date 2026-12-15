@@ -109,7 +109,10 @@ def _allowed_google_access_token_audiences() -> set[str]:
     primary = (config_service.GOOGLE_TOKEN_AUDIENCE or "").strip()
     if primary:
         allowed.add(primary)
-    extra = os.getenv("GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES", "")
+    extra = os.environ.get(
+        "GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES",
+        config_service.GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES_STR,
+    )
     for item in extra.split(","):
         cleaned = item.strip()
         if cleaned:
@@ -290,7 +293,10 @@ async def get_current_user(
                 )
                 _raise_auth_service_unavailable(req_err)
 
-            if not decoded_token or "email" not in decoded_token:
+            if (
+                not isinstance(decoded_token, dict)
+                or "email" not in decoded_token
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Invalid Google access token.",

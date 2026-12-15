@@ -530,7 +530,7 @@ async def test_prefer_session_storyboard_swaps_to_current_id(local_mode):
     # Authorized first: loading the storyboard presigns its scene URLs.
     assert project_service.method_calls == [
         call.authorize_storyboard(user, 14),
-        call.get_storyboard(14),
+        call.get_storyboard(14, user=user),
     ]
 
 
@@ -640,4 +640,4 @@ async def test_get_session_detail_follows_current_storyboard_id(local_mode):
     )
     assert res.storyboard.id == 13
     project_service.authorize_storyboard.assert_awaited_once_with(user, 13)
-    project_service.get_storyboard.assert_awaited_once_with(13)
+    project_service.get_storyboard.assert_awaited_once_with(13, user=user)

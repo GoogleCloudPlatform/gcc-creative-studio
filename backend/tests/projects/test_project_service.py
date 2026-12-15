@@ -14,7 +14,7 @@
 
 """ProjectService: projects, session-scoped reuse and scene identity."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -630,8 +630,13 @@ class TestUpdateStoryboard:
                 {"topic": "Missing id"},
             ]
         )
-        res = await service.update_storyboard(14, update)
+        with patch(
+            "src.projects.project_service.ensure_can_reference_inputs",
+            new=AsyncMock(return_value={10}),
+        ) as mock_ref_auth:
+            res = await service.update_storyboard(14, update, user=USER)
 
+        mock_ref_auth.assert_awaited_once()
         assert [s.scene_id for s in res.scenes] == ["b", "a"]
         scenes = repo.update_storyboard_data.await_args.kwargs["scenes"]
         assert [s.scene_id for s in scenes] == ["b", None, None]
@@ -647,7 +652,7 @@ class TestUpdateStoryboard:
             id=14, user_id=1, workspace_id=10
         )
         res = await service.update_storyboard(
-            14, StoryboardUpdate(template_name="Custom")
+            14, StoryboardUpdate(template_name="Custom"), user=USER
         )
         assert res.id == 14
         repo.update.assert_awaited_once_with(14, {"template_name": "Custom"})
@@ -656,7 +661,10 @@ class TestUpdateStoryboard:
     @pytest.mark.anyio
     async def test_update_missing_storyboard(self, service, repo):
         repo.get_by_id_with_details.return_value = None
-        assert await service.update_storyboard(99, StoryboardUpdate()) is None
+        assert (
+            await service.update_storyboard(99, StoryboardUpdate(), user=USER)
+            is None
+        )
 
 
 class TestAssignSceneIds:

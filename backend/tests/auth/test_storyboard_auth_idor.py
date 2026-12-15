@@ -13,6 +13,7 @@
 # limitations under the License.
 """Fail-closed authorization tests for storyboard media & asset references."""
 
+import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -160,6 +161,104 @@ class TestStoryboardCreateAndUpdateReferenceAuth:
         ctx.storyboard_repo.update.assert_not_called()
         ctx.storyboard_repo.update_storyboard_data.assert_not_called()
 
+    @pytest.mark.anyio
+    async def test_update_storyboard_rejects_string_coercion_bypass_and_bools(
+        self,
+    ):
+        ctx = _make_service()
+        user = _user(1)
+        ctx.storyboard_repo.get_by_id_with_details.return_value = (
+            StoryboardResponse(id=14, user_id=1, workspace_id=10, project_id=50)
+        )
+
+        # String-encoded IDs are coerced cleanly BEFORE ensure_can_reference_inputs
+        update_str = StoryboardUpdate(
+            storyboard={
+                "scenes": [
+                    {
+                        "first_frame_prompt": {
+                            "media_item_id": "201",
+                            "source_asset_id": "301",
+                        },
+                        "video_media_item_id": "202",
+                        "voiceover_source_asset_id": "302",
+                    }
+                ]
+            }
+        )
+        with patch(
+            "src.projects.project_service.ensure_can_reference_inputs",
+            new=AsyncMock(
+                side_effect=HTTPException(status_code=403, detail="Forbidden")
+            ),
+        ) as mock_ref_auth:
+            with pytest.raises(HTTPException) as exc:
+                await ctx.service.update_storyboard(14, update_str, user=user)
+        assert exc.value.status_code == 403
+        mock_ref_auth.assert_awaited_once_with(
+            ctx.media_repo.db,
+            user,
+            media_item_ids={201, 202},
+            source_asset_ids={301, 302},
+        )
+        ctx.storyboard_repo.update_storyboard_data.assert_not_called()
+
+        # Boolean IDs must fail closed with 422 rather than coercing True -> 1
+        update_bool = StoryboardUpdate(
+            scenes=[{"first_frame_prompt": {"media_item_id": True}}]
+        )
+        with pytest.raises(HTTPException) as exc_bool:
+            await ctx.service.update_storyboard(14, update_bool, user=user)
+        assert exc_bool.value.status_code == 422
+        ctx.storyboard_repo.update_storyboard_data.assert_not_called()
+
+        # None user must fail closed with 403
+        with pytest.raises(HTTPException) as exc_no_user:
+            await ctx.service.update_storyboard(14, update_str, user=None)
+        assert exc_no_user.value.status_code == 403
+
+    @pytest.mark.anyio
+    async def test_create_storyboard_extra_scenes_and_flat_keys_checked(self):
+        ctx = _make_service()
+        user = _user(1)
+
+        create_extra = StoryboardCreate(
+            workspace_id=10,
+            scenes=[
+                {
+                    "first_frame_media_item_id": "211",
+                    "video_source_asset_id": "311",
+                    "voiceover_media_item_id": 212,
+                    "voiceover_source_asset_id": 312,
+                }
+            ],
+        )
+        with patch(
+            "src.projects.project_service.ensure_can_reference_inputs",
+            new=AsyncMock(
+                side_effect=HTTPException(status_code=403, detail="Forbidden")
+            ),
+        ) as mock_ref_auth:
+            with pytest.raises(HTTPException) as exc:
+                await ctx.service.create_storyboard(create_extra, user=user)
+        assert exc.value.status_code == 403
+        mock_ref_auth.assert_awaited_once_with(
+            ctx.media_repo.db,
+            user,
+            media_item_ids={211, 212},
+            source_asset_ids={311, 312},
+        )
+        ctx.storyboard_repo.create.assert_not_called()
+
+        create_bool = StoryboardCreate(
+            workspace_id=10,
+            scenes=[{"first_frame_source_asset_id": True}],
+        )
+        with pytest.raises(HTTPException) as exc_bool:
+            await ctx.service.create_storyboard(create_bool, user=user)
+        assert exc_bool.value.status_code == 422
+        ctx.storyboard_repo.create.assert_not_called()
+
 
 class TestStoryboardEnrichAuth:
     """Presigning in _enrich_storyboard fails closed on unauthorized media."""
@@ -275,4 +374,104 @@ class TestStoryboardEnrichAuth:
 
         assert len(items) == 1
         assert items[0].scenes[0].first_frame_generated_url is None
+        ctx.signer.generate_presigned_url.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_enrich_storyboard_skips_soft_deleted_and_missing_project(
+        self,
+    ):
+        ctx = _make_service()
+        user = _user(1)
+        ctx.storyboard_repo.get_by_id_with_details.return_value = (
+            StoryboardResponse(
+                id=14,
+                user_id=1,
+                workspace_id=10,
+                project_id=50,
+                scenes=[
+                    SceneDTO(
+                        id=1,
+                        first_frame_media_item_id=401,
+                        first_frame_generated_url="https://stale/deleted",
+                    ),
+                ],
+            )
+        )
+        ctx.media_repo.get_by_id.return_value = SimpleNamespace(
+            id=401,
+            workspace_id=10,
+            deleted_at=datetime.datetime.now(datetime.timezone.utc),
+            gcs_uris=["gs://b/deleted.png"],
+        )
+
+        res = await ctx.service.get_storyboard(14, user=user)
+        assert res is not None
+        assert res.scenes[0].first_frame_generated_url is None
+        ctx.signer.generate_presigned_url.assert_not_called()
+
+        # user=None edge cases: project_id is None, missing project, or bool workspace_id fail closed
+        for proj_id, proj_val, media_ws_id in (
+            (None, None, 10),
+            (50, None, 10),
+            (50, _project(50, workspace_id=10), True),
+        ):
+            ctx2 = _make_service()
+            ctx2.project_repo.get_by_id.return_value = proj_val
+            ctx2.storyboard_repo.get_by_id_with_details.return_value = (
+                StoryboardResponse(
+                    id=15,
+                    user_id=1,
+                    workspace_id=10,
+                    project_id=proj_id,
+                    scenes=[SceneDTO(id=1, first_frame_media_item_id=402)],
+                )
+            )
+            ctx2.media_repo.get_by_id.return_value = SimpleNamespace(
+                id=402, workspace_id=media_ws_id, gcs_uris=["gs://b/item.png"]
+            )
+            out = await ctx2.service.get_storyboard(15)
+            assert out.scenes[0].first_frame_generated_url is None
+            ctx2.signer.generate_presigned_url.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_update_storyboard_post_mutation_enrichment_clears_unauthorized_urls(
+        self,
+    ):
+        ctx = _make_service()
+        user = _user(1)
+        ctx.storyboard_repo.get_by_id_with_details.return_value = (
+            StoryboardResponse(id=14, user_id=1, workspace_id=10, project_id=50)
+        )
+        ctx.storyboard_repo.update_storyboard_data.return_value = (
+            StoryboardResponse(
+                id=14,
+                user_id=1,
+                workspace_id=10,
+                project_id=50,
+                scenes=[
+                    SceneDTO(
+                        id=1,
+                        first_frame_media_item_id=401,
+                        first_frame_generated_url="https://stale/secret",
+                    )
+                ],
+            )
+        )
+        ctx.media_repo.get_by_id.return_value = SimpleNamespace(
+            id=401, workspace_id=99, gcs_uris=["gs://b/foreign.png"]
+        )
+        ctx.workspace_auth.authorize.side_effect = HTTPException(
+            status_code=403, detail="Forbidden"
+        )
+
+        with patch(
+            "src.projects.project_service.ensure_can_reference_inputs",
+            new=AsyncMock(return_value={10}),
+        ):
+            updated = await ctx.service.update_storyboard(
+                14, StoryboardUpdate(scenes=[{"topic": "Updated"}]), user=user
+            )
+
+        assert updated is not None
+        assert updated.scenes[0].first_frame_generated_url is None
         ctx.signer.generate_presigned_url.assert_not_called()

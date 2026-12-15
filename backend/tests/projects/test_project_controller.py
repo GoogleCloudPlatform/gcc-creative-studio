@@ -127,18 +127,22 @@ class TestStoryboardById:
                 ("authorize", user.id, storyboard_id)
             )
         )
-        mock_project_service.get_storyboard.side_effect = (
-            lambda storyboard_id, **_kwargs: calls.append(
-                ("load", storyboard_id)
-            )
-            or _storyboard()
-        )
+        captured_users = []
+
+        def _fake_get_storyboard(storyboard_id, user=None):
+            calls.append(("load", storyboard_id))
+            captured_users.append(user)
+            return _storyboard()
+
+        mock_project_service.get_storyboard.side_effect = _fake_get_storyboard
 
         res = api_client.get("/api/storyboards/14")
 
         assert res.status_code == status.HTTP_200_OK
         assert res.json()["id"] == 14
         assert calls == [("authorize", 1, 14), ("load", 14)]
+        assert len(captured_users) == 1
+        assert captured_users[0].id == 1
 
     @pytest.mark.parametrize("code", [403, 404])
     def test_a_refused_get_presigns_nothing(
@@ -219,6 +223,10 @@ class TestUpdateStoryboard:
             mock_project_service.authorize_storyboard.await_args.args
         )
         assert (user.id, storyboard_id) == (1, 14)
+        assert (
+            mock_project_service.update_storyboard.await_args.kwargs["user"].id
+            == 1
+        )
         # Authorized without loading (and presigning) the storyboard first.
         mock_project_service.get_storyboard.assert_not_called()
 

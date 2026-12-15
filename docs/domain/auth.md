@@ -2,6 +2,10 @@
 
 Source files:
 - `backend/src/auth/auth_guard.py`
+- `backend/src/config/config_service.py`
+- `backend/src/projects/project_controller.py`
+- `backend/src/projects/project_service.py`
+- `backend/src/agents/agent_service.py`
 - `frontend/src/app/common/services/auth.service.ts`
 - `frontend/src/app/auth.interceptor.ts`
 
@@ -11,7 +15,7 @@ Source files:
   - Checks `X-User-Authorization` first; when present, sets `is_agent_request.set(True)` and strips any `Bearer ` prefix. Otherwise resets `is_agent_request.set(False)` and reads the `Authorization: Bearer` token via `oauth2_scheme`.
   - Missing tokens immediately fail with `HTTP 401` (`Missing authentication token.`).
 - **Token verification paths & outage semantics:**
-  - **`ya29.` OAuth access tokens:** Verified synchronously (offloaded via `asyncio.to_thread`) against `https://oauth2.googleapis.com/tokeninfo` using `requests.get(..., params={"access_token": token}, timeout=10)` (never f-string query concatenation). After verifying `email` is present, `get_current_user` enforces OAuth client/audience binding against an allowlist built from `config_service.GOOGLE_TOKEN_AUDIENCE` (when non-empty) plus optional comma-separated `GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES`; if the allowlist is empty or neither `aud` nor `azp` is a string in the allowlist, auth fails closed with `HTTP 401` (`Invalid Google access token.`). Client rejection (`4xx` or missing `email`) raises `HTTP 401`, whereas upstream outages (`requests.RequestException`, `5xx`, or `429`) fail closed with `HTTP 503` (`Failed to contact Google authentication server.`) — authentication never falls back open and transient outages do not log users out.
+  - **`ya29.` OAuth access tokens:** Verified synchronously (offloaded via `asyncio.to_thread`) against `https://oauth2.googleapis.com/tokeninfo` using `requests.get(..., params={"access_token": token}, timeout=10)` (never f-string query concatenation). After verifying the response JSON is a `dict` containing `email`, `get_current_user` enforces OAuth client/audience binding against an allowlist built from `config_service.GOOGLE_TOKEN_AUDIENCE` (when non-empty) plus optional comma-separated `GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES` (loaded via `ConfigService` and env); if the allowlist is empty or neither `aud` nor `azp` is a string in the allowlist, auth fails closed with `HTTP 401` (`Invalid Google access token.`). Client rejection (`4xx`, non-dict JSON, or missing `email`) raises `HTTP 401`, whereas upstream outages (`requests.RequestException`, `5xx`, or `429`) fail closed with `HTTP 503` (`Failed to contact Google authentication server.`) — authentication never falls back open and transient outages do not log users out.
   - **`ENVIRONMENT == "local"`:** Verifies via `firebase_admin.auth.verify_id_token`, falling back to `google.oauth2.id_token.verify_oauth2_token` (with `GOOGLE_TOKEN_AUDIENCE`). Preserves Firebase `ExpiredIdTokenError` / `CertificateFetchError` semantics over fallback errors.
   - **Non-local environments:** Verifies Google Identity Platform OIDC ID tokens directly via `google.oauth2.id_token.verify_oauth2_token` with `audience=config_service.GOOGLE_TOKEN_AUDIENCE`.
   - Expired/invalid ID tokens (`ExpiredIdTokenError`, `ValueError`, `GoogleAuthError`, `FirebaseError`) map to `HTTP 401` (`"Authentication token has expired."` vs `"Invalid authentication token."`), while Google cert/transport failures (`CertificateFetchError`, `TransportError`) map to `HTTP 503`. Log sanitization redacts JWT/base64 token segments while retaining diagnostic failure reasons.
@@ -19,16 +23,16 @@ Source files:
   - Verified tokens lacking an `email` claim fail with `HTTP 403`.
   - If `ALLOWED_EMAILS` or `ALLOWED_ORGS` (`hd` claim) is configured and neither matches, `get_current_user` logs a `WARNING` and raises `HTTP 401`.
   - Valid first-time users are provisioned Just-In-Time via `user_service.create_user_if_not_exists(email=email, name=name, picture=picture)` (missing returned profile raises `HTTP 500`).
-  - **Post-auth hook boundaries:**
+- **Post-auth hook boundaries:**
   - `_run_post_auth_hooks` runs **only** for direct user ID tokens — it is explicitly skipped when `X-User-Authorization` is set (`user_auth_header`) or when `token.startswith("ya29.")`.
   - Hook exceptions log warnings and do not fail authentication. Test hooks are cleared before and after each test via `clear_post_auth_hooks()`.
 
 ## Storyboard Media & Asset Reference Authorization
 
 - **Reference validation before mutation (`ProjectService.create_storyboard` / `update_storyboard`):**
-  - When `user` is provided, all referenced media item IDs (`bg_music_asset_id` and scene `first_frame_prompt` / `video_prompt` / `voiceover_prompt` `media_item_id`/`asset_id` or flat `*_media_item_id` fields) and source asset IDs (`source_asset_id` / `*_source_asset_id`) are authorized via `ensure_can_reference_inputs(...)` **before** any database mutation.
+  - `update_storyboard` parses/validates `SceneDTO` instances **before** authorization, rejecting booleans (`True`/`False`) fail-closed and verifying all referenced media item IDs (`bg_music_asset_id` plus `SceneDTO` `first_frame_media_item_id`, `video_media_item_id`, `voiceover_media_item_id`) and source asset IDs (`*_source_asset_id`) via `ensure_can_reference_inputs(...)` **before** any database mutation (requiring a non-null `user`). `create_storyboard` validates `bg_music_asset_id` and any `scenes` payload references with the same boolean rejection and numeric coercion rules prior to creation.
 - **Presigning authorization (`ProjectService._enrich_storyboard`):**
-  - `project_controller.get_storyboard` and `update_storyboard` pass `user=current_user`, and `list_storyboards_for_user` forwards `user=user` into `list_storyboards`.
+  - `project_controller.get_storyboard` and `update_storyboard`, `list_storyboards_for_user`, and `AgentService` (`get_session_detail`, `_load_authorized_storyboard`) all pass `user=current_user`.
   - Before signing `media_item.gcs_uris[0]`, `_enrich_storyboard` verifies `media_item` is not soft-deleted and verifies read access to `media_item.workspace_id`: when `user` is provided, via `workspace_auth.authorize(workspace_id=media_item.workspace_id, user=user)` (catching `HTTPException` and clearing `scene.first_frame_generated_url = None` if unauthorized); when `user is None`, failing closed unless `storyboard.project_id` resolves a project whose `workspace_id == media_item.workspace_id`.
 
 ## Browser Session & Renewal

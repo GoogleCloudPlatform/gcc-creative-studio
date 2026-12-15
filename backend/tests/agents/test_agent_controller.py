@@ -595,7 +595,7 @@ async def test_get_session_detail_by_storyboard_id(
     # Authorized first: loading the storyboard presigns its scene URLs.
     assert mock_project_service.method_calls == [
         call.authorize_storyboard(mock_user, 123),
-        call.get_storyboard(123),
+        call.get_storyboard(123, user=mock_user),
     ]
 
 

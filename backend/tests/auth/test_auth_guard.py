@@ -114,6 +114,12 @@ class TestGetCurrentUser:
         monkeypatch.setattr(
             config_service, "GOOGLE_TOKEN_AUDIENCE", "test-client-id"
         )
+        monkeypatch.setattr(
+            config_service, "GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES_STR", ""
+        )
+        monkeypatch.delenv(
+            "GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES", raising=False
+        )
         saved_hooks = get_post_auth_hooks()
         clear_post_auth_hooks()
         token_reset = is_agent_request.set(False)
@@ -1122,6 +1128,72 @@ class TestGetCurrentUser:
             params={"access_token": injected_token},
             timeout=10,
         )
+
+    @pytest.mark.parametrize("bad_json", ["email", ["email"], None])
+    def test_ya29_non_dict_json_returns_401(self, mock_user_service, bad_json):
+        config_service.ENVIRONMENT = "prod"
+        client = self._build_ya29_test_client(mock_user_service)
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = bad_json
+
+        with patch("requests.get", return_value=mock_resp):
+            resp = client.get(
+                "/protected",
+                headers={"Authorization": "Bearer " + "ya29" + ".bad_json"},
+            )
+
+        assert resp.status_code == 401
+        assert resp.json() == {"detail": "Invalid Google access token."}
+
+    def test_ya29_x_user_authorization_and_config_service_allowlist(
+        self, mock_user_service, monkeypatch
+    ):
+        config_service.ENVIRONMENT = "prod"
+        monkeypatch.setattr(config_service, "GOOGLE_TOKEN_AUDIENCE", "")
+        monkeypatch.setattr(
+            config_service,
+            "GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES_STR",
+            " ,   ",
+        )
+        client = self._build_ya29_test_client(mock_user_service)
+
+        # Whitespace-only ConfigService allowlist + empty aud/azp fails closed
+        mock_resp_empty = MagicMock(status_code=200)
+        mock_resp_empty.json.return_value = {
+            "email": "test@example.com",
+            "aud": "",
+            "azp": "",
+        }
+        with patch("requests.get", return_value=mock_resp_empty):
+            resp_401 = client.get(
+                "/protected",
+                headers={
+                    "X-User-Authorization": "Bearer " + "ya29" + ".agent_tok"
+                },
+            )
+        assert resp_401.status_code == 401
+
+        # Matching azp from ConfigService-sourced allowlist (no os.environ) returns 200
+        monkeypatch.setattr(
+            config_service,
+            "GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES_STR",
+            "agent-cfg-client",
+        )
+        mock_resp_ok = MagicMock(status_code=200)
+        mock_resp_ok.json.return_value = {
+            "email": "test@example.com",
+            "aud": "",
+            "azp": "agent-cfg-client",
+        }
+        with patch("requests.get", return_value=mock_resp_ok):
+            resp_200 = client.get(
+                "/protected",
+                headers={
+                    "X-User-Authorization": "Bearer " + "ya29" + ".agent_tok"
+                },
+            )
+        assert resp_200.status_code == 200
+        assert resp_200.json() == {"email": "test@example.com"}
 
 
 class TestRoleChecker:

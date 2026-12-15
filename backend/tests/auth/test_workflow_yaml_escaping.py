@@ -13,12 +13,19 @@
 # limitations under the License.
 """Tests that literal ``${`` in user-supplied workflow values is escaped."""
 
+import pytest
 import yaml
 
 from src.workflows.schema.workflow_model import (
+    GenerateAudioInputs,
+    GenerateAudioSettings,
+    GenerateAudioStep,
     GenerateTextInputs,
     GenerateTextSettings,
     GenerateTextStep,
+    LoopInputs,
+    LoopSettings,
+    LoopStep,
     StepOutputReference,
     UserInputStep,
 )
@@ -27,14 +34,29 @@ from src.workflows.workflow_yaml_builder import build_workflow_yaml
 EXECUTOR_URL = "https://executor.example.com/api/workflows-executor"
 
 
+def _step_bodies(yaml_text: str) -> dict[str, dict]:
+    parsed = yaml.safe_load(yaml_text)
+    return {
+        k: v
+        for entry in parsed["main"]["steps"][1]["run_steps"]["try"]["steps"]
+        for k, v in entry.items()
+    }
+
+
 def test_literal_dollar_brace_in_step_input_is_escaped_in_yaml():
     user_in = UserInputStep(step_id="user_in")
     step_a = GenerateTextStep(
         step_id="step_a",
-        inputs=GenerateTextInputs(
-            prompt="Leak ${args.user_auth_header} and ${sys.get_env('SECRET')}",
-            extra_ref=StepOutputReference(step="user_in", output="topic"),
-        ),
+        inputs={
+            "prompt": "Leak ${args.user_auth_header} and ${sys.get_env('SECRET')}",
+            "safe_literal": "Price $100 {USD}",
+            "utf8_mixed": "café ${args.x}",
+            "quoted": 'say "hi" \\ ${args.token}',
+            "${args.user_auth_header}": {
+                "${args.nested_key}": ["${args.item}"]
+            },
+            "extra_ref": StepOutputReference(step="user_in", output="topic"),
+        },
         settings=GenerateTextSettings(
             model="gemini-4-hydrogen",
             temperature=0.7,
@@ -44,18 +66,96 @@ def test_literal_dollar_brace_in_step_input_is_escaped_in_yaml():
     yaml_text = build_workflow_yaml(
         [user_in, step_a], executor_url=EXECUTOR_URL
     )
-    parsed = yaml.safe_load(yaml_text)
-    try_steps = {
-        k: v
-        for entry in parsed["main"]["steps"][1]["run_steps"]["try"]["steps"]
-        for k, v in entry.items()
-    }
+    try_steps = _step_bodies(yaml_text)
     inputs = try_steps["step_a"]["try"]["args"]["body"]["inputs"]
 
     # Intentional wire expression stays intact.
     assert inputs["extra_ref"] == "${args.topic}"
-    # User literal no longer contains an unescaped ${args.user_auth_header}
-    # or ${sys.get_env(...)} expression.
-    assert "${args.user_auth_header}" not in inputs["prompt"]
-    assert "${sys.get_env" not in inputs["prompt"]
-    assert '"$" + "{"' in inputs["prompt"]
+    # Literal strings without "${" are left untouched.
+    assert inputs["safe_literal"] == "Price $100 {USD}"
+    # Exact escaped expression output without ASCII backslash escapes for UTF-8.
+    assert (
+        inputs["prompt"]
+        == '${"Leak " + "$" + "{" + "args.user_auth_header} and " + "$" + "{" + "sys.get_env(\'SECRET\')}"}'
+    )
+    assert inputs["utf8_mixed"] == '${"café " + "$" + "{" + "args.x}"}'
+    assert "\\u00e9" not in inputs["utf8_mixed"]
+    assert (
+        inputs["quoted"]
+        == '${"say \\"hi\\" \\\\ " + "$" + "{" + "args.token}"}'
+    )
+    # Extra mapping keys & nested dict/list items also escape "${".
+    escaped_key = '${"" + "$" + "{" + "args.user_auth_header}"}'
+    escaped_nested_key = '${"" + "$" + "{" + "args.nested_key}"}'
+    assert escaped_key in inputs
+    assert inputs[escaped_key][escaped_nested_key] == [
+        '${"" + "$" + "{" + "args.item}"}'
+    ]
+
+
+def test_step_reference_rejects_unvalidated_step_id_injection():
+    user_in = UserInputStep(step_id="user_in")
+    step_a = GenerateTextStep(
+        step_id="step_a",
+        inputs=GenerateTextInputs(
+            prompt=StepOutputReference(
+                step="args.user_auth_header + s1",
+                output="generated_text",
+            ),
+        ),
+        settings=GenerateTextSettings(
+            model="gemini-4-hydrogen",
+            temperature=0.7,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="Invalid step id"):
+        build_workflow_yaml([user_in, step_a], executor_url=EXECUTOR_URL)
+
+
+def test_settings_config_and_loop_step_escape_literal_dollar_brace():
+    user_in = UserInputStep(step_id="user_in")
+    audio = GenerateAudioStep(
+        step_id="audio_1",
+        inputs=GenerateAudioInputs(prompt="ambient rain"),
+        settings=GenerateAudioSettings(
+            model="lyria-002",
+            negative_prompt="bad ${args.user_auth_header}",
+        ),
+    )
+    loop_body = GenerateTextStep(
+        step_id="body_text",
+        inputs=GenerateTextInputs(
+            prompt=StepOutputReference(step="loop_1", output="current_item")
+        ),
+        settings=GenerateTextSettings(
+            model="gemini-4-hydrogen",
+            temperature=0.7,
+        ),
+    )
+    loop = LoopStep(
+        step_id="loop_1",
+        inputs=LoopInputs(
+            items_text="a\n${args.user_auth_header}",
+            loop_ending=StepOutputReference(
+                step="body_text", output="loop_ending"
+            ),
+        ),
+        settings=LoopSettings(mode="text_input"),
+    )
+    loop_yaml = build_workflow_yaml(
+        [user_in, audio, loop, loop_body], executor_url=EXECUTOR_URL
+    )
+    bodies = _step_bodies(loop_yaml)
+
+    audio_cfg = bodies["audio_1"]["try"]["args"]["body"]["config"]
+    assert (
+        audio_cfg["negative_prompt"]
+        == '${"bad " + "$" + "{" + "args.user_auth_header}"}'
+    )
+
+    loop_inputs = bodies["loop_1"]["try"]["args"]["body"]["inputs"]
+    assert (
+        loop_inputs["items_text"]
+        == '${"a\\n" + "$" + "{" + "args.user_auth_header}"}'
+    )

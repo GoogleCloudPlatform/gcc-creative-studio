@@ -17,6 +17,7 @@ import logging
 from typing import Any
 
 from fastapi import Depends, HTTPException, status
+from pydantic import ValidationError
 from src.agents.agent_session_repository import AgentSessionRepository
 from src.projects.project_auth_guard import ProjectAuth
 from src.projects.project_repository import (
@@ -46,46 +47,264 @@ logger = logging.getLogger(__name__)
 DEFAULT_PROJECT_DELETE_DETAIL = "The default project cannot be deleted."
 
 
-def _add_positive_int(target: set[int], value: Any) -> None:
-    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-        target.add(value)
+def _reject_bool_ref(value: Any, field_name: str) -> Any:
+    """Rejects boolean values so Pydantic cannot coerce True/False to 1/0."""
+    if isinstance(value, bool):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid integer reference for {field_name}.",
+        )
+    return value
 
 
-def _collect_storyboard_refs(
+def _coalesce_ref(
+    prompt_dict: dict[str, Any],
+    prompt_keys: tuple[str, ...],
+    flat_value: Any,
+    field_name: str,
+) -> Any:
+    """Returns first non-None reference from prompt_dict keys or flat_value."""
+    for key in prompt_keys:
+        val = _reject_bool_ref(prompt_dict.get(key), field_name)
+        if val is not None:
+            return val
+    return _reject_bool_ref(flat_value, field_name)
+
+
+def _add_positive_int(
+    target: set[int],
+    value: Any,
+    field_name: str,
+    *,
+    strict_parse: bool = False,
+) -> None:
+    """Collects positive integer IDs, rejecting booleans and invalid refs."""
+    _reject_bool_ref(value, field_name)
+    if value is None:
+        return
+    if isinstance(value, int):
+        if value > 0:
+            target.add(value)
+        return
+    if strict_parse:
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped and stripped.lstrip("+-").isdigit():
+                parsed = int(stripped)
+                if parsed > 0:
+                    target.add(parsed)
+                return
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid integer reference for {field_name}.",
+        )
+
+
+def _collect_create_storyboard_refs(
     bg_music_asset_id: Any = None,
-    scenes_data: list[dict[str, Any]] | None = None,
+    scenes_data: list[Any] | None = None,
 ) -> tuple[set[int], set[int]]:
-    """Collects referenced media item and source asset IDs from storyboards."""
+    """Collects referenced media item and source asset IDs on create."""
     media_item_ids: set[int] = set()
     source_asset_ids: set[int] = set()
-    _add_positive_int(media_item_ids, bg_music_asset_id)
+    _add_positive_int(
+        media_item_ids,
+        bg_music_asset_id,
+        "bg_music_asset_id",
+        strict_parse=True,
+    )
     for scene_data in scenes_data or ():
         if not isinstance(scene_data, dict):
-            continue
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid storyboard scene payload.",
+            )
         for prompt_key in (
             "first_frame_prompt",
             "video_prompt",
             "voiceover_prompt",
         ):
             prompt = scene_data.get(prompt_key)
-            if isinstance(prompt, dict):
-                _add_positive_int(media_item_ids, prompt.get("media_item_id"))
-                _add_positive_int(media_item_ids, prompt.get("asset_id"))
-                _add_positive_int(
-                    source_asset_ids, prompt.get("source_asset_id")
+            if prompt is None:
+                continue
+            if not isinstance(prompt, dict):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Invalid storyboard scene payload.",
                 )
+            _add_positive_int(
+                media_item_ids,
+                prompt.get("media_item_id"),
+                f"{prompt_key}.media_item_id",
+                strict_parse=True,
+            )
+            _add_positive_int(
+                media_item_ids,
+                prompt.get("asset_id"),
+                f"{prompt_key}.asset_id",
+                strict_parse=True,
+            )
+            _add_positive_int(
+                source_asset_ids,
+                prompt.get("source_asset_id"),
+                f"{prompt_key}.source_asset_id",
+                strict_parse=True,
+            )
         for media_key in (
             "first_frame_media_item_id",
             "video_media_item_id",
             "voiceover_media_item_id",
         ):
-            _add_positive_int(media_item_ids, scene_data.get(media_key))
+            _add_positive_int(
+                media_item_ids,
+                scene_data.get(media_key),
+                media_key,
+                strict_parse=True,
+            )
         for asset_key in (
             "first_frame_source_asset_id",
             "video_source_asset_id",
             "voiceover_source_asset_id",
         ):
-            _add_positive_int(source_asset_ids, scene_data.get(asset_key))
+            _add_positive_int(
+                source_asset_ids,
+                scene_data.get(asset_key),
+                asset_key,
+                strict_parse=True,
+            )
+    return media_item_ids, source_asset_ids
+
+
+def _build_validated_scenes_dto(scenes_data: list[Any]) -> list[SceneDTO]:
+    """Builds validated SceneDTO instances, rejecting booleans before coercion."""
+    scenes_dto: list[SceneDTO] = []
+    for idx, scene_data in enumerate(scenes_data):
+        if not isinstance(scene_data, dict):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid storyboard scene payload.",
+            )
+        prompts: dict[str, dict[str, Any]] = {}
+        for pkey in (
+            "first_frame_prompt",
+            "video_prompt",
+            "voiceover_prompt",
+            "transition_hints",
+            "audio_hints",
+        ):
+            raw_p = scene_data.get(pkey)
+            if raw_p is None:
+                prompts[pkey] = {}
+            elif isinstance(raw_p, dict):
+                prompts[pkey] = raw_p
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Invalid storyboard scene payload.",
+                )
+
+        ff_p = prompts["first_frame_prompt"]
+        vid_p = prompts["video_prompt"]
+        vo_p = prompts["voiceover_prompt"]
+        tr_h = prompts["transition_hints"]
+        au_h = prompts["audio_hints"]
+
+        first_frame_media_item_id = _coalesce_ref(
+            ff_p,
+            ("media_item_id", "asset_id"),
+            scene_data.get("first_frame_media_item_id"),
+            "first_frame_media_item_id",
+        )
+        first_frame_source_asset_id = _coalesce_ref(
+            ff_p,
+            ("source_asset_id",),
+            scene_data.get("first_frame_source_asset_id"),
+            "first_frame_source_asset_id",
+        )
+        video_media_item_id = _coalesce_ref(
+            vid_p,
+            ("media_item_id", "asset_id"),
+            scene_data.get("video_media_item_id"),
+            "video_media_item_id",
+        )
+        video_source_asset_id = _coalesce_ref(
+            vid_p,
+            ("source_asset_id",),
+            scene_data.get("video_source_asset_id"),
+            "video_source_asset_id",
+        )
+        voiceover_media_item_id = _coalesce_ref(
+            vo_p,
+            ("media_item_id", "asset_id"),
+            scene_data.get("voiceover_media_item_id"),
+            "voiceover_media_item_id",
+        )
+        voiceover_source_asset_id = _coalesce_ref(
+            vo_p,
+            ("source_asset_id",),
+            scene_data.get("voiceover_source_asset_id"),
+            "voiceover_source_asset_id",
+        )
+        raw_scene_id = scene_data.get("scene_id")
+        try:
+            scenes_dto.append(
+                SceneDTO(
+                    scene_id=(
+                        str(raw_scene_id)
+                        if raw_scene_id not in (None, "")
+                        else None
+                    ),
+                    order=idx,
+                    topic=scene_data.get("topic"),
+                    duration_seconds=scene_data.get("duration_seconds"),
+                    first_frame_description=ff_p.get("description"),
+                    first_frame_media_item_id=first_frame_media_item_id,
+                    first_frame_source_asset_id=first_frame_source_asset_id,
+                    video_description=vid_p.get("description"),
+                    video_duration_seconds=vid_p.get("duration_seconds"),
+                    video_media_item_id=video_media_item_id,
+                    video_source_asset_id=video_source_asset_id,
+                    video_generated_url=vid_p.get("generated_url"),
+                    voiceover_text=vo_p.get("text"),
+                    voiceover_gender=vo_p.get("gender"),
+                    voiceover_description=vo_p.get("description"),
+                    voiceover_media_item_id=voiceover_media_item_id,
+                    voiceover_source_asset_id=voiceover_source_asset_id,
+                    transition_type=tr_h.get("type"),
+                    transition_duration=tr_h.get("duration"),
+                    audio_ambient_description=au_h.get("ambient_sound"),
+                    audio_sfx_description=au_h.get("sfx"),
+                )
+            )
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid storyboard scene payload.",
+            ) from exc
+    return scenes_dto
+
+
+def _collect_refs_from_scenes_dto(
+    bg_music_asset_id: int | None,
+    scenes_dto: list[SceneDTO] | None,
+) -> tuple[set[int], set[int]]:
+    """Extracts all referenced IDs from validated SceneDTO objects."""
+    media_item_ids: set[int] = set()
+    source_asset_ids: set[int] = set()
+    _add_positive_int(media_item_ids, bg_music_asset_id, "bg_music_asset_id")
+    for scene in scenes_dto or ():
+        for val, fname in (
+            (scene.first_frame_media_item_id, "first_frame_media_item_id"),
+            (scene.video_media_item_id, "video_media_item_id"),
+            (scene.voiceover_media_item_id, "voiceover_media_item_id"),
+        ):
+            _add_positive_int(media_item_ids, val, fname)
+        for val, fname in (
+            (scene.first_frame_source_asset_id, "first_frame_source_asset_id"),
+            (scene.video_source_asset_id, "video_source_asset_id"),
+            (scene.voiceover_source_asset_id, "voiceover_source_asset_id"),
+        ):
+            _add_positive_int(source_asset_ids, val, fname)
     return media_item_ids, source_asset_ids
 
 
@@ -361,7 +580,7 @@ class ProjectService:
 
     # --- Storyboards ----------------------------------------------------
 
-    async def _enrich_storyboard(  # hygiene: allow-dynamic-attr (optional user preserves agent_service/unit-test compat)
+    async def _enrich_storyboard(  # hygiene: allow-dynamic-attr (fail-closed project-workspace fallback preserves unit-test compat)
         self,
         storyboard: StoryboardResponse,
         user: UserModel | None = None,
@@ -452,7 +671,7 @@ class ProjectService:
             if storyboard_create.model_extra
             else None
         )
-        media_ids, asset_ids = _collect_storyboard_refs(
+        media_ids, asset_ids = _collect_create_storyboard_refs(
             bg_music_asset_id=storyboard_create.bg_music_asset_id,
             scenes_data=(
                 extra_scenes if isinstance(extra_scenes, list) else None
@@ -497,7 +716,7 @@ class ProjectService:
         data["project_id"] = project.id
         return await self.storyboard_repo.create(data)
 
-    async def get_storyboard(  # hygiene: allow-dynamic-attr (optional user preserves agent_service/unit-test compat)
+    async def get_storyboard(  # hygiene: allow-dynamic-attr (fail-closed project-workspace fallback preserves unit-test compat)
         self,
         storyboard_id: int,
         user: UserModel | None = None,
@@ -509,7 +728,7 @@ class ProjectService:
             await self._enrich_storyboard(storyboard, user=user)
         return storyboard
 
-    async def list_storyboards(  # hygiene: allow-dynamic-attr (optional user/user_id preserves agent_service/unit-test compat)
+    async def list_storyboards(  # hygiene: allow-dynamic-attr (fail-closed project-workspace fallback + optional session filter)
         self,
         workspace_id: int,
         session_id: str | None = None,
@@ -541,35 +760,51 @@ class ProjectService:
             workspace_id, session_id, user.id, user=user
         )
 
-    async def update_storyboard(  # hygiene: allow-dynamic-attr (optional user preserves unit-test compat)
+    async def update_storyboard(
         self,
         storyboard_id: int,
         storyboard_update: StoryboardUpdate,
-        user: UserModel | None = None,
+        user: UserModel,
     ) -> StoryboardResponse | None:
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Authentication required.",
+            )
         storyboard = await self.storyboard_repo.get_by_id_with_details(
             storyboard_id
         )
         if not storyboard:
             return None
 
+        _reject_bool_ref(
+            storyboard_update.bg_music_asset_id, "bg_music_asset_id"
+        )
         scenes_data = storyboard_update.scenes
 
         if storyboard_update.storyboard is not None:
             if scenes_data is None:
                 scenes_data = storyboard_update.storyboard.get("scenes")
 
-        if user is not None:
-            media_ids, asset_ids = _collect_storyboard_refs(
-                bg_music_asset_id=storyboard_update.bg_music_asset_id,
-                scenes_data=scenes_data,
-            )
-            await ensure_can_reference_inputs(
-                self.media_repo.db,
-                user,
-                media_item_ids=media_ids,
-                source_asset_ids=asset_ids,
-            )
+        scenes_dto: list[SceneDTO] | None = None
+        if scenes_data is not None:
+            if not isinstance(scenes_data, list):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Invalid storyboard scene payload.",
+                )
+            scenes_dto = _build_validated_scenes_dto(scenes_data)
+
+        media_ids, asset_ids = _collect_refs_from_scenes_dto(
+            bg_music_asset_id=storyboard_update.bg_music_asset_id,
+            scenes_dto=scenes_dto,
+        )
+        await ensure_can_reference_inputs(
+            self.media_repo.db,
+            user,
+            media_item_ids=media_ids,
+            source_asset_ids=asset_ids,
+        )
 
         if storyboard_update.template_name is not None:
             await self.storyboard_repo.update(
@@ -584,96 +819,9 @@ class ProjectService:
             )
 
         if (
-            scenes_data is not None
+            scenes_dto is not None
             or storyboard_update.bg_music_description is not None
         ):
-            scenes_dto = None
-            if scenes_data is not None:
-                scenes_dto = []
-                for idx, scene_data in enumerate(scenes_data):
-                    first_frame_media_item_id = scene_data.get(
-                        "first_frame_prompt", {}
-                    ).get("media_item_id", None) or scene_data.get(
-                        "first_frame_prompt", {}
-                    ).get(
-                        "asset_id"
-                    )
-
-                    video_media_item_id = scene_data.get(
-                        "video_prompt", {}
-                    ).get("media_item_id", None) or scene_data.get(
-                        "video_prompt", {}
-                    ).get(
-                        "asset_id"
-                    )
-
-                    voiceover_media_item_id = scene_data.get(
-                        "voiceover_prompt", {}
-                    ).get("media_item_id", None) or scene_data.get(
-                        "voiceover_prompt", {}
-                    ).get(
-                        "asset_id"
-                    )
-
-                    raw_scene_id = scene_data.get("scene_id")
-                    scenes_dto.append(
-                        SceneDTO(
-                            scene_id=(
-                                str(raw_scene_id)
-                                if raw_scene_id not in (None, "")
-                                else None
-                            ),
-                            order=idx,
-                            topic=scene_data.get("topic"),
-                            duration_seconds=scene_data.get("duration_seconds"),
-                            first_frame_description=scene_data.get(
-                                "first_frame_prompt", {}
-                            ).get("description"),
-                            first_frame_media_item_id=first_frame_media_item_id,
-                            first_frame_source_asset_id=scene_data.get(
-                                "first_frame_prompt", {}
-                            ).get("source_asset_id"),
-                            video_description=scene_data.get(
-                                "video_prompt", {}
-                            ).get("description"),
-                            video_duration_seconds=scene_data.get(
-                                "video_prompt", {}
-                            ).get("duration_seconds"),
-                            video_media_item_id=video_media_item_id,
-                            video_source_asset_id=scene_data.get(
-                                "video_prompt", {}
-                            ).get("source_asset_id"),
-                            video_generated_url=scene_data.get(
-                                "video_prompt", {}
-                            ).get("generated_url"),
-                            voiceover_text=scene_data.get(
-                                "voiceover_prompt", {}
-                            ).get("text"),
-                            voiceover_gender=scene_data.get(
-                                "voiceover_prompt", {}
-                            ).get("gender"),
-                            voiceover_description=scene_data.get(
-                                "voiceover_prompt", {}
-                            ).get("description"),
-                            voiceover_media_item_id=voiceover_media_item_id,
-                            voiceover_source_asset_id=scene_data.get(
-                                "voiceover_prompt", {}
-                            ).get("source_asset_id"),
-                            transition_type=scene_data.get(
-                                "transition_hints", {}
-                            ).get("type"),
-                            transition_duration=scene_data.get(
-                                "transition_hints", {}
-                            ).get("duration"),
-                            audio_ambient_description=scene_data.get(
-                                "audio_hints", {}
-                            ).get("ambient_sound"),
-                            audio_sfx_description=scene_data.get(
-                                "audio_hints", {}
-                            ).get("sfx"),
-                        )
-                    )
-
             updated_storyboard = (
                 await self.storyboard_repo.update_storyboard_data(
                     storyboard_id=storyboard_id,

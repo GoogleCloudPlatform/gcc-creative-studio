@@ -1647,6 +1647,48 @@ class TestSessionDetailStoryboardAuthorization:
         storyboards.get_by_id_with_details.assert_not_called()
         signer.generate_presigned_url.assert_not_called()
 
+    @pytest.mark.anyio
+    async def test_session_detail_preserves_private_first_thumbnails_across_workspaces(
+        self, detail_service, storyboards, signer
+    ):
+        # Private-First outputs live in caller's personal workspace (1) while
+        # the storyboard itself lives in a shared workspace (10). Forwarding
+        # user=current_user lets WorkspaceAuth authorize workspace 1.
+        detail_service.project_service.media_repo.get_by_id.return_value = (
+            SimpleNamespace(
+                gcs_uris=["gs://b/private-frame.png"], workspace_id=1
+            )
+        )
+        sb = StoryboardResponse(
+            id=14,
+            user_id=USER.id,
+            workspace_id=10,
+            project_id=5,
+            session_id="s1",
+            scenes=[SceneDTO(first_frame_media_item_id=409)],
+        )
+        storyboards.get_by_id_with_details.return_value = sb
+        storyboards.find_by_workspace.return_value = [sb.model_copy(deep=True)]
+        detail_service._sessions_get = AsyncMock(return_value=_session())
+        detail_service._events_list = AsyncMock(return_value=[])
+
+        res_by_id = await detail_service.get_session_detail(
+            USER, 10, _request(), storyboard_id=14
+        )
+        assert (
+            res_by_id.storyboard.scenes[0].first_frame_generated_url
+            == "https://signed/frame"
+        )
+
+        res_by_session = await detail_service.get_session_detail(
+            USER, 10, _request(), session_id="s1"
+        )
+        assert (
+            res_by_session.storyboard.scenes[0].first_frame_generated_url
+            == "https://signed/frame"
+        )
+        assert signer.generate_presigned_url.call_count == 2
+
 
 class TestUpdateSessionMetadata:
     """The chat's server-side title and summary."""

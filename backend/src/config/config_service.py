@@ -54,6 +54,9 @@ class ConfigService(BaseSettings):
 
     # --- Google Identity ---
     GOOGLE_TOKEN_AUDIENCE: str = ""
+    GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES_STR: str = Field(
+        default="", alias="GOOGLE_ACCESS_TOKEN_ALLOWED_AUDIENCES"
+    )
     ALLOWED_ORGS_STR: str = Field(
         default="", alias="IDENTITY_PLATFORM_ALLOWED_ORGS"
     )

@@ -528,15 +528,19 @@ def prior_outputs_args(
 def _field_access(variable: str, name: str) -> str:
     if _IDENTIFIER_RE.match(name):
         return f"${{{variable}.{name}}}"
-    return f"${{{variable}[{json.dumps(name)}]}}"
+    return f"${{{variable}[{json.dumps(name, ensure_ascii=False)}]}}"
 
 
 def _escape_literal_string(value: str) -> str:
     """Escapes ``${`` in user literals so Workflows will not eval them."""
     if "${" not in value:
         return value
-    parts = [json.dumps(part) for part in value.split("${")]
+    parts = [json.dumps(part, ensure_ascii=False) for part in value.split("${")]
     return "${" + ' + "$" + "{" + '.join(parts) + "}"
+
+
+def _escape_dict_key(key: Any) -> Any:
+    return _escape_literal_string(key) if isinstance(key, str) else key
 
 
 def _escape_literals(value: Any) -> Any:
@@ -544,7 +548,10 @@ def _escape_literals(value: Any) -> Any:
     if isinstance(value, str):
         return _escape_literal_string(value)
     if isinstance(value, Mapping):
-        return {key: _escape_literals(item) for key, item in value.items()}
+        return {
+            _escape_dict_key(key): _escape_literals(item)
+            for key, item in value.items()
+        }
     if isinstance(value, (list, tuple)):
         return [_escape_literals(item) for item in value]
     return value
@@ -561,10 +568,11 @@ def _resolve_value(value: Any, user_input_ids: frozenset[str]) -> Any:
         ref_step, ref_output = reference
         if ref_step in user_input_ids:
             return _field_access("args", ref_output)
+        _validate_step_id(ref_step)
         return _field_access(f"{ref_step}_out", ref_output)
     if isinstance(value, Mapping):
         return {
-            key: _resolve_value(item, user_input_ids)
+            _escape_dict_key(key): _resolve_value(item, user_input_ids)
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):
@@ -754,7 +762,7 @@ def _call_steps(
         # Dynamically injected from the workspace passed at execution.
         "workspace_id": "${args.workspace_id}",
         "inputs": {
-            name: _resolve_value(value, user_input_ids)
+            _escape_dict_key(name): _resolve_value(value, user_input_ids)
             for name, value in _dump_model(step.inputs).items()
             if not (_is_generate_video(step) and name == "input_audio")
         },
@@ -815,7 +823,7 @@ def _linked_loop_entry(entry: Any, user_input_ids: frozenset[str]) -> Any:
         # An id-less pick stays non-empty so the executor rejects it
         # instead of skipping it like an empty upstream output.
         pick["sourceAssetId"] = source_asset_id
-    return pick
+    return _escape_literals(pick)
 
 
 def _loop_steps(

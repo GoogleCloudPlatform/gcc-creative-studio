@@ -1078,6 +1078,7 @@ class AgentService:
                 workspace_id=workspace_id,
                 session_id=resolved_session_id,
                 user_id=current_user.id,
+                user=current_user,
             )
             if storyboards:
                 storyboard = storyboards[0]
@@ -1233,7 +1234,9 @@ class AgentService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=STORYBOARD_IN_OTHER_WORKSPACE_DETAIL,
             )
-        return await self.project_service.get_storyboard(storyboard_id)
+        return await self.project_service.get_storyboard(
+            storyboard_id, user=current_user
+        )
 
     async def _prefer_session_storyboard(
         self,
