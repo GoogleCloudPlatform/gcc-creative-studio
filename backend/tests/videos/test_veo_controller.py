@@ -276,26 +276,9 @@ def test_concatenate_videos_general_exception(client, mock_veo_service):
     assert "Database is down" in response.json()["detail"]
 
 
-def test_generate_videos_veo_3_1_lite_preview_success(
+def test_generate_videos_rejects_removed_veo_3_1_lite_preview(
     client, mock_veo_service, mock_workspace_auth
 ):
-    mock_response = MediaItemResponse(
-        id=124,
-        workspace_id=1,
-        user_id=1,
-        user_email="test@example.com",
-        mime_type=MimeTypeEnum.VIDEO_MP4,
-        status="processing",
-        original_prompt="Test",
-        gcs_uris=[],
-        thumbnail_uris=[],
-        presigned_urls=[],
-        presigned_thumbnail_urls=[],
-        aspect_ratio="16:9",
-        model="veo-3.1-lite-generate-preview",
-    )
-    mock_veo_service.start_video_generation_job.return_value = mock_response
-
     payload = {
         "prompt": "A running horse",
         "workspace_id": 1,
@@ -306,8 +289,9 @@ def test_generate_videos_veo_3_1_lite_preview_success(
 
     response = client.post("/api/videos/generate-videos", json=payload)
 
-    assert response.status_code == 200
-    assert response.json()["id"] == 124
+    assert response.status_code == 422
+    assert "generation_model" in str(response.json())
+    mock_veo_service.start_video_generation_job.assert_not_called()
 
 
 def test_generate_videos_gemini_omni_1_1_flash_preview_success(
