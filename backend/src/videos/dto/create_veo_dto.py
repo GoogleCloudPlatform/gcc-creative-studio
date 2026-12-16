@@ -395,10 +395,7 @@ class CreateVeoDto(BaseDto):
         # Validate model-specific resolution limits
         if model.is_gemini_omni_model:
             allowed_resolutions = {"1K"}
-        elif model in (
-            GenerationModelEnum.VEO_3_1_LITE_GENERATE_001,
-            GenerationModelEnum.VEO_3_1_LITE_PREVIEW,
-        ):
+        elif model == GenerationModelEnum.VEO_3_1_LITE_GENERATE_001:
             allowed_resolutions = {"1K", "2K"}
         else:
             allowed_resolutions = {"1K", "2K", "4K"}
@@ -461,7 +458,6 @@ class CreateVeoDto(BaseDto):
             GenerationModelEnum.VEO_3_1_PREVIEW,
             GenerationModelEnum.VEO_3_1_GENERATE_001,
             GenerationModelEnum.VEO_3_1_LITE_GENERATE_001,
-            GenerationModelEnum.VEO_3_1_LITE_PREVIEW,
             GenerationModelEnum.VEO_3_1_FAST_GENERATE_001,
             GenerationModelEnum.VEO_3_FAST,
             GenerationModelEnum.VEO_3_QUALITY,

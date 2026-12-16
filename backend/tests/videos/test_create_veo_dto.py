@@ -638,7 +638,6 @@ def test_veo_3_1_accepts_video_extension():
         (GenerationModelEnum.VEO_3_1_GENERATE_001, True),
         (GenerationModelEnum.VEO_3_1_PREVIEW, True),
         (GenerationModelEnum.VEO_3_1_LITE_GENERATE_001, True),
-        (GenerationModelEnum.VEO_3_1_LITE_PREVIEW, True),
         (GenerationModelEnum.VEO_3_1_FAST_GENERATE_001, True),
         (GenerationModelEnum.VEO_3_QUALITY, False),
         (GenerationModelEnum.GEMINI_OMNI, False),
@@ -659,12 +658,21 @@ def test_is_gemini_omni_model_true_for_omni(model):
     "model",
     [
         GenerationModelEnum.VEO_3_1_GENERATE_001,
-        GenerationModelEnum.VEO_3_1_LITE_PREVIEW,
+        GenerationModelEnum.VEO_3_1_LITE_GENERATE_001,
         GenerationModelEnum.GEMINI_3_1_FLASH_IMAGE,
     ],
 )
 def test_is_gemini_omni_model_false_for_non_omni(model):
     assert not model.is_gemini_omni_model
+
+
+def test_removed_veo_3_1_lite_preview_is_rejected():
+    with pytest.raises(ValidationError, match="generation_model"):
+        CreateVeoDto(
+            prompt="Test",
+            workspace_id=1,
+            generation_model="veo-3.1-lite-generate-preview",
+        )
 
 
 def test_folder_id_defaults_to_root():
@@ -854,7 +862,7 @@ def test_frontend_and_backend_video_model_capabilities_stay_in_sync():
         r"\{\s*\n\s*value:\s*'([^']+)',\s*\n\s*viewValue:\s*'[^']+',\s*\n\s*type:\s*'VIDEO',[\s\S]*?capabilities:\s*\{([\s\S]*?)\},\s*\n\s*\}",
     )
     video_blocks = block_pattern.findall(ts_text)
-    assert len(video_blocks) >= 6
+    assert len(video_blocks) >= 5
 
     for model_value, cap_body in video_blocks:
         enum_member = GenerationModelEnum(model_value)

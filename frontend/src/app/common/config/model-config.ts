@@ -456,26 +456,6 @@ export const MODEL_CONFIGS: GenerationModelConfig[] = [
     },
   },
   {
-    value: 'veo-3.1-lite-generate-preview',
-    viewValue: 'Veo 3.1 Lite (Preview)',
-    type: 'VIDEO',
-    icon: 'volume_up',
-    capabilities: {
-      supportedModes: [
-        'Text to Video',
-        'Ingredients to Video',
-        'Frames to Video',
-        'Extend Video',
-      ],
-      maxReferenceImages: 3,
-      maxReferenceVideos: 0,
-      supportedAspectRatios: ['16:9', '9:16'],
-      supportedResolutions: ['1K', '2K'],
-      supportedDurations: [4, 6, 8],
-      supportsAudio: true,
-    },
-  },
-  {
     value: 'veo-3.1-fast-generate-001',
     viewValue: 'Veo 3.1 Fast',
     type: 'VIDEO',

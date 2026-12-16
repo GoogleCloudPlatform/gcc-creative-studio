@@ -93,7 +93,6 @@ class GenerationModelEnum(str, Enum):
     GEMINI_OMNI_1_2_FLASH = "gemini-omni-1.2-flash"
     VEO_3_1_FAST_GENERATE_001 = "veo-3.1-fast-generate-001"
     VEO_3_1_LITE_GENERATE_001 = "veo-3.1-lite-generate-001"
-    VEO_3_1_LITE_PREVIEW = "veo-3.1-lite-generate-preview"
     VEO_3_1_GENERATE_001 = "veo-3.1-generate-001"
     VEO_3_1_PREVIEW = "veo-3.1-generate-preview"
     VEO_3_FAST = "veo-3.0-fast-generate-001"
@@ -188,7 +187,6 @@ class GenerationModelEnum(str, Enum):
             GenerationModelEnum.VEO_3_1_PREVIEW,
             GenerationModelEnum.VEO_3_1_GENERATE_001,
             GenerationModelEnum.VEO_3_1_LITE_GENERATE_001,
-            GenerationModelEnum.VEO_3_1_LITE_PREVIEW,
             GenerationModelEnum.VEO_3_1_FAST_GENERATE_001,
             GenerationModelEnum.GEMINI_OMNI,
             GenerationModelEnum.GEMINI_OMNI_FLASH_PREVIEW,
@@ -215,7 +213,6 @@ class GenerationModelEnum(str, Enum):
             GenerationModelEnum.VEO_3_1_GENERATE_001,
             GenerationModelEnum.VEO_3_1_PREVIEW,
             GenerationModelEnum.VEO_3_1_LITE_GENERATE_001,
-            GenerationModelEnum.VEO_3_1_LITE_PREVIEW,
             GenerationModelEnum.VEO_3_1_FAST_GENERATE_001,
         )
 
