@@ -68,7 +68,9 @@
   display: flex;
   justify-content: flex-end;
   align-items: center;
-  margin-bottom: 12px;
+  // Sits in the header row between the title and the New button.
+  flex-shrink: 0;
+  margin-right: 12px;
 }
 
 .workflow-card {

@@ -21,6 +21,15 @@
       <div class="title-group">
         <h1 class="page-title">My Workflows</h1>
       </div>
+      <div class="workflows-filter" *ngIf="!errorMessage">
+        <studio-search-filter
+          [(value)]="currentFilter"
+          (valueChange)="onFilterValueChange($event)"
+          placeholder="Filter workflows..."
+          icon="filter_list"
+          [expandable]="true"
+        ></studio-search-filter>
+      </div>
       <studio-button
         variant="cta"
         size="medium"
@@ -44,16 +53,6 @@
   </div>
 
   <div class="workflows-list" *ngIf="!errorMessage">
-    <div class="workflows-filter">
-      <studio-search-filter
-        [(value)]="currentFilter"
-        (valueChange)="onFilterValueChange($event)"
-        placeholder="Filter workflows..."
-        icon="filter_list"
-        [expandable]="true"
-      ></studio-search-filter>
-    </div>
-
     <!-- Loading Indicator (Initial or empty) -->
     <div
       *ngIf="isLoading && dataSource.data.length === 0"

@@ -17,7 +17,8 @@
 <div class="workflow-list-container">
   <!-- Header -->
   <header class="header-section">
-    <div class="top-actions-group">
+    <!-- Row 1: back, title, actions -->
+    <div class="in-line-wrapper header-main-row">
       <button
         id="back-to-workflows-btn"
         mat-icon-button
@@ -26,8 +27,6 @@
       >
         <mat-icon>arrow_back</mat-icon>
       </button>
-    </div>
-    <div class="in-line-wrapper">
       <div class="title-group">
         <h1 *ngIf="workflow() as wf; else defaultTitle" class="page-title">
           {{ wf.name }}
@@ -35,21 +34,7 @@
         <ng-template #defaultTitle>
           <h1 class="page-title">Execution History</h1>
         </ng-template>
-
-        <div class="workflow-meta" *ngIf="workflow() as wf">
-          <p class="description">
-            {{ wf.description || 'No description provided' }}
-          </p>
-          <div class="meta-details">
-            <span>Created: {{ wf.createdAt | date: 'mediumDate' }}</span>
-            <span>Updated: {{ wf.updatedAt | date: 'mediumDate' }}</span>
-            <span class="select-all" title="Click to select ID"
-              >ID: {{ wf.id }}</span
-            >
-          </div>
-        </div>
       </div>
-
       <div class="actions-wrapper">
         <studio-button
           id="open-batch-execution-btn"
@@ -62,7 +47,7 @@
           style="margin-right: 8px"
         >
           <mat-icon>dataset</mat-icon>
-          Batch
+          Run batch
         </studio-button>
         <studio-button
           id="run-workflow-btn"
@@ -89,43 +74,84 @@
         </studio-button>
       </div>
     </div>
-  </header>
 
-  <!-- View toggle: single runs vs batches (mirrors ?view=batches) -->
-  <div class="view-toggle-row">
-    <mat-button-toggle-group
-      id="execution-view-toggle"
-      class="view-toggle"
-      [value]="viewMode()"
-      (change)="setViewMode($event.value)"
-      aria-label="Run list view"
-    >
-      <mat-button-toggle id="view-single-btn" value="single">
-        <mat-icon>play_circle_outline</mat-icon>
-        Single workflows
-      </mat-button-toggle>
-      <mat-button-toggle id="view-batches-btn" value="batches">
-        <mat-icon>dataset</mat-icon>
-        Batches
-      </mat-button-toggle>
-    </mat-button-toggle-group>
-  </div>
+    <!-- Row 2: workflow info (left); view controls + status filter (right) -->
+    <div class="sub-header">
+      <div class="sub-header-left">
+        <div class="workflow-meta" *ngIf="workflow() as wf">
+          <p class="description">
+            {{ wf.description || 'No description provided' }}
+          </p>
+          <div class="meta-details">
+            <span>Created: {{ wf.createdAt | date: 'mediumDate' }}</span>
+            <span>Updated: {{ wf.updatedAt | date: 'mediumDate' }}</span>
+            <span class="select-all" title="Click to select ID"
+              >ID: {{ wf.id }}</span
+            >
+          </div>
+        </div>
+      </div>
+      <div class="sub-header-right">
+        <div class="sub-header-controls">
+          <mat-button-toggle-group
+            id="execution-view-toggle"
+            class="view-toggle"
+            [value]="viewMode()"
+            (change)="setViewMode($event.value)"
+            aria-label="Run list view"
+          >
+            <mat-button-toggle id="view-single-btn" value="single">
+              <mat-icon>play_circle_outline</mat-icon>
+              Single workflows
+            </mat-button-toggle>
+            <mat-button-toggle id="view-batches-btn" value="batches">
+              <mat-icon>dataset</mat-icon>
+              Batches
+            </mat-button-toggle>
+          </mat-button-toggle-group>
+          <button
+            id="refresh-runs-btn"
+            mat-icon-button
+            class="refresh-btn"
+            (click)="refresh()"
+            [disabled]="isLoading() || isLoadingBatches()"
+            matTooltip="Refresh"
+          >
+            <mat-icon [class.animate-spin]="isLoading() || isLoadingBatches()"
+              >refresh</mat-icon
+            >
+          </button>
+        </div>
+        <ng-container *ngIf="!showingBatchList()">
+          <mat-form-field
+            appearance="outline"
+            class="status-filter no-subscript dense-form-field"
+          >
+            <mat-select
+              id="run-status-filter-select"
+              [value]="selectedStatus()"
+              (selectionChange)="onStatusChange($event.value)"
+              placeholder="Status"
+              panelClass="glass-select-panel"
+            >
+              <mat-option value="ALL">All Statuses</mat-option>
+              <mat-option value="queued">Queued</mat-option>
+              <mat-option value="running">Running</mat-option>
+              <mat-option value="step_failed"
+                >Retrying (Step Failed)</mat-option
+              >
+              <mat-option value="needs_attention">Needs Attention</mat-option>
+              <mat-option value="completed">Completed</mat-option>
+              <mat-option value="canceled">Canceled</mat-option>
+            </mat-select>
+          </mat-form-field>
+        </ng-container>
+      </div>
+    </div>
+  </header>
 
   <!-- Batches view: one row per batch -->
   <section class="executions-list batch-list" *ngIf="showingBatchList()">
-    <div class="list-controls">
-      <button
-        id="refresh-batches-btn"
-        mat-icon-button
-        class="refresh-btn"
-        (click)="refresh()"
-        [disabled]="isLoadingBatches()"
-        matTooltip="Refresh"
-      >
-        <mat-icon [class.animate-spin]="isLoadingBatches()">refresh</mat-icon>
-      </button>
-    </div>
-
     <div
       *ngIf="isLoadingBatches() && batchRows().length === 0"
       class="loading-state"
@@ -232,197 +258,165 @@
   </div>
 
   <ng-container *ngIf="!showingBatchList()">
-  <!-- Loading Indicator (Initial) -->
-  <div *ngIf="isLoading() && runRows().length === 0" class="loading-state">
-    <mat-spinner diameter="50" color="accent"></mat-spinner>
-  </div>
-
-  <!-- Runs List (Cards) -->
-  <section class="executions-list" *ngIf="!isLoading() || runRows().length > 0">
-    <!-- Controls (Filter + Refresh) -->
-    <div class="list-controls">
-      <mat-form-field
-        appearance="outline"
-        class="status-filter no-subscript dense-form-field"
-      >
-        <mat-select
-          id="run-status-filter-select"
-          [value]="selectedStatus()"
-          (selectionChange)="onStatusChange($event.value)"
-          placeholder="Status"
-          panelClass="glass-select-panel"
-        >
-          <mat-option value="ALL">All Statuses</mat-option>
-          <mat-option value="queued">Queued</mat-option>
-          <mat-option value="running">Running</mat-option>
-          <mat-option value="step_failed">Retrying (Step Failed)</mat-option>
-          <mat-option value="needs_attention">Needs Attention</mat-option>
-          <mat-option value="completed">Completed</mat-option>
-          <mat-option value="canceled">Canceled</mat-option>
-        </mat-select>
-      </mat-form-field>
-
-      <button
-        id="refresh-runs-btn"
-        mat-icon-button
-        class="refresh-btn"
-        (click)="refresh()"
-        [disabled]="isLoading()"
-        matTooltip="Refresh"
-      >
-        <mat-icon [class.animate-spin]="isLoading()">refresh</mat-icon>
-      </button>
+    <!-- Loading Indicator (Initial) -->
+    <div *ngIf="isLoading() && runRows().length === 0" class="loading-state">
+      <mat-spinner diameter="50" color="accent"></mat-spinner>
     </div>
 
-    <div
-      *ngFor="let row of runRows()"
-      [id]="'execution-card-' + row.id"
-      class="execution-card"
-      [class.needs-attention-card]="row.canResume"
-      (click)="openDetails(row.id)"
+    <!-- Runs List (Cards) -->
+    <section
+      class="executions-list"
+      *ngIf="!isLoading() || runRows().length > 0"
     >
-      <div class="card-content">
-        <!-- Info Left -->
-        <div class="info-group">
-          <div class="status-row">
-            <div
-              class="status-chip"
-              [ngClass]="row.status | workflowStatus: 'class'"
-              [matTooltip]="row.statusLabel"
-            >
-              <mat-icon [class.spin-icon]="row.status === 'step_failed'">{{
-                row.status | workflowStatus: 'icon'
-              }}</mat-icon>
+      <div
+        *ngFor="let row of runRows()"
+        [id]="'execution-card-' + row.id"
+        class="execution-card"
+        [class.needs-attention-card]="row.canResume"
+        (click)="openDetails(row.id)"
+      >
+        <div class="card-content">
+          <!-- Info Left -->
+          <div class="info-group">
+            <div class="status-row">
+              <div
+                class="status-chip"
+                [ngClass]="row.status | workflowStatus: 'class'"
+                [matTooltip]="row.statusLabel"
+              >
+                <mat-icon [class.spin-icon]="row.status === 'step_failed'">{{
+                  row.status | workflowStatus: 'icon'
+                }}</mat-icon>
+              </div>
+              <span
+                class="status-label-pill"
+                [ngClass]="row.status | workflowStatus: 'class'"
+              >
+                {{ row.statusLabel }}
+              </span>
+              <span class="execution-id">{{ row.id }}</span>
+
+              <span
+                *ngIf="row.queuePositionLabel"
+                class="queue-badge queue-position-badge"
+              >
+                <mat-icon class="tiny-icon">schedule</mat-icon>
+                {{ row.queuePositionLabel }}
+              </span>
+
+              <span
+                *ngIf="row.queueReasonLabel"
+                class="queue-badge queue-reason-badge"
+              >
+                {{ row.queueReasonLabel }}
+              </span>
+
+              <span *ngIf="row.attemptCount > 0" class="attempt-badge">
+                Attempt #{{ row.attemptCount }}
+              </span>
+
+              <span
+                *ngIf="row.lastErrorCategory && row.canResume"
+                class="error-category-badge"
+              >
+                <mat-icon class="tiny-icon">warning_amber</mat-icon>
+                {{ row.lastErrorCategory }}
+              </span>
             </div>
-            <span
-              class="status-label-pill"
-              [ngClass]="row.status | workflowStatus: 'class'"
-            >
-              {{ row.statusLabel }}
-            </span>
-            <span class="execution-id">{{ row.id }}</span>
 
-            <span
-              *ngIf="row.queuePositionLabel"
-              class="queue-badge queue-position-badge"
-            >
-              <mat-icon class="tiny-icon">schedule</mat-icon>
-              {{ row.queuePositionLabel }}
-            </span>
-
-            <span
-              *ngIf="row.queueReasonLabel"
-              class="queue-badge queue-reason-badge"
-            >
-              {{ row.queueReasonLabel }}
-            </span>
-
-            <span *ngIf="row.attemptCount > 0" class="attempt-badge">
-              Attempt #{{ row.attemptCount }}
-            </span>
-
-            <span
-              *ngIf="row.lastErrorCategory && row.canResume"
-              class="error-category-badge"
-            >
-              <mat-icon class="tiny-icon">warning_amber</mat-icon>
-              {{ row.lastErrorCategory }}
-            </span>
+            <div class="meta-row">
+              <span *ngIf="row.startedAt">
+                <mat-icon class="tiny-icon">calendar_today</mat-icon>
+                {{ row.startedAt | date: 'medium' }}
+              </span>
+              <span *ngIf="row.durationSeconds !== null">
+                <mat-icon class="tiny-icon">timer</mat-icon>
+                {{ row.durationSeconds }}s
+              </span>
+              <span
+                *ngIf="row.lastErrorDetail && row.canResume"
+                class="error-detail-snippet"
+              >
+                {{ row.lastErrorDetail }}
+              </span>
+            </div>
           </div>
 
-          <div class="meta-row">
-            <span *ngIf="row.startedAt">
-              <mat-icon class="tiny-icon">calendar_today</mat-icon>
-              {{ row.startedAt | date: 'medium' }}
-            </span>
-            <span *ngIf="row.durationSeconds !== null">
-              <mat-icon class="tiny-icon">timer</mat-icon>
-              {{ row.durationSeconds }}s
-            </span>
-            <span
-              *ngIf="row.lastErrorDetail && row.canResume"
-              class="error-detail-snippet"
+          <!-- Actions Right -->
+          <div class="actions-group">
+            <button
+              *ngIf="row.canResume"
+              [id]="'resume-run-' + row.id"
+              type="button"
+              class="action-pill-btn resume-pill-btn"
+              (click)="resumeRun(row.id, $event)"
+              matTooltip="Resume paused workflow run"
             >
-              {{ row.lastErrorDetail }}
-            </span>
+              <mat-icon>play_arrow</mat-icon>
+              <span>Resume</span>
+            </button>
+
+            <button
+              *ngIf="row.canCancel"
+              [id]="'cancel-run-' + row.id"
+              type="button"
+              class="action-pill-btn cancel-pill-btn"
+              (click)="cancelRun(row.id, $event)"
+              matTooltip="Cancel workflow run"
+            >
+              <mat-icon>cancel</mat-icon>
+              <span>Cancel</span>
+            </button>
+
+            <button
+              [id]="'view-snapshot-' + row.id"
+              mat-icon-button
+              class="view-snapshot-btn"
+              (click)="$event.stopPropagation()"
+              [routerLink]="['/workflows/edit', workflowId()]"
+              [queryParams]="row.snapshotQueryParams"
+              matTooltip="View Snapshot"
+            >
+              <mat-icon>visibility</mat-icon>
+            </button>
+            <button
+              [id]="'open-details-' + row.id"
+              mat-icon-button
+              class="details-btn"
+            >
+              <mat-icon>chevron_right</mat-icon>
+            </button>
           </div>
-        </div>
-
-        <!-- Actions Right -->
-        <div class="actions-group">
-          <button
-            *ngIf="row.canResume"
-            [id]="'resume-run-' + row.id"
-            type="button"
-            class="action-pill-btn resume-pill-btn"
-            (click)="resumeRun(row.id, $event)"
-            matTooltip="Resume paused workflow run"
-          >
-            <mat-icon>play_arrow</mat-icon>
-            <span>Resume</span>
-          </button>
-
-          <button
-            *ngIf="row.canCancel"
-            [id]="'cancel-run-' + row.id"
-            type="button"
-            class="action-pill-btn cancel-pill-btn"
-            (click)="cancelRun(row.id, $event)"
-            matTooltip="Cancel workflow run"
-          >
-            <mat-icon>cancel</mat-icon>
-            <span>Cancel</span>
-          </button>
-
-          <button
-            [id]="'view-snapshot-' + row.id"
-            mat-icon-button
-            class="view-snapshot-btn"
-            (click)="$event.stopPropagation()"
-            [routerLink]="['/workflows/edit', workflowId()]"
-            [queryParams]="row.snapshotQueryParams"
-            matTooltip="View Snapshot"
-          >
-            <mat-icon>visibility</mat-icon>
-          </button>
-          <button
-            [id]="'open-details-' + row.id"
-            mat-icon-button
-            class="details-btn"
-          >
-            <mat-icon>chevron_right</mat-icon>
-          </button>
         </div>
       </div>
-    </div>
 
-    <!-- Empty State -->
-    <div *ngIf="!isLoading() && runRows().length === 0" class="empty-state">
-      <mat-icon>history</mat-icon>
-      <p>No workflow runs found.</p>
-    </div>
-  </section>
+      <!-- Empty State -->
+      <div *ngIf="!isLoading() && runRows().length === 0" class="empty-state">
+        <mat-icon>history</mat-icon>
+        <p>No workflow runs found.</p>
+      </div>
+    </section>
 
-  <mat-paginator
-    *ngIf="runRows().length > 0"
-    class="!bg-transparent text-gray-400 mt-4"
-    [length]="runRows().length"
-    [pageSize]="20"
-    [hidePageSize]="true"
-    (page)="loadMore()"
-    [disabled]="!nextPageToken()"
-  >
-  </mat-paginator>
-
-  <div *ngIf="nextPageToken()" class="flex justify-center mt-4">
-    <button
-      id="load-more-runs-btn"
-      mat-stroked-button
-      (click)="loadMore()"
-      [disabled]="isLoading()"
+    <mat-paginator
+      *ngIf="runRows().length > 0"
+      class="!bg-transparent text-gray-400 mt-4"
+      [length]="runRows().length"
+      [pageSize]="20"
+      [hidePageSize]="true"
+      (page)="loadMore()"
+      [disabled]="!nextPageToken()"
     >
-      Load More
-    </button>
-  </div>
+    </mat-paginator>
+
+    <div *ngIf="nextPageToken()" class="flex justify-center mt-4">
+      <button
+        id="load-more-runs-btn"
+        mat-stroked-button
+        (click)="loadMore()"
+        [disabled]="isLoading()"
+      >
+        Load More
+      </button>
+    </div>
   </ng-container>
 </div>
