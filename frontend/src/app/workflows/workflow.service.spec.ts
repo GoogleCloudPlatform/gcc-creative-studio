@@ -395,6 +395,55 @@ describe('WorkflowService', () => {
     requests.forEach(r => r.flush(emptyResponse));
   });
 
+  it('should send mode and batch_id in getRuns and not share across filters', () => {
+    const emptyResponse: WorkflowRunListResponse = {count: 0, data: []};
+    const runsUrl = `${environment.backendURL}/workflows/wf-1/runs`;
+
+    service.getRuns('wf-1', 7, 20, 0, 'ALL', {mode: 'single'}).subscribe();
+    service.getRuns('wf-1', 7, 20, 0, 'ALL', {batchId: 'b-1'}).subscribe();
+    service.getRuns('wf-1', 7, 20, 0, 'ALL', {mode: 'all'}).subscribe();
+
+    const requests = httpMock.match(r => r.url === runsUrl);
+    expect(requests.length).toBe(3);
+    expect(requests[0].request.params.get('mode')).toBe('single');
+    expect(requests[0].request.params.has('batch_id')).toBeFalse();
+    expect(requests[1].request.params.get('batch_id')).toBe('b-1');
+    expect(requests[1].request.params.has('mode')).toBeFalse();
+    expect(requests[2].request.params.has('mode')).toBeFalse();
+    requests.forEach(r => r.flush(emptyResponse));
+  });
+
+  it('should list batches and fetch one batch for the workspace', () => {
+    service.getBatches('wf-1', 7, 10, 20).subscribe(res => {
+      expect(res.count).toBe(0);
+    });
+    const listReq = httpMock.expectOne(
+      r =>
+        r.url === `${environment.backendURL}/workflows/wf-1/batches` &&
+        r.params.get('workspace_id') === '7' &&
+        r.params.get('limit') === '10' &&
+        r.params.get('offset') === '20',
+    );
+    expect(listReq.request.method).toBe('GET');
+    listReq.flush({count: 0, data: []});
+
+    service.getBatch('wf-1', 'b-1', 7).subscribe(res => {
+      expect(res.batchId).toBe('b-1');
+    });
+    const oneReq = httpMock.expectOne(
+      r =>
+        r.url === `${environment.backendURL}/workflows/wf-1/batches/b-1` &&
+        r.params.get('workspace_id') === '7',
+    );
+    oneReq.flush({
+      batchId: 'b-1',
+      workflowId: 'wf-1',
+      submittedAt: '2026-12-01T00:00:00Z',
+      runCount: 1,
+      statusCounts: {completed: 1},
+    });
+  });
+
   it('should keep in-flight getRunDetails request in pollRunDetails and ignore new timer ticks on slow network', fakeAsync(() => {
     const runningDetail: WorkflowRunDetail = {
       id: 'run-123',

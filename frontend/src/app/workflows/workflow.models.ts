@@ -499,6 +499,35 @@ export interface WorkflowRunSummary {
   lastErrorDetail?: string | null;
   queue_position?: number | null;
   queuePosition?: number | null;
+  batch_id?: string | null;
+  batchId?: string | null;
+}
+
+/** Which runs the run list shows: every run, or only non-batch runs. */
+export type RunListMode = 'all' | 'single';
+
+export interface RunListFilter {
+  mode?: RunListMode;
+  batchId?: string | null;
+}
+
+/** One row of the Batches view (runs queued by one batch request). */
+export interface WorkflowBatchSummary {
+  batchId: string;
+  workflowId: string;
+  submittedAt: string;
+  lastCompletedAt?: string | null;
+  runCount: number;
+  /** Run status value -> number of runs; only present statuses are listed. */
+  statusCounts: Record<string, number>;
+}
+
+export interface WorkflowBatchListResponse {
+  count: number;
+  data: WorkflowBatchSummary[];
+  page?: number;
+  pageSize?: number;
+  totalPages?: number;
 }
 
 export interface WorkflowRunDetail extends WorkflowRunSummary {
@@ -591,6 +620,7 @@ export interface BatchExecutionResponse {
   failed_count?: number;
   message?: string;
   results: BatchItemResult[];
+  batchId?: string | null;
 }
 
 export interface BatchExecutionItemRequest {

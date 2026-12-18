@@ -41,6 +41,8 @@ from src.workflows.dto.batch_execution_dto import (
     BatchItemResultDto,
 )
 from src.workflows.dto.workflow_run_dto import (
+    RunListModeEnum,
+    WorkflowBatchSummaryDto,
     WorkflowRunDetailDto,
     WorkflowRunSummaryDto,
 )
@@ -52,6 +54,7 @@ from src.workflows.queue.run_state_service import (
 )
 from src.workflows.repository.workflow_repository import WorkflowRepository
 from src.workflows.repository.workflow_run_repository import (
+    BatchAggregate,
     WorkflowRunRepository,
 )
 from src.workflows.repository.workflow_template_repository import (
@@ -97,6 +100,19 @@ def _folder_arg_names(workflow_model: WorkflowModel | None) -> frozenset[str]:
     if workflow_model is None:
         return frozenset()
     return folder_arg_names(workflow_model.steps)
+
+
+def _batch_summary(
+    workflow_id: str, agg: BatchAggregate
+) -> WorkflowBatchSummaryDto:
+    return WorkflowBatchSummaryDto(
+        batch_id=agg.batch_id,
+        workflow_id=workflow_id,
+        submitted_at=agg.submitted_at,
+        last_completed_at=agg.last_completed_at,
+        run_count=sum(agg.status_counts.values()),
+        status_counts=agg.status_counts,
+    )
 
 
 def _batch_workspace_id(raw_workspace_id: Any) -> int | None:
@@ -464,6 +480,7 @@ class WorkflowService:
         *,
         trigger_dispatch: bool = True,
         ensure_current: bool = True,
+        batch_id: str | None = None,
     ) -> WorkflowRunModel:
         """Inserts a ``QUEUED`` workflow run and optionally triggers the dispatcher.
 
@@ -524,6 +541,7 @@ class WorkflowService:
             definition_hash=def_hash,
             step_states=step_states,
             attempt_count=0,
+            batch_id=batch_id,
         )
         created_run = await self.workflow_run_repository.create(workflow_run)
         if not isinstance(created_run, WorkflowRunModel):
@@ -567,6 +585,8 @@ class WorkflowService:
             await self._ensure_gcp_workflow_is_current(workflow_model)
         batch_folder_arg_names = _folder_arg_names(workflow_model)
         authorized_workspace_ids: set[int] = set()
+        # One id per request: every row that queues joins this batch.
+        batch_id = str(uuid.uuid4())
 
         async def process_row(item) -> BatchItemResultDto:
             try:
@@ -662,6 +682,7 @@ class WorkflowService:
                     user=user,
                     trigger_dispatch=False,
                     ensure_current=False,
+                    batch_id=batch_id,
                 )
                 return BatchItemResultDto(
                     row_index=item.row_index,
@@ -703,7 +724,10 @@ class WorkflowService:
                             else None
                         )
 
-        return BatchExecutionResponseDto(results=results)
+        queued_any = any(r.status == "SUCCESS" for r in results)
+        return BatchExecutionResponseDto(
+            results=results, batch_id=batch_id if queued_any else None
+        )
 
     async def _resolve_batch_folder_args(
         self,
@@ -800,8 +824,13 @@ class WorkflowService:
         limit: int = 20,
         offset: int = 0,
         workspace_id: int,
+        mode: RunListModeEnum = RunListModeEnum.ALL,
+        batch_id: str | None = None,
     ) -> PaginationResponseDto[WorkflowRunSummaryDto]:
-        """Lists DB workflow runs for ``workflow_id`` owned by ``user_id`` (§9.2, Q4)."""
+        """Lists DB workflow runs for ``workflow_id`` owned by ``user_id``.
+
+        ``mode=single`` hides batch runs; ``batch_id`` shows one batch only.
+        """
         items, total = await self.workflow_run_repository.list_by_workflow(
             workflow_id,
             user_id=user_id,
@@ -809,6 +838,8 @@ class WorkflowService:
             workspace_id=workspace_id,
             limit=limit,
             offset=offset,
+            single_only=mode is RunListModeEnum.SINGLE,
+            batch_id=batch_id,
         )
         queued_ids = [
             item.id
@@ -838,6 +869,56 @@ class WorkflowService:
             page=page,
             page_size=safe_limit,
             total_pages=total_pages,
+        )
+
+    async def list_batches(
+        self,
+        workflow_id: str,
+        user_id: int,
+        *,
+        workspace_id: int,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> PaginationResponseDto[WorkflowBatchSummaryDto]:
+        """Lists the user's batches of ``workflow_id`` in ``workspace_id``.
+
+        A batch only holds runs that queued; rows rejected at submit time
+        never become runs, so a fully rejected batch is not listed.
+        """
+        aggregates, total = await self.workflow_run_repository.list_batches(
+            workflow_id,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            limit=limit,
+            offset=offset,
+        )
+        safe_limit = max(1, limit)
+        return PaginationResponseDto[WorkflowBatchSummaryDto](
+            count=total,
+            data=[_batch_summary(workflow_id, agg) for agg in aggregates],
+            page=(offset // safe_limit) + 1,
+            page_size=safe_limit,
+            total_pages=math.ceil(total / safe_limit) if total > 0 else 0,
+        )
+
+    async def get_batch(
+        self,
+        workflow_id: str,
+        user_id: int,
+        *,
+        workspace_id: int,
+        batch_id: str,
+    ) -> WorkflowBatchSummaryDto | None:
+        """One batch summary, or None when the user has no runs in it here."""
+        aggregates, _ = await self.workflow_run_repository.list_batches(
+            workflow_id,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            limit=1,
+            batch_id=batch_id,
+        )
+        return (
+            _batch_summary(workflow_id, aggregates[0]) if aggregates else None
         )
 
     async def get_run_details(

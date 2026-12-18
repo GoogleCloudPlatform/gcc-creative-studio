@@ -88,6 +88,14 @@ Need to run the same workflow 50 times with different prompts or parameters? **B
    * All rows are queued at once and dispatched smoothly as capacity opens up.
    * Each row runs independently—if Row 3 hits a safety block (`NEEDS_ATTENTION`), Rows 1 and 2 still finish normally, and you can resume Row 3 on its own.
 
+### Single workflows vs. Batches (Execution History)
+A toggle above the filters switches the run list between two views (the choice is kept in the URL, so refresh, the browser Back button and shared links work):
+* **Single workflows** (default, `?view` absent): today's run list, minus every run launched from a batch (`GET /workflows/{id}/runs?mode=single`). Runs created before batch tracking shipped have no batch link and stay here.
+* **Batches** (`?view=batches`): one row per batch with its run count, per-status counts and submit time (`GET /workflows/{id}/batches`). Only runs that actually queued count: rows rejected at submit time never become runs, so a batch whose rows all failed is not listed.
+* **Opening a batch** (`?view=batches&batch=<id>`): shows the normal run list, with the same status filter, limited to that batch (`GET /workflows/{id}/runs?batch_id=<id>`), under a header with **Back to batches** and the batch info (`GET /workflows/{id}/batches/{batch_id}`). Live polling is scoped to the view on screen.
+
+Every run queued by one `batch-execute` request shares a `batch_id` (returned as `batchId` in the batch response); single runs keep it empty. Batch lists use the same scoping as the run list: only the caller's runs in the requested workspace.
+
 ### Folder Columns
 A **Folder** parameter column holds a Media Gallery folder **path** of the active workspace, e.g. `Campaign / Shoes`.
 * **Preview:** each folder cell shows ✅ with the full path, or ⚠️ when it can't be resolved. Click any folder cell to pick a folder instead. Rows with a ⚠️ are always listed (even past the first 5, with their `#` row number), and **Run Batch** stays disabled until every folder cell is ✅.

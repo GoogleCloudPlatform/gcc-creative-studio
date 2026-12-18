@@ -91,6 +91,147 @@
     </div>
   </header>
 
+  <!-- View toggle: single runs vs batches (mirrors ?view=batches) -->
+  <div class="view-toggle-row">
+    <mat-button-toggle-group
+      id="execution-view-toggle"
+      class="view-toggle"
+      [value]="viewMode()"
+      (change)="setViewMode($event.value)"
+      aria-label="Run list view"
+    >
+      <mat-button-toggle id="view-single-btn" value="single">
+        <mat-icon>play_circle_outline</mat-icon>
+        Single workflows
+      </mat-button-toggle>
+      <mat-button-toggle id="view-batches-btn" value="batches">
+        <mat-icon>dataset</mat-icon>
+        Batches
+      </mat-button-toggle>
+    </mat-button-toggle-group>
+  </div>
+
+  <!-- Batches view: one row per batch -->
+  <section class="executions-list batch-list" *ngIf="showingBatchList()">
+    <div class="list-controls">
+      <button
+        id="refresh-batches-btn"
+        mat-icon-button
+        class="refresh-btn"
+        (click)="refresh()"
+        [disabled]="isLoadingBatches()"
+        matTooltip="Refresh"
+      >
+        <mat-icon [class.animate-spin]="isLoadingBatches()">refresh</mat-icon>
+      </button>
+    </div>
+
+    <div
+      *ngIf="isLoadingBatches() && batchRows().length === 0"
+      class="loading-state"
+    >
+      <mat-spinner diameter="50" color="accent"></mat-spinner>
+    </div>
+
+    <button
+      *ngFor="let batch of batchRows()"
+      type="button"
+      [id]="'batch-card-' + batch.batchId"
+      class="execution-card batch-card"
+      (click)="openBatch(batch.batchId)"
+    >
+      <span class="card-content">
+        <span class="info-group">
+          <span class="status-row">
+            <span class="status-chip batch-chip">
+              <mat-icon>dataset</mat-icon>
+            </span>
+            <span class="batch-title">
+              Batch · {{ batch.runCount }}
+              {{ batch.runCount === 1 ? 'run' : 'runs' }}
+            </span>
+            <span
+              *ngFor="let s of batch.statusCounts"
+              class="status-label-pill batch-status-count"
+              [ngClass]="s.status | workflowStatus: 'class'"
+            >
+              {{ s.count }} {{ s.label }}
+            </span>
+          </span>
+          <span class="meta-row">
+            <span>
+              <mat-icon class="tiny-icon">calendar_today</mat-icon>
+              Submitted {{ batch.submittedAt | date: 'medium' }}
+            </span>
+            <span class="execution-id">{{ batch.batchId }}</span>
+          </span>
+        </span>
+        <span class="actions-group">
+          <mat-icon class="details-chevron">chevron_right</mat-icon>
+        </span>
+      </span>
+    </button>
+
+    <div
+      *ngIf="!isLoadingBatches() && batchRows().length === 0"
+      class="empty-state"
+    >
+      <mat-icon>dataset</mat-icon>
+      <p>No batches found.</p>
+    </div>
+
+    <div *ngIf="hasMoreBatches()" class="flex justify-center mt-4">
+      <button
+        id="load-more-batches-btn"
+        mat-stroked-button
+        (click)="loadMoreBatches()"
+        [disabled]="isLoadingBatches()"
+      >
+        Load More
+      </button>
+    </div>
+  </section>
+
+  <!-- Opened batch: back link + batch info above its run list -->
+  <div
+    *ngIf="selectedBatchId() as batchId"
+    id="selected-batch-header"
+    class="selected-batch-header"
+  >
+    <button
+      id="back-to-batches-btn"
+      mat-stroked-button
+      type="button"
+      (click)="backToBatches()"
+    >
+      <mat-icon>arrow_back</mat-icon>
+      Back to batches
+    </button>
+    <div class="selected-batch-info">
+      <ng-container *ngIf="selectedBatchRow() as batch; else batchIdOnly">
+        <span class="batch-title">
+          Batch · {{ batch.runCount }}
+          {{ batch.runCount === 1 ? 'run' : 'runs' }}
+        </span>
+        <span
+          *ngFor="let s of batch.statusCounts"
+          class="status-label-pill batch-status-count"
+          [ngClass]="s.status | workflowStatus: 'class'"
+        >
+          {{ s.count }} {{ s.label }}
+        </span>
+        <span class="batch-submitted">
+          Submitted {{ batch.submittedAt | date: 'medium' }}
+        </span>
+      </ng-container>
+      <ng-template #batchIdOnly>
+        <span class="batch-title">Batch</span>
+      </ng-template>
+      <span class="execution-id">{{ batchId }}</span>
+    </div>
+  </div>
+
+  <ng-container *ngIf="!showingBatchList()">
   <!-- Loading Indicator (Initial) -->
   <div *ngIf="isLoading() && runRows().length === 0" class="loading-state">
     <mat-spinner diameter="50" color="accent"></mat-spinner>
@@ -125,7 +266,7 @@
         id="refresh-runs-btn"
         mat-icon-button
         class="refresh-btn"
-        (click)="loadRuns(true)"
+        (click)="refresh()"
         [disabled]="isLoading()"
         matTooltip="Refresh"
       >
@@ -283,4 +424,5 @@
       Load More
     </button>
   </div>
+  </ng-container>
 </div>

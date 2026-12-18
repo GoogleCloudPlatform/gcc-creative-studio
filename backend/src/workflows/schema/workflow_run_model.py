@@ -78,6 +78,9 @@ class WorkflowRun(Base):
             text("queued_at DESC"),
         ),
         Index("ix_workflow_runs_workflow_id_status", "workflow_id", "status"),
+        Index(
+            "ix_workflow_runs_workflow_id_batch_id", "workflow_id", "batch_id"
+        ),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
@@ -159,6 +162,8 @@ class WorkflowRun(Base):
     canceled_by_user: Mapped[bool | None] = mapped_column(
         Boolean, nullable=True
     )
+    # Shared by every run queued from one batch request; NULL = single run.
+    batch_id: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class StepErrorInfo(BaseModel):
@@ -250,6 +255,7 @@ class WorkflowRunModel(BaseStringDocument):
     execution_ids: list[WorkflowRunExecution] = Field(default_factory=list)
     step_states: dict[str, StepState] = Field(default_factory=dict)
     canceled_by_user: bool | None = None
+    batch_id: str | None = None
 
     @field_validator("input_args", "step_states", mode="before")
     @classmethod

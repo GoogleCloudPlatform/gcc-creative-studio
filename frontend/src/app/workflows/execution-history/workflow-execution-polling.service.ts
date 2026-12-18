@@ -25,7 +25,11 @@ import {
   tap,
   finalize,
 } from 'rxjs/operators';
-import {isNonTerminalRunStatus, WorkflowRunSummary} from '../workflow.models';
+import {
+  isNonTerminalRunStatus,
+  RunListFilter,
+  WorkflowRunSummary,
+} from '../workflow.models';
 import {WorkflowService} from '../workflow.service';
 
 @Injectable({
@@ -56,20 +60,22 @@ export class WorkflowExecutionPollingService {
    * a terminal or paused state (`completed`, `canceled`, `needs_attention`).
    * Transient request errors are skipped (the last known runs are kept and
    * polling continues); polling stops after `MAX_CONSECUTIVE_POLL_FAILURES`
-   * consecutive failures.
+   * consecutive failures. `filter` must match the list being shown (view mode
+   * / batch), otherwise polled runs from other views would leak into it.
    */
   pollRuns(
     workflowId: string,
     workspaceId: number,
     limit = 20,
     status = 'ALL',
+    filter: RunListFilter = {},
   ): Observable<WorkflowRunSummary[]> {
     this.isPolling.set(true);
     let consecutiveFailures = 0;
     return timer(0, this.POLLING_INTERVAL).pipe(
       exhaustMap(() =>
         this.workflowService
-          .getRuns(workflowId, workspaceId, limit, 0, status)
+          .getRuns(workflowId, workspaceId, limit, 0, status, filter)
           .pipe(
             map(response => response?.data ?? response?.runs ?? []),
             tap(() => (consecutiveFailures = 0)),

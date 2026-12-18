@@ -24,6 +24,7 @@ from src.auth.auth_guard import get_current_user
 from src.common.dto.pagination_response_dto import PaginationResponseDto
 from src.users.user_model import UserModel, UserRoleEnum
 from src.workflows.dto.workflow_run_dto import (
+    WorkflowBatchSummaryDto,
     WorkflowRunDetailDto,
     WorkflowRunSummaryDto,
 )
@@ -67,6 +68,8 @@ def fixture_mock_service():
     service.batch_execute_workflow = AsyncMock()
     service.get_run_details = AsyncMock()
     service.list_runs = AsyncMock()
+    service.list_batches = AsyncMock()
+    service.get_batch = AsyncMock()
     service.resume_run = AsyncMock()
     service.cancel_run = AsyncMock()
     service.validate_workflow = MagicMock()
@@ -272,6 +275,107 @@ def test_list_runs_requires_workspace_id(client, mock_service):
 
     assert resp.status_code == 422
     mock_service.list_runs.assert_not_called()
+
+
+def _empty_page():
+    return PaginationResponseDto(
+        count=0, data=[], page=1, page_size=20, total_pages=0
+    )
+
+
+def test_list_runs_forwards_mode_and_batch_id(client, mock_service):
+    mock_service.get_workflow.return_value = MagicMock()
+    mock_service.list_runs.return_value = _empty_page()
+
+    resp = client.get("/api/workflows/wf1/runs?workspace_id=3")
+    assert resp.status_code == 200
+    kwargs = mock_service.list_runs.await_args.kwargs
+    assert kwargs["mode"] == "all"
+    assert kwargs["batch_id"] is None
+
+    resp = client.get(
+        "/api/workflows/wf1/runs?workspace_id=3&mode=single&batch_id=b-1"
+    )
+    assert resp.status_code == 200
+    kwargs = mock_service.list_runs.await_args.kwargs
+    assert kwargs["mode"] == "single"
+    assert kwargs["batch_id"] == "b-1"
+
+    assert (
+        client.get("/api/workflows/wf1/runs?workspace_id=3&mode=x").status_code
+        == 422
+    )
+    assert (
+        client.get(
+            "/api/workflows/wf1/runs?workspace_id=3&batch_id=a%20b"
+        ).status_code
+        == 422
+    )
+
+
+def test_list_batches_route(client, mock_service):
+    mock_service.get_workflow.return_value = MagicMock()
+    mock_service.list_batches.return_value = PaginationResponseDto(
+        count=1,
+        data=[
+            WorkflowBatchSummaryDto(
+                batch_id="b-1",
+                workflow_id="wf1",
+                submitted_at=FIXED_NOW,
+                run_count=3,
+                status_counts={"completed": 3},
+            )
+        ],
+        page=1,
+        page_size=20,
+        total_pages=1,
+    )
+
+    resp = client.get("/api/workflows/wf1/batches?workspace_id=3&offset=0")
+
+    assert resp.status_code == 200
+    row = resp.json()["data"][0]
+    assert row["batchId"] == "b-1"
+    assert row["runCount"] == 3
+    assert row["statusCounts"] == {"completed": 3}
+    kwargs = mock_service.list_batches.await_args.kwargs
+    assert kwargs["user_id"] == 1
+    assert kwargs["workspace_id"] == 3
+
+    assert client.get("/api/workflows/wf1/batches").status_code == 422
+
+    mock_service.get_workflow.return_value = None
+    assert (
+        client.get("/api/workflows/wf1/batches?workspace_id=3").status_code
+        == 404
+    )
+
+
+def test_get_batch_route(client, mock_service):
+    mock_service.get_workflow.return_value = MagicMock()
+    mock_service.get_batch.return_value = WorkflowBatchSummaryDto(
+        batch_id="b-1",
+        workflow_id="wf1",
+        submitted_at=FIXED_NOW,
+        run_count=2,
+    )
+    resp = client.get("/api/workflows/wf1/batches/b-1?workspace_id=3")
+    assert resp.status_code == 200
+    assert resp.json()["batchId"] == "b-1"
+    assert mock_service.get_batch.await_args.kwargs["batch_id"] == "b-1"
+
+    # Another user's (or unknown) batch: nothing visible -> 404.
+    mock_service.get_batch.return_value = None
+    assert (
+        client.get("/api/workflows/wf1/batches/b-x?workspace_id=3").status_code
+        == 404
+    )
+
+    mock_service.get_workflow.return_value = None
+    assert (
+        client.get("/api/workflows/wf1/batches/b-1?workspace_id=3").status_code
+        == 404
+    )
 
 
 def test_resume_run_and_cancel_run_routes(client, mock_service):

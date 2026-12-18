@@ -928,6 +928,82 @@ class TestBatchExecuteWorkflow:
         for call in workflow_service.submit_run.await_args_list:
             assert call.kwargs["ensure_current"] is False
             assert call.kwargs["trigger_dispatch"] is False
+        # Every queued row shares one batch id, returned to the caller.
+        batch_ids = {
+            call.kwargs["batch_id"]
+            for call in workflow_service.submit_run.await_args_list
+        }
+        assert batch_ids == {response.batch_id}
+        assert response.batch_id
+
+    @pytest.mark.anyio
+    async def test_batch_execute_new_batch_id_per_request_and_none_when_all_fail(
+        self, workflow_service, sample_user, sample_workflow_model
+    ):
+        from src.workflows.dto.batch_execution_dto import (
+            BatchExecutionItemDto,
+            BatchExecutionRequestDto,
+        )
+
+        workflow_service.get_by_id = AsyncMock(
+            return_value=sample_workflow_model
+        )
+        workflow_service._ensure_gcp_workflow_is_current = AsyncMock()
+        workflow_service._dispatch_hook = lambda trigger, uid: None
+        rows = BatchExecutionRequestDto(
+            items=[
+                BatchExecutionItemDto(
+                    row_index=0, args={"prompt": "a", "workspace_id": "1"}
+                )
+            ]
+        )
+
+        first = await workflow_service.batch_execute_workflow(
+            workflow_id="id-123", batch_dto=rows, user=sample_user
+        )
+        second = await workflow_service.batch_execute_workflow(
+            workflow_id="id-123", batch_dto=rows, user=sample_user
+        )
+        assert first.batch_id and second.batch_id
+        assert first.batch_id != second.batch_id
+
+        workflow_service.submit_run = AsyncMock(side_effect=ValueError("bad"))
+        workflow_service._rollback_if_needed = AsyncMock()
+        failed = await workflow_service.batch_execute_workflow(
+            workflow_id="id-123", batch_dto=rows, user=sample_user
+        )
+        assert failed.results[0].status == "FAILED"
+        assert failed.batch_id is None
+
+    @pytest.mark.anyio
+    async def test_submit_run_persists_batch_id_and_defaults_to_none(
+        self,
+        workflow_service,
+        sample_user,
+        sample_workflow_model,
+        mock_run_repo,
+    ):
+        workflow_service.get_by_id = AsyncMock(
+            return_value=sample_workflow_model
+        )
+        single = await workflow_service.submit_run(
+            "id-123",
+            {"workspace_id": 1},
+            sample_user,
+            trigger_dispatch=False,
+            ensure_current=False,
+        )
+        batched = await workflow_service.submit_run(
+            "id-123",
+            {"workspace_id": 1},
+            sample_user,
+            trigger_dispatch=False,
+            ensure_current=False,
+            batch_id="batch-9",
+        )
+        assert single.batch_id is None
+        assert batched.batch_id == "batch-9"
+        assert mock_run_repo.create.await_args.args[0].batch_id == "batch-9"
 
     @pytest.mark.anyio
     async def test_batch_execute_gcs_ingestion_success(
@@ -1743,6 +1819,110 @@ class TestListRuns:
         assert result.data[0].queue_position == 3
         assert result.data[1].id == "run-c1"
         assert result.data[1].queue_position is None
+        # Defaults keep the pre-existing "every run" behaviour.
+        kwargs = mock_run_repo.list_by_workflow.await_args.kwargs
+        assert kwargs["single_only"] is False
+        assert kwargs["batch_id"] is None
+
+    @pytest.mark.anyio
+    async def test_list_runs_forwards_single_mode_and_batch_filter(
+        self, workflow_service, mock_run_repo
+    ):
+        from src.workflows.dto.workflow_run_dto import RunListModeEnum
+
+        await workflow_service.list_runs(
+            workflow_id="id-123",
+            user_id=1,
+            workspace_id=5,
+            mode=RunListModeEnum.SINGLE,
+        )
+        kwargs = mock_run_repo.list_by_workflow.await_args.kwargs
+        assert kwargs["single_only"] is True
+        assert kwargs["batch_id"] is None
+
+        await workflow_service.list_runs(
+            workflow_id="id-123", user_id=1, workspace_id=5, batch_id="b-1"
+        )
+        kwargs = mock_run_repo.list_by_workflow.await_args.kwargs
+        assert kwargs["single_only"] is False
+        assert kwargs["batch_id"] == "b-1"
+
+
+class TestBatches:
+    """Tests for list_batches / get_batch."""
+
+    @staticmethod
+    def _aggregate(batch_id: str, **counts: int):
+        from src.workflows.repository.workflow_run_repository import (
+            BatchAggregate,
+        )
+
+        return BatchAggregate(
+            batch_id=batch_id,
+            submitted_at=datetime.datetime(2026, 12, 1, tzinfo=datetime.UTC),
+            last_completed_at=None,
+            status_counts=dict(counts),
+        )
+
+    @pytest.mark.anyio
+    async def test_list_batches_builds_summaries_and_pagination(
+        self, workflow_service, mock_run_repo
+    ):
+        mock_run_repo.list_batches = AsyncMock(
+            return_value=(
+                [self._aggregate("b-1", completed=2, queued=1)],
+                21,
+            )
+        )
+
+        result = await workflow_service.list_batches(
+            workflow_id="wf-1", user_id=7, workspace_id=3, limit=20, offset=20
+        )
+
+        kwargs = mock_run_repo.list_batches.await_args.kwargs
+        assert kwargs == {
+            "user_id": 7,
+            "workspace_id": 3,
+            "limit": 20,
+            "offset": 20,
+        }
+        assert result.count == 21
+        assert result.page == 2
+        assert result.total_pages == 2
+        summary = result.data[0]
+        assert summary.batch_id == "b-1"
+        assert summary.workflow_id == "wf-1"
+        assert summary.run_count == 3
+        assert summary.status_counts == {"completed": 2, "queued": 1}
+
+    @pytest.mark.anyio
+    async def test_list_batches_empty(self, workflow_service, mock_run_repo):
+        mock_run_repo.list_batches = AsyncMock(return_value=([], 0))
+        result = await workflow_service.list_batches(
+            workflow_id="wf-1", user_id=7, workspace_id=3
+        )
+        assert (result.count, result.data, result.total_pages) == (0, [], 0)
+
+    @pytest.mark.anyio
+    async def test_get_batch_found_and_missing(
+        self, workflow_service, mock_run_repo
+    ):
+        mock_run_repo.list_batches = AsyncMock(
+            return_value=([self._aggregate("b-1", running=4)], 1)
+        )
+        found = await workflow_service.get_batch(
+            workflow_id="wf-1", user_id=7, workspace_id=3, batch_id="b-1"
+        )
+        assert found is not None and found.run_count == 4
+        assert mock_run_repo.list_batches.await_args.kwargs["batch_id"] == "b-1"
+
+        mock_run_repo.list_batches = AsyncMock(return_value=([], 0))
+        assert (
+            await workflow_service.get_batch(
+                workflow_id="wf-1", user_id=7, workspace_id=3, batch_id="nope"
+            )
+            is None
+        )
 
 
 class TestUpdateAndUpdateMethods:

@@ -46,6 +46,16 @@ from src.workflows.schema.workflow_run_model import (
 
 
 @dataclasses.dataclass(frozen=True)
+class BatchAggregate:
+    """One batch row: its runs grouped by ``batch_id``."""
+
+    batch_id: str
+    submitted_at: datetime.datetime
+    last_completed_at: datetime.datetime | None
+    status_counts: dict[str, int]
+
+
+@dataclasses.dataclass(frozen=True)
 class RunStepContext:
     """Run fields the step idempotency guard reads under the row lock."""
 
@@ -442,13 +452,23 @@ class WorkflowRunRepository(
         limit: int = 20,
         offset: int = 0,
         workspace_id: int,
+        single_only: bool = False,
+        batch_id: str | None = None,
     ) -> tuple[list[WorkflowRunModel], int]:
-        """Lists DB runs for ``workflow_id`` owned by ``user_id``."""
+        """Lists DB runs for ``workflow_id`` owned by ``user_id``.
+
+        ``single_only`` excludes runs queued from a batch; ``batch_id``
+        narrows the list to one batch.
+        """
         filters = [
             WorkflowRun.workflow_id == workflow_id,
             WorkflowRun.user_id == user_id,
             WorkflowRun.workspace_id == workspace_id,
         ]
+        if single_only:
+            filters.append(WorkflowRun.batch_id.is_(None))
+        if batch_id is not None:
+            filters.append(WorkflowRun.batch_id == batch_id)
         if status is not None:
             status_val = (
                 status.value
@@ -484,6 +504,78 @@ class WorkflowRunRepository(
             for row in rows_res.scalars().all()
         ]
         return items, total
+
+    async def list_batches(
+        self,
+        workflow_id: str,
+        *,
+        user_id: int,
+        workspace_id: int,
+        limit: int = 20,
+        offset: int = 0,
+        batch_id: str | None = None,
+    ) -> tuple[list[BatchAggregate], int]:
+        """Aggregates runs of ``workflow_id`` into one row per batch.
+
+        Scoped exactly like ``list_by_workflow`` (owner + workspace), so the
+        counts always match what the drill-down run list shows.
+        """
+        filters = [
+            WorkflowRun.workflow_id == workflow_id,
+            WorkflowRun.user_id == user_id,
+            WorkflowRun.workspace_id == workspace_id,
+            WorkflowRun.batch_id.is_not(None),
+        ]
+        if batch_id is not None:
+            filters.append(WorkflowRun.batch_id == batch_id)
+
+        count_res = await self.db.execute(
+            select(func.count(func.distinct(WorkflowRun.batch_id))).where(
+                *filters
+            )
+        )
+        total = int(count_res.scalar_one() or 0)
+        if total == 0:
+            return [], 0
+
+        submitted_at = func.min(
+            func.coalesce(WorkflowRun.queued_at, WorkflowRun.started_at)
+        ).label("submitted_at")
+        page_res = await self.db.execute(
+            select(
+                WorkflowRun.batch_id,
+                submitted_at,
+                func.max(WorkflowRun.completed_at).label("last_completed_at"),
+            )
+            .where(*filters)
+            .group_by(WorkflowRun.batch_id)
+            .order_by(submitted_at.desc(), WorkflowRun.batch_id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        page_rows = page_res.all()
+        page_ids = [row.batch_id for row in page_rows]
+        if not page_ids:
+            return [], total
+
+        counts_res = await self.db.execute(
+            select(WorkflowRun.batch_id, WorkflowRun.status, func.count())
+            .where(*filters, WorkflowRun.batch_id.in_(page_ids))
+            .group_by(WorkflowRun.batch_id, WorkflowRun.status)
+        )
+        status_counts: dict[str, dict[str, int]] = {b: {} for b in page_ids}
+        for b_id, status_val, n in counts_res.all():
+            status_counts[b_id][str(status_val)] = int(n)
+
+        return [
+            BatchAggregate(
+                batch_id=row.batch_id,
+                submitted_at=row.submitted_at,
+                last_completed_at=row.last_completed_at,
+                status_counts=status_counts[row.batch_id],
+            )
+            for row in page_rows
+        ], total
 
     async def compute_queue_positions(
         self,

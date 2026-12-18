@@ -572,3 +572,63 @@
     color: rgba(255, 255, 255, 0.2) !important;
   }
 }
+
+// --- Single workflows | Batches toggle and batch views ---
+.view-toggle-row {
+  display: flex;
+  margin-bottom: 16px;
+}
+
+.batch-card {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+
+  .batch-chip {
+    color: #8ab4f8;
+  }
+
+  .details-chevron {
+    opacity: 0.6;
+  }
+}
+
+.batch-title {
+  font-weight: 600;
+}
+
+.batch-status-count {
+  font-size: 12px;
+}
+
+.selected-batch-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+
+  .selected-batch-info {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .batch-submitted,
+  .execution-id {
+    opacity: 0.7;
+    font-size: 12px;
+  }
+}
+
+// Batch rows are keyboard-focusable <button>s.
+.batch-card:focus-visible {
+  outline: 2px solid #8ab4f8;
+  outline-offset: 2px;
+}

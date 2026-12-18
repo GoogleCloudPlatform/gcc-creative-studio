@@ -16,6 +16,7 @@
 
 import {
   Component,
+  DestroyRef,
   OnDestroy,
   OnInit,
   computed,
@@ -25,8 +26,15 @@ import {
 import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {MatDialog} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
-import {ActivatedRoute} from '@angular/router';
-import {distinctUntilChanged, skip, Subscription} from 'rxjs';
+import {ActivatedRoute, ParamMap, Router} from '@angular/router';
+import {
+  combineLatest,
+  distinctUntilChanged,
+  exhaustMap,
+  skip,
+  Subscription,
+  timer,
+} from 'rxjs';
 import {AuthService} from '../../common/services/auth.service';
 import {WorkspaceStateService} from '../../services/workspace/workspace-state.service';
 import {
@@ -39,6 +47,8 @@ import {
   NodeTypes,
   QUEUE_REASON_LABELS,
   QueueReason,
+  RunListFilter,
+  WorkflowBatchSummary,
   WorkflowModel,
   WorkflowRunStatus,
   WorkflowRunStatusEnum,
@@ -76,6 +86,57 @@ const RUN_STATUS_LABELS: Record<string, string> = {
   [WorkflowRunStatusEnum.CANCELED]: 'Canceled',
 };
 
+/** Run list views: runs not launched from a batch, or batches. */
+export type ExecutionViewMode = 'single' | 'batches';
+
+export interface BatchStatusCountViewModel {
+  status: string;
+  label: string;
+  count: number;
+}
+
+export interface BatchRowViewModel {
+  batchId: string;
+  runCount: number;
+  submittedAt: string;
+  isActive: boolean;
+  statusCounts: BatchStatusCountViewModel[];
+}
+
+const BATCH_STATUS_ORDER: string[] = [
+  WorkflowRunStatusEnum.RUNNING,
+  WorkflowRunStatusEnum.STEP_FAILED,
+  WorkflowRunStatusEnum.QUEUED,
+  WorkflowRunStatusEnum.NEEDS_ATTENTION,
+  WorkflowRunStatusEnum.COMPLETED,
+  WorkflowRunStatusEnum.CANCELED,
+];
+
+const BATCH_POLLING_INTERVAL_MS = 3000;
+
+export function toBatchRowViewModel(
+  batch: WorkflowBatchSummary,
+): BatchRowViewModel {
+  const counts = batch.statusCounts ?? {};
+  const known = BATCH_STATUS_ORDER.filter(s => (counts[s] ?? 0) > 0);
+  const unknown = Object.keys(counts).filter(
+    s => !BATCH_STATUS_ORDER.includes(s) && counts[s] > 0,
+  );
+  return {
+    batchId: batch.batchId,
+    runCount: batch.runCount,
+    submittedAt: batch.submittedAt,
+    isActive: Object.keys(counts).some(
+      s => counts[s] > 0 && isNonTerminalRunStatus(s),
+    ),
+    statusCounts: [...known, ...unknown].map(status => ({
+      status,
+      label: RUN_STATUS_LABELS[status] ?? status,
+      count: counts[status],
+    })),
+  };
+}
+
 @Component({
   selector: 'app-execution-history',
   templateUrl: './execution-history.component.html',
@@ -84,6 +145,11 @@ const RUN_STATUS_LABELS: Record<string, string> = {
 export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   private readonly pageSize = 20;
   private pollingSubscription: Subscription | null = null;
+  private batchPollingSubscription: Subscription | null = null;
+  private readonly router = inject(Router);
+  private readonly destroyRef = inject(DestroyRef);
+  /** Bumped on every view/workspace reload; older responses are dropped. */
+  private loadGeneration = 0;
 
   readonly workflowId = signal<string | null>(null);
   readonly workflow = signal<WorkflowModel | null>(null);
@@ -97,6 +163,39 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   readonly canRunBatch = signal<boolean>(false);
   /** Workspace the listed runs belong to; runs are not fetched while null. */
   private readonly activeWorkspaceId = signal<number | null>(null);
+
+  /** View + selected batch mirror the `view` / `batch` URL query params. */
+  readonly viewMode = signal<ExecutionViewMode>('single');
+  readonly selectedBatchId = signal<string | null>(null);
+  readonly selectedBatch = signal<WorkflowBatchSummary | null>(null);
+  readonly batches = signal<WorkflowBatchSummary[]>([]);
+  readonly batchesTotal = signal<number>(0);
+  readonly isLoadingBatches = signal<boolean>(false);
+
+  /** True on the Batches view before a batch is opened. */
+  readonly showingBatchList = computed<boolean>(
+    () => this.viewMode() === 'batches' && this.selectedBatchId() === null,
+  );
+
+  readonly batchRows = computed<BatchRowViewModel[]>(() =>
+    this.batches().map(toBatchRowViewModel),
+  );
+
+  readonly selectedBatchRow = computed<BatchRowViewModel | null>(() => {
+    const batch = this.selectedBatch();
+    return batch ? toBatchRowViewModel(batch) : null;
+  });
+
+  readonly hasMoreBatches = computed<boolean>(
+    () => this.batches().length < this.batchesTotal(),
+  );
+
+  /** Server filter for the run list currently on screen. */
+  readonly runFilter = computed<RunListFilter>(() => {
+    const batchId = this.selectedBatchId();
+    if (batchId) return {batchId};
+    return this.viewMode() === 'single' ? {mode: 'single'} : {};
+  });
 
   readonly returnUrl = computed<string>(() => {
     const id = this.workflowId();
@@ -148,26 +247,227 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   /** Drops runs and paging from the previous workspace and reloads. */
   private reloadForWorkspaceChange(): void {
     this.stopPolling();
+    this.stopBatchPolling();
     this.runs.set([]);
     this.currentOffset.set(0);
     this.nextPageToken.set(null);
     this.isLoading.set(false);
-    this.loadRuns(true);
+    this.batches.set([]);
+    this.batchesTotal.set(0);
+    this.isLoadingBatches.set(false);
+    if (this.selectedBatchId()) {
+      // The open batch belongs to the previous workspace.
+      this.backToBatches(true);
+      return;
+    }
+    this.reloadCurrentView();
   }
 
   ngOnInit(): void {
-    this.route.paramMap.subscribe(params => {
-      const id = params.get('id');
-      this.workflowId.set(id);
-      if (id) {
-        this.loadWorkflow();
-        this.loadRuns(true);
-      }
+    combineLatest([this.route.paramMap, this.route.queryParamMap])
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(([params, query]) => {
+        const id = params.get('id');
+        const idChanged = id !== this.workflowId();
+        const viewChanged = this.applyViewFromQuery(query);
+        if (idChanged) {
+          this.workflowId.set(id);
+          this.batches.set([]);
+          this.batchesTotal.set(0);
+          if (id) this.loadWorkflow();
+        }
+        if (id && (idChanged || viewChanged)) {
+          this.reloadCurrentView();
+        }
+      });
+  }
+
+  /** Copies `view` / `batch` query params into signals; true if changed. */
+  private applyViewFromQuery(query: ParamMap): boolean {
+    const batchId = query.get('batch') || null;
+    const mode: ExecutionViewMode =
+      query.get('view') === 'batches' || batchId ? 'batches' : 'single';
+    const changed =
+      mode !== this.viewMode() || batchId !== this.selectedBatchId();
+    if (batchId !== this.selectedBatchId()) {
+      this.selectedBatch.set(
+        batchId
+          ? (this.batches().find(b => b.batchId === batchId) ?? null)
+          : null,
+      );
+    }
+    this.viewMode.set(mode);
+    this.selectedBatchId.set(batchId);
+    return changed;
+  }
+
+  /** Loads whatever the current view shows (batch list or run list). */
+  private reloadCurrentView(): void {
+    this.stopPolling();
+    this.stopBatchPolling();
+    this.loadGeneration++;
+    // Any in-flight load belongs to the previous view and is ignored.
+    this.isLoading.set(false);
+    this.isLoadingBatches.set(false);
+    if (this.showingBatchList()) {
+      // Refresh the rows already shown so Back keeps the user's place.
+      this.loadBatches(true, Math.max(this.pageSize, this.batches().length));
+      return;
+    }
+    this.runs.set([]);
+    this.currentOffset.set(0);
+    this.nextPageToken.set(null);
+    if (this.selectedBatchId()) this.loadSelectedBatch();
+    this.loadRuns(true);
+  }
+
+  setViewMode(mode: ExecutionViewMode): void {
+    if (mode === this.viewMode() && !this.selectedBatchId()) return;
+    this.navigateView({
+      view: mode === 'batches' ? 'batches' : null,
+      batch: null,
     });
+  }
+
+  openBatch(batchId: string): void {
+    this.navigateView({view: 'batches', batch: batchId});
+  }
+
+  backToBatches(replaceUrl = false): void {
+    this.navigateView({view: 'batches', batch: null}, replaceUrl);
+  }
+
+  /** User actions push history; automatic redirects replace it. */
+  private navigateView(
+    queryParams: {
+      view: string | null;
+      batch: string | null;
+    },
+    replaceUrl = false,
+  ): void {
+    this.router
+      .navigate([], {
+        relativeTo: this.route,
+        queryParams,
+        queryParamsHandling: 'merge',
+        replaceUrl,
+      })
+      .catch(err => console.error('Failed to change execution view', err));
+  }
+
+  loadBatches(reset = false, limit = this.pageSize): void {
+    const id = this.workflowId();
+    const workspaceId = this.activeWorkspaceId();
+    if (!id || workspaceId === null || this.isLoadingBatches()) return;
+
+    this.isLoadingBatches.set(true);
+    const offset = reset ? 0 : this.batches().length;
+    const generation = this.loadGeneration;
+    this.workflowService.getBatches(id, workspaceId, limit, offset).subscribe({
+      next: response => {
+        if (!this.isCurrentBatchList(id, workspaceId, generation)) return;
+        this.isLoadingBatches.set(false);
+        const incoming = response?.data ?? [];
+        this.batches.set(reset ? incoming : [...this.batches(), ...incoming]);
+        this.batchesTotal.set(response?.count ?? incoming.length);
+        this.checkAndStartBatchPolling();
+      },
+      error: err => {
+        console.error('Failed to load workflow batches', err);
+        if (!this.isCurrentBatchList(id, workspaceId, generation)) return;
+        this.isLoadingBatches.set(false);
+        handleErrorSnackbar(this.snackBar, err, 'Load batches');
+      },
+    });
+  }
+
+  loadMoreBatches(): void {
+    if (this.hasMoreBatches()) this.loadBatches(false);
+  }
+
+  private isCurrentBatchList(
+    id: string,
+    workspaceId: number,
+    generation = this.loadGeneration,
+  ): boolean {
+    return (
+      generation === this.loadGeneration &&
+      this.showingBatchList() &&
+      id === this.workflowId() &&
+      workspaceId === this.activeWorkspaceId()
+    );
+  }
+
+  /** Header info for the opened batch; leaves the batch if it is not visible. */
+  private loadSelectedBatch(): void {
+    const id = this.workflowId();
+    const batchId = this.selectedBatchId();
+    const workspaceId = this.activeWorkspaceId();
+    if (!id || !batchId || workspaceId === null) return;
+    this.workflowService.getBatch(id, batchId, workspaceId).subscribe({
+      next: batch => {
+        if (batchId === this.selectedBatchId()) this.selectedBatch.set(batch);
+      },
+      error: err => {
+        if (batchId !== this.selectedBatchId()) return;
+        console.error('Failed to load batch', err);
+        handleErrorSnackbar(this.snackBar, err, 'Load batch');
+        if (err?.status === 404) this.backToBatches(true);
+      },
+    });
+  }
+
+  private checkAndStartBatchPolling(): void {
+    const hasActive = this.batchRows().some(row => row.isActive);
+    if (!hasActive) {
+      this.stopBatchPolling();
+      return;
+    }
+    if (this.batchPollingSubscription) return;
+    const id = this.workflowId();
+    const workspaceId = this.activeWorkspaceId();
+    if (!id || workspaceId === null) return;
+    this.batchPollingSubscription = timer(
+      BATCH_POLLING_INTERVAL_MS,
+      BATCH_POLLING_INTERVAL_MS,
+    )
+      .pipe(
+        exhaustMap(() =>
+          this.workflowService.getBatches(
+            id,
+            workspaceId,
+            Math.max(this.pageSize, this.batches().length),
+            0,
+          ),
+        ),
+      )
+      .subscribe({
+        next: response => {
+          if (!this.isCurrentBatchList(id, workspaceId)) {
+            this.stopBatchPolling();
+            return;
+          }
+          this.batches.set(response?.data ?? []);
+          this.batchesTotal.set(response?.count ?? 0);
+          if (!this.batchRows().some(row => row.isActive)) {
+            this.stopBatchPolling();
+          }
+        },
+        error: err => {
+          console.error('Batch polling error', err);
+          this.batchPollingSubscription = null;
+        },
+      });
+  }
+
+  private stopBatchPolling(): void {
+    this.batchPollingSubscription?.unsubscribe();
+    this.batchPollingSubscription = null;
   }
 
   ngOnDestroy(): void {
     this.stopPolling();
+    this.stopBatchPolling();
   }
 
   loadWorkflow(): void {
@@ -187,17 +487,29 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   loadRuns(reset = false): void {
     const id = this.workflowId();
     const workspaceId = this.activeWorkspaceId();
-    if (!id || workspaceId === null || this.isLoading()) return;
+    if (
+      !id ||
+      workspaceId === null ||
+      this.isLoading() ||
+      this.showingBatchList()
+    ) {
+      return;
+    }
 
     this.isLoading.set(true);
     const offset = reset ? 0 : this.currentOffset();
+    const filter = this.runFilter();
+    const status = this.selectedStatus();
+    const generation = this.loadGeneration;
 
     this.workflowService
-      .getRuns(id, workspaceId, this.pageSize, offset, this.selectedStatus())
+      .getRuns(id, workspaceId, this.pageSize, offset, status, filter)
       .subscribe({
         next: response => {
-          // A workspace switch happened while this page was loading.
-          if (workspaceId !== this.activeWorkspaceId()) return;
+          // A workspace switch, view change or new filter superseded it.
+          if (!this.isCurrentRunLoad(workspaceId, generation, status, filter)) {
+            return;
+          }
           const incomingRuns = response?.data ?? response?.runs ?? [];
           if (reset) {
             this.runs.set(incomingRuns);
@@ -225,7 +537,9 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
         },
         error: err => {
           console.error('Failed to load workflow runs', err);
-          if (workspaceId !== this.activeWorkspaceId()) return;
+          if (!this.isCurrentRunLoad(workspaceId, generation, status, filter)) {
+            return;
+          }
           this.isLoading.set(false);
         },
       });
@@ -234,6 +548,32 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
   /** Alias for `loadRuns` for backwards compatibility. */
   loadExecutions(reset = false): void {
     this.loadRuns(reset);
+  }
+
+  private isCurrentRunLoad(
+    workspaceId: number,
+    generation: number,
+    status: string,
+    filter: RunListFilter,
+  ): boolean {
+    return (
+      generation === this.loadGeneration &&
+      workspaceId === this.activeWorkspaceId() &&
+      status === this.selectedStatus() &&
+      this.isSameFilter(filter, this.runFilter())
+    );
+  }
+
+  private isSameFilter(a: RunListFilter, b: RunListFilter): boolean {
+    return (
+      (a.mode ?? null) === (b.mode ?? null) &&
+      (a.batchId ?? null) === (b.batchId ?? null)
+    );
+  }
+
+  /** Refresh button: reloads whichever list is on screen. */
+  refresh(): void {
+    this.reloadCurrentView();
   }
 
   loadMore(): void {
@@ -246,7 +586,8 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
     if (newStatus !== undefined) {
       this.selectedStatus.set(newStatus);
     }
-    this.loadRuns(true);
+    // Drops any in-flight page of the previous status and restarts polling.
+    this.reloadCurrentView();
   }
 
   openDetails(runId: string, openResumeForm = false): void {
@@ -342,7 +683,7 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
     });
 
     dialogRef.afterClosed().subscribe(() => {
-      this.loadRuns(true);
+      this.reloadCurrentView();
     });
   }
 
@@ -420,7 +761,13 @@ export class ExecutionHistoryComponent implements OnInit, OnDestroy {
     this.pollingSubscription = sub;
     sub.add(
       this.pollingService
-        .pollRuns(id, workspaceId, this.pageSize, this.selectedStatus())
+        .pollRuns(
+          id,
+          workspaceId,
+          this.pageSize,
+          this.selectedStatus(),
+          this.runFilter(),
+        )
         .subscribe({
           next: updatedRuns => this.handlePollingUpdate(updatedRuns),
           error: err => console.error('Polling error', err),

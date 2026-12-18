@@ -59,3 +59,7 @@ class BatchExecutionResponseDto(BaseDto):
     """Response DTO for batch execution."""
 
     results: list[BatchItemResultDto]
+    batch_id: str | None = Field(
+        default=None,
+        description="Batch shared by the queued runs; None when no row queued",
+    )

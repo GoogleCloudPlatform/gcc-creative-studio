@@ -13,6 +13,7 @@
 # limitations under the License.
 """Tests for the step-checkpoint helpers of ``WorkflowRunRepository``."""
 
+import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -299,6 +300,107 @@ async def test_list_by_workflow_filters_count_and_page_by_workspace():
         assert "workflow_runs.workspace_id = " in where_clause
         assert "IS NULL" not in where_clause
         assert 42 in compiled.params.values()
+
+
+async def test_list_by_workflow_single_only_and_batch_filters():
+    repository, db = _repository()
+    count_res = MagicMock()
+    count_res.scalar_one.return_value = 0
+    items_res = MagicMock()
+    items_res.scalars.return_value.all.return_value = []
+
+    db.execute.side_effect = [count_res, items_res]
+    await repository.list_by_workflow(
+        "wf-1", user_id=7, workspace_id=42, single_only=True
+    )
+    for call in db.execute.await_args_list:
+        where = str(call.args[0].compile(dialect=postgresql.dialect()))
+        assert "workflow_runs.batch_id IS NULL" in where.split("WHERE", 1)[1]
+
+    db.execute.reset_mock()
+    db.execute.side_effect = [count_res, items_res]
+    await repository.list_by_workflow(
+        "wf-1", user_id=7, workspace_id=42, batch_id="b-1"
+    )
+    for call in db.execute.await_args_list:
+        compiled = call.args[0].compile(dialect=postgresql.dialect())
+        where = str(compiled).split("WHERE", 1)[1]
+        assert "workflow_runs.batch_id = " in where
+        assert "IS NULL" not in where
+        assert "b-1" in compiled.params.values()
+
+
+async def test_list_batches_scopes_groups_and_counts():
+    repository, db = _repository()
+    now = datetime.datetime(2026, 12, 1, tzinfo=datetime.UTC)
+    count_res = MagicMock()
+    count_res.scalar_one.return_value = 2
+    page_res = MagicMock()
+    page_res.all.return_value = [
+        MagicMock(batch_id="b-2", submitted_at=now, last_completed_at=None),
+        MagicMock(batch_id="b-1", submitted_at=now, last_completed_at=now),
+    ]
+    counts_res = MagicMock()
+    counts_res.all.return_value = [
+        ("b-2", "queued", 3),
+        ("b-1", "completed", 2),
+        ("b-1", "needs_attention", 1),
+    ]
+    db.execute.side_effect = [count_res, page_res, counts_res]
+
+    batches, total = await repository.list_batches(
+        "wf-1", user_id=7, workspace_id=42, limit=10, offset=0
+    )
+
+    assert total == 2
+    assert [b.batch_id for b in batches] == ["b-2", "b-1"]
+    assert batches[0].status_counts == {"queued": 3}
+    assert batches[1].status_counts == {"completed": 2, "needs_attention": 1}
+    assert batches[1].last_completed_at == now
+    for call in db.execute.await_args_list:
+        compiled = call.args[0].compile(dialect=postgresql.dialect())
+        where = str(compiled).split("WHERE", 1)[1]
+        # Same owner + workspace scoping as the run list, batch runs only.
+        assert "workflow_runs.user_id = " in where
+        assert "workflow_runs.workspace_id = " in where
+        assert "workflow_runs.batch_id IS NOT NULL" in where
+        assert 7 in compiled.params.values()
+        assert 42 in compiled.params.values()
+    page_sql = str(
+        db.execute.await_args_list[1]
+        .args[0]
+        .compile(dialect=postgresql.dialect())
+    )
+    assert "GROUP BY workflow_runs.batch_id" in page_sql
+
+
+async def test_list_batches_short_circuits_when_empty_and_filters_by_id():
+    repository, db = _repository()
+    count_res = MagicMock()
+    count_res.scalar_one.return_value = 0
+    db.execute.side_effect = [count_res]
+
+    assert await repository.list_batches(
+        "wf-1", user_id=7, workspace_id=42, batch_id="b-9"
+    ) == ([], 0)
+    assert db.execute.await_count == 1
+    compiled = db.execute.await_args.args[0].compile(
+        dialect=postgresql.dialect()
+    )
+    assert "b-9" in compiled.params.values()
+
+
+async def test_list_batches_offset_past_end_returns_total():
+    repository, db = _repository()
+    count_res = MagicMock()
+    count_res.scalar_one.return_value = 3
+    page_res = MagicMock()
+    page_res.all.return_value = []
+    db.execute.side_effect = [count_res, page_res]
+
+    assert await repository.list_batches(
+        "wf-1", user_id=7, workspace_id=42, offset=40
+    ) == ([], 3)
 
 
 async def test_find_active_for_reconciliation_excludes_session_waits():

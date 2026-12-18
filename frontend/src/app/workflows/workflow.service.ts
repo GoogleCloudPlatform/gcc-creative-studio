@@ -42,6 +42,9 @@ import {
   DynamicStepRecord,
   ExecutionResponse,
   ResumeRunResponse,
+  RunListFilter,
+  WorkflowBatchListResponse,
+  WorkflowBatchSummary,
   WorkflowCreateDto,
   WorkflowModel,
   WorkflowRunDetail,
@@ -299,10 +302,13 @@ export class WorkflowService implements OnDestroy {
     limit = 20,
     offset = 0,
     status?: string | null,
+    filter: RunListFilter = {},
   ): Observable<WorkflowRunListResponse> {
     const normalizedStatus =
       status && status !== 'ALL' ? status.toLowerCase() : '';
-    const requestKey = `${workflowId}:${workspaceId}:${limit}:${offset}:${normalizedStatus}`;
+    const mode = filter.mode && filter.mode !== 'all' ? filter.mode : '';
+    const batchId = filter.batchId ?? '';
+    const requestKey = `${workflowId}:${workspaceId}:${limit}:${offset}:${normalizedStatus}:${mode}:${batchId}`;
     const existingRequest = this.inFlightGetRuns.get(requestKey);
     if (existingRequest) {
       return existingRequest;
@@ -314,6 +320,12 @@ export class WorkflowService implements OnDestroy {
       .set('offset', String(offset));
     if (normalizedStatus) {
       params = params.set('status', normalizedStatus);
+    }
+    if (mode) {
+      params = params.set('mode', mode);
+    }
+    if (batchId) {
+      params = params.set('batch_id', batchId);
     }
     const request$ = this.http
       .get<WorkflowRunListResponse>(
@@ -328,6 +340,36 @@ export class WorkflowService implements OnDestroy {
       );
     this.inFlightGetRuns.set(requestKey, request$);
     return request$;
+  }
+
+  /** Batches of `workflowId` the user queued in `workspaceId`, newest first. */
+  getBatches(
+    workflowId: string,
+    workspaceId: number,
+    limit = 20,
+    offset = 0,
+  ): Observable<WorkflowBatchListResponse> {
+    const params = new HttpParams()
+      .set('workspace_id', String(workspaceId))
+      .set('limit', String(limit))
+      .set('offset', String(offset));
+    return this.http.get<WorkflowBatchListResponse>(
+      `${this.API_BASE_URL}/workflows/${workflowId}/batches`,
+      {params},
+    );
+  }
+
+  /** Summary of one batch (404 when none of its runs are visible). */
+  getBatch(
+    workflowId: string,
+    batchId: string,
+    workspaceId: number,
+  ): Observable<WorkflowBatchSummary> {
+    const params = new HttpParams().set('workspace_id', String(workspaceId));
+    return this.http.get<WorkflowBatchSummary>(
+      `${this.API_BASE_URL}/workflows/${workflowId}/batches/${encodeURIComponent(batchId)}`,
+      {params},
+    );
   }
 
   getRunDetails(

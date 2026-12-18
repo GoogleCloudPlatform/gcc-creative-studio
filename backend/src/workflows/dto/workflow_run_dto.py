@@ -112,6 +112,28 @@ class WorkflowRunSummaryDto(BaseDto):
     last_error_category: ErrorCategory | None = None
     last_error_detail: str | None = None
     queue_position: int | None = None
+    batch_id: str | None = None
+
+
+class RunListModeEnum(str, Enum):
+    """Which runs ``GET /runs`` returns."""
+
+    # Every run (pre-existing behaviour; used when no mode is sent).
+    ALL = "all"
+    # Only runs that were not queued from a batch.
+    SINGLE = "single"
+
+
+class WorkflowBatchSummaryDto(BaseDto):
+    """One row of the Batches view: the runs queued by one batch request."""
+
+    batch_id: str
+    workflow_id: str
+    submitted_at: datetime.datetime
+    last_completed_at: datetime.datetime | None = None
+    run_count: int
+    # {run status value: number of runs}; only statuses present are listed.
+    status_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class WorkflowRunDetailDto(WorkflowRunSummaryDto):

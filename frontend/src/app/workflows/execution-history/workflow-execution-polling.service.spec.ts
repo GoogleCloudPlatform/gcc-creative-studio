@@ -111,6 +111,7 @@ describe('WorkflowExecutionPollingService', () => {
       20,
       0,
       'ALL',
+      {},
     );
 
     // Further ticks do not trigger extra calls

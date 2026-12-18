@@ -18,18 +18,36 @@ import {NO_ERRORS_SCHEMA} from '@angular/core';
 import {ComponentFixture, TestBed} from '@angular/core/testing';
 import {MatDialog} from '@angular/material/dialog';
 import {MatSnackBar} from '@angular/material/snack-bar';
-import {ActivatedRoute, convertToParamMap} from '@angular/router';
-import {of, throwError} from 'rxjs';
+import {
+  ActivatedRoute,
+  convertToParamMap,
+  ParamMap,
+  Router,
+} from '@angular/router';
+import {BehaviorSubject, filter, of, throwError} from 'rxjs';
 import {AuthService} from '../../common/services/auth.service';
 import {WorkspaceStateService} from '../../services/workspace/workspace-state.service';
-import {WorkflowRunStatusEnum, WorkflowRunSummary} from '../workflow.models';
+import {
+  RunListFilter,
+  WorkflowBatchListResponse,
+  WorkflowBatchSummary,
+  WorkflowRunStatusEnum,
+  WorkflowRunSummary,
+} from '../workflow.models';
 import {WorkflowStatusPipe} from '../workflow-status.pipe';
 import {WorkflowService} from '../workflow.service';
-import {ExecutionHistoryComponent} from './execution-history.component';
+import {
+  ExecutionHistoryComponent,
+  toBatchRowViewModel,
+} from './execution-history.component';
 import {ExecutionDetailsModalComponent} from './execution-details-modal/execution-details-modal.component';
 import {WorkflowExecutionPollingService} from './workflow-execution-polling.service';
 
+const SINGLE: RunListFilter = {mode: 'single'};
+
 describe('ExecutionHistoryComponent', () => {
+  let queryParams$: BehaviorSubject<ParamMap>;
+  let routerSpy: jasmine.SpyObj<Router>;
   let component: ExecutionHistoryComponent;
   let fixture: ComponentFixture<ExecutionHistoryComponent>;
   let workflowServiceSpy: jasmine.SpyObj<WorkflowService>;
@@ -77,6 +95,8 @@ describe('ExecutionHistoryComponent', () => {
         'resumeRun',
         'cancelRun',
         'executeWorkflow',
+        'getBatches',
+        'getBatch',
       ],
     );
     pollingServiceSpy = jasmine.createSpyObj<WorkflowExecutionPollingService>(
@@ -109,6 +129,23 @@ describe('ExecutionHistoryComponent', () => {
     );
     pollingServiceSpy.pollRuns.and.returnValue(of(mockRuns));
 
+    queryParams$ = new BehaviorSubject<ParamMap>(convertToParamMap({}));
+    routerSpy = jasmine.createSpyObj<Router>('Router', ['navigate']);
+    // Simulate the router: navigating updates the query params stream.
+    routerSpy.navigate.and.callFake((_commands, extras) => {
+      const current: Record<string, string> = {};
+      for (const key of queryParams$.value.keys) {
+        current[key] = queryParams$.value.get(key) as string;
+      }
+      const next = {...current, ...(extras?.queryParams ?? {})};
+      const cleaned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(next)) {
+        if (v !== null && v !== undefined) cleaned[k] = String(v);
+      }
+      queryParams$.next(convertToParamMap(cleaned));
+      return Promise.resolve(true);
+    });
+
     await TestBed.configureTestingModule({
       declarations: [ExecutionHistoryComponent],
       imports: [WorkflowStatusPipe],
@@ -117,6 +154,7 @@ describe('ExecutionHistoryComponent', () => {
           provide: ActivatedRoute,
           useValue: {
             paramMap: of(convertToParamMap({id: 'wf-123'})),
+            queryParamMap: queryParams$,
           },
         },
         {provide: WorkflowService, useValue: workflowServiceSpy},
@@ -127,6 +165,7 @@ describe('ExecutionHistoryComponent', () => {
         {provide: MatDialog, useValue: dialogSpy},
         {provide: MatSnackBar, useValue: snackBarSpy},
         {provide: AuthService, useValue: authServiceSpy},
+        {provide: Router, useValue: routerSpy},
       ],
       schemas: [NO_ERRORS_SCHEMA],
     }).compileComponents();
@@ -146,6 +185,7 @@ describe('ExecutionHistoryComponent', () => {
       20,
       0,
       'ALL',
+      SINGLE,
     );
     expect(component.runRows().length).toBe(3);
   });
@@ -156,6 +196,7 @@ describe('ExecutionHistoryComponent', () => {
       7,
       20,
       'ALL',
+      SINGLE,
     );
   });
 
@@ -175,6 +216,7 @@ describe('ExecutionHistoryComponent', () => {
       20,
       0,
       'ALL',
+      SINGLE,
     );
     expect(component.runs()).toEqual(nextRuns);
     expect(component.currentOffset()).toBe(1);
@@ -205,6 +247,7 @@ describe('ExecutionHistoryComponent', () => {
       20,
       0,
       'ALL',
+      SINGLE,
     );
   });
 
@@ -255,6 +298,7 @@ describe('ExecutionHistoryComponent', () => {
       20,
       0,
       WorkflowRunStatusEnum.NEEDS_ATTENTION,
+      SINGLE,
     );
   });
 
@@ -321,5 +365,270 @@ describe('ExecutionHistoryComponent', () => {
       'wf-123',
       'run-queued-1',
     );
+  });
+
+  describe('Single workflows | Batches views', () => {
+    const batches: WorkflowBatchSummary[] = [
+      {
+        batchId: 'batch-a',
+        workflowId: 'wf-123',
+        submittedAt: '2026-12-01T10:00:00Z',
+        runCount: 3,
+        statusCounts: {completed: 2, running: 1},
+      },
+      {
+        batchId: 'batch-b',
+        workflowId: 'wf-123',
+        submittedAt: '2026-11-30T10:00:00Z',
+        runCount: 1,
+        statusCounts: {completed: 1},
+      },
+    ];
+
+    beforeEach(() => {
+      workflowServiceSpy.getBatches.and.returnValue(
+        of({count: 2, data: batches}),
+      );
+      workflowServiceSpy.getBatch.and.returnValue(of(batches[0]));
+    });
+
+    it('defaults to the Single workflows view and hides batch runs', () => {
+      expect(component.viewMode()).toBe('single');
+      expect(component.runFilter()).toEqual({mode: 'single'});
+      expect(workflowServiceSpy.getBatches).not.toHaveBeenCalled();
+    });
+
+    it('switching to Batches updates the URL and lists batches only', () => {
+      workflowServiceSpy.getRuns.calls.reset();
+      pollingServiceSpy.pollRuns.calls.reset();
+
+      component.setViewMode('batches');
+
+      expect(routerSpy.navigate).toHaveBeenCalledWith(
+        [],
+        jasmine.objectContaining({
+          queryParams: {view: 'batches', batch: null},
+          queryParamsHandling: 'merge',
+        }),
+      );
+      expect(component.showingBatchList()).toBeTrue();
+      expect(workflowServiceSpy.getBatches).toHaveBeenCalledOnceWith(
+        'wf-123',
+        7,
+        20,
+        0,
+      );
+      expect(workflowServiceSpy.getRuns).not.toHaveBeenCalled();
+      expect(component.batchRows().map(r => r.batchId)).toEqual([
+        'batch-a',
+        'batch-b',
+      ]);
+      expect(component.hasMoreBatches()).toBeFalse();
+    });
+
+    it('opening a batch shows its runs with the same filters and a header', () => {
+      component.setViewMode('batches');
+      workflowServiceSpy.getRuns.calls.reset();
+      pollingServiceSpy.pollRuns.calls.reset();
+
+      component.openBatch('batch-a');
+
+      expect(queryParams$.value.get('batch')).toBe('batch-a');
+      expect(component.showingBatchList()).toBeFalse();
+      expect(component.selectedBatchRow()?.runCount).toBe(3);
+      expect(workflowServiceSpy.getBatch).toHaveBeenCalledWith(
+        'wf-123',
+        'batch-a',
+        7,
+      );
+      expect(workflowServiceSpy.getRuns).toHaveBeenCalledWith(
+        'wf-123',
+        7,
+        20,
+        0,
+        'ALL',
+        {batchId: 'batch-a'},
+      );
+      // Polling stays scoped to the opened batch.
+      expect(pollingServiceSpy.pollRuns).toHaveBeenCalledWith(
+        'wf-123',
+        7,
+        20,
+        'ALL',
+        {batchId: 'batch-a'},
+      );
+
+      component.onStatusChange(WorkflowRunStatusEnum.COMPLETED);
+      expect(workflowServiceSpy.getRuns).toHaveBeenCalledWith(
+        'wf-123',
+        7,
+        20,
+        0,
+        WorkflowRunStatusEnum.COMPLETED,
+        {batchId: 'batch-a'},
+      );
+    });
+
+    it('back to batches refreshes the rows already loaded', () => {
+      component.setViewMode('batches');
+      component.openBatch('batch-a');
+      workflowServiceSpy.getBatches.calls.reset();
+
+      component.backToBatches();
+
+      expect(queryParams$.value.get('batch')).toBeNull();
+      expect(component.showingBatchList()).toBeTrue();
+      expect(workflowServiceSpy.getBatches).toHaveBeenCalledOnceWith(
+        'wf-123',
+        7,
+        20,
+        0,
+      );
+    });
+
+    it('restores a deep-linked batch from the URL', () => {
+      workflowServiceSpy.getRuns.calls.reset();
+
+      queryParams$.next(convertToParamMap({batch: 'batch-b'}));
+
+      expect(component.viewMode()).toBe('batches');
+      expect(component.selectedBatchId()).toBe('batch-b');
+      expect(workflowServiceSpy.getRuns).toHaveBeenCalledWith(
+        'wf-123',
+        7,
+        20,
+        0,
+        'ALL',
+        {batchId: 'batch-b'},
+      );
+    });
+
+    it('leaves a batch that is not visible (404)', () => {
+      workflowServiceSpy.getBatch.and.returnValue(
+        throwError(() => ({status: 404})),
+      );
+
+      queryParams$.next(convertToParamMap({view: 'batches', batch: 'gone'}));
+
+      expect(queryParams$.value.get('batch')).toBeNull();
+      expect(component.showingBatchList()).toBeTrue();
+      // Automatic redirect replaces history so browser Back is not stuck.
+      expect(routerSpy.navigate).toHaveBeenCalledWith(
+        [],
+        jasmine.objectContaining({replaceUrl: true}),
+      );
+    });
+
+    it('drops a stale load-more page after the view was reloaded', () => {
+      const pending = new BehaviorSubject<WorkflowBatchListResponse | null>(
+        null,
+      );
+      workflowServiceSpy.getBatches.and.returnValue(
+        of({count: 3, data: batches}),
+      );
+      component.setViewMode('batches');
+      // Start a load-more that never resolves until we say so.
+      workflowServiceSpy.getBatches.and.returnValue(
+        pending.pipe(filter(Boolean)) as never,
+      );
+      component.loadMoreBatches();
+      component.openBatch('batch-a');
+      workflowServiceSpy.getBatches.and.returnValue(
+        of({count: 3, data: batches}),
+      );
+      component.backToBatches();
+
+      pending.next({count: 3, data: [{...batches[0], batchId: 'stale'}]});
+
+      expect(component.batches().map(b => b.batchId)).toEqual([
+        'batch-a',
+        'batch-b',
+      ]);
+    });
+
+    it('ignores a run page that arrives after the status changed', () => {
+      const pending = new BehaviorSubject<unknown>(null);
+      workflowServiceSpy.getRuns.and.returnValue(
+        pending.pipe(filter(Boolean)) as never,
+      );
+      component.onStatusChange(WorkflowRunStatusEnum.QUEUED);
+      workflowServiceSpy.getRuns.and.returnValue(
+        of({runs: [mockRuns[2]], next_page_token: null}),
+      );
+      component.onStatusChange(WorkflowRunStatusEnum.COMPLETED);
+
+      pending.next({runs: mockRuns, next_page_token: null});
+
+      expect(component.runs()).toEqual([mockRuns[2]]);
+      expect(component.isLoading()).toBeFalse();
+    });
+
+    it('returns to the batch list when the workspace changes inside a batch', () => {
+      component.openBatch('batch-a');
+
+      workspaceState.setActiveWorkspaceId(8);
+
+      expect(component.selectedBatchId()).toBeNull();
+      expect(workflowServiceSpy.getBatches).toHaveBeenCalledWith(
+        'wf-123',
+        8,
+        20,
+        0,
+      );
+    });
+
+    it('load more appends the next page of batches', () => {
+      workflowServiceSpy.getBatches.and.returnValue(
+        of({count: 3, data: batches}),
+      );
+      component.setViewMode('batches');
+      expect(component.hasMoreBatches()).toBeTrue();
+
+      workflowServiceSpy.getBatches.and.returnValue(
+        of({count: 3, data: [{...batches[1], batchId: 'batch-c'}]}),
+      );
+      component.loadMoreBatches();
+
+      expect(workflowServiceSpy.getBatches).toHaveBeenCalledWith(
+        'wf-123',
+        7,
+        20,
+        2,
+      );
+      expect(component.batches().length).toBe(3);
+      expect(component.hasMoreBatches()).toBeFalse();
+    });
+
+    it('shows an error and keeps going when batches fail to load', () => {
+      const errorSpy = spyOn(console, 'error');
+      workflowServiceSpy.getBatches.and.returnValue(
+        throwError(() => ({status: 500})),
+      );
+      component.setViewMode('batches');
+      expect(component.isLoadingBatches()).toBeFalse();
+      expect(component.batches()).toEqual([]);
+      expect(errorSpy).toHaveBeenCalledWith(
+        'Failed to load workflow batches',
+        jasmine.objectContaining({status: 500}),
+      );
+    });
+
+    it('builds batch rows with ordered status counts and activity', () => {
+      const row = toBatchRowViewModel({
+        batchId: 'x',
+        workflowId: 'wf',
+        submittedAt: '2026-12-01T10:00:00Z',
+        runCount: 4,
+        statusCounts: {completed: 2, queued: 1, mystery: 1},
+      });
+      expect(row.isActive).toBeTrue();
+      expect(row.statusCounts.map(s => s.label)).toEqual([
+        'Queued',
+        'Completed',
+        'mystery',
+      ]);
+      const done = toBatchRowViewModel({...batches[1]});
+      expect(done.isActive).toBeFalse();
+    });
   });
 });

@@ -36,6 +36,8 @@ from src.workflows.dto.workflow_run_dto import (
     KEY_MAX_LENGTH,
     RUN_KEY_PATTERN,
     ResumeRunRequestDto,
+    RunListModeEnum,
+    WorkflowBatchSummaryDto,
     WorkflowRunDetailDto,
     WorkflowRunSummaryDto,
 )
@@ -375,6 +377,13 @@ async def list_runs(
         default=None, alias="status"
     ),
     workspace_id: int = Query(...),
+    mode: RunListModeEnum = Query(default=RunListModeEnum.ALL),
+    batch_id: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=KEY_MAX_LENGTH,
+        pattern=RUN_KEY_PATTERN,
+    ),
     current_user: UserModel = Depends(get_current_user),
     workflow_service: WorkflowService = Depends(),
 ):
@@ -390,7 +399,64 @@ async def list_runs(
         workspace_id=workspace_id,
         limit=limit,
         offset=offset,
+        mode=mode,
+        batch_id=batch_id,
     )
+
+
+@router.get(
+    "/{workflow_id}/batches",
+    response_model=PaginationResponseDto[WorkflowBatchSummaryDto],
+)
+async def list_batches(
+    workflow_id: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    workspace_id: int = Query(...),
+    current_user: UserModel = Depends(get_current_user),
+    workflow_service: WorkflowService = Depends(),
+):
+    """Lists the caller's batches of ``workflow_id`` in ``workspace_id``."""
+    workflow = await workflow_service.get_workflow(current_user.id, workflow_id)
+    if not workflow:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+
+    return await workflow_service.list_batches(
+        workflow_id=workflow_id,
+        user_id=current_user.id,
+        workspace_id=workspace_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get(
+    "/{workflow_id}/batches/{batch_id}",
+    response_model=WorkflowBatchSummaryDto,
+)
+async def get_batch(
+    workflow_id: str,
+    batch_id: str = Path(
+        min_length=1, max_length=KEY_MAX_LENGTH, pattern=RUN_KEY_PATTERN
+    ),
+    workspace_id: int = Query(...),
+    current_user: UserModel = Depends(get_current_user),
+    workflow_service: WorkflowService = Depends(),
+):
+    """One of the caller's batches; 404 when none of its runs are visible."""
+    workflow = await workflow_service.get_workflow(current_user.id, workflow_id)
+    if not workflow:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+
+    batch = await workflow_service.get_batch(
+        workflow_id=workflow_id,
+        user_id=current_user.id,
+        workspace_id=workspace_id,
+        batch_id=batch_id,
+    )
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    return batch
 
 
 @router.get(
